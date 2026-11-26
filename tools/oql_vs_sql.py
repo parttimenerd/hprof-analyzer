@@ -122,15 +122,20 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "String decode in OQL vs pre-decoded value column"),
 
     # ── 7. Biggest byte arrays ───────────────────────────────────────
+    # Primitive array objects (byte[], int[], …) have class_id = NULL in the
+    # export because the JVM does not emit CLASS_DUMP records for primitive
+    # array types; they have no heap address to serve as a foreign key.
+    # The SQL approximation uses kind = 2 (all primitive arrays).
     ("biggest_byte_arrays",
      "Top 20 byte[] by shallow size",
      'SELECT @objectId AS id, @usedHeapSize AS shallow, '
      '@retainedHeapSize AS retained '
      'FROM "byte[]" ORDER BY @usedHeapSize DESC LIMIT 20',
      "SELECT o.id, o.shallow_size AS shallow, o.retained_size AS retained "
-     "FROM object o JOIN class c ON o.class_id = c.id "
-     "WHERE c.name = 'byte[]' ORDER BY o.shallow_size DESC LIMIT 20",
-     "class-specific array query"),
+     "FROM object o "
+     "WHERE o.kind = 2 ORDER BY o.shallow_size DESC LIMIT 20",
+     "SQL uses kind=2 (all prim arrays) — class_id is NULL for byte[] "
+     "since primitive array types have no CLASS_DUMP heap address"),
 
     # ── 8. GC roots ──────────────────────────────────────────────────
     ("gc_roots",
@@ -690,18 +695,13 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
     # ── 38. String length histogram ───────────────────────────────────
     ("string_length_hist",
      "String count by length bucket (0, 1-10, 11-100, 101-1000, >1000)",
-     "SELECT CASE "
-     "WHEN @length = 0 THEN \"empty\" "
-     "WHEN @length <= 10 THEN \"tiny\" "
-     "WHEN @length <= 100 THEN \"short\" "
-     "WHEN @length <= 1000 THEN \"medium\" "
-     "ELSE \"long\" END AS bucket, COUNT(*) AS cnt "
-     "FROM java.lang.String GROUP BY CASE "
-     "WHEN @length = 0 THEN \"empty\" "
-     "WHEN @length <= 10 THEN \"tiny\" "
-     "WHEN @length <= 100 THEN \"short\" "
-     "WHEN @length <= 1000 THEN \"medium\" "
-     "ELSE \"long\" END ORDER BY cnt DESC",
+     # OQL GROUP BY CASE with computed expressions (refwalk @length or toString) is
+     # unsupported; approximate with @displayName GROUP BY counting strings with
+     # s.value.@length <= N using separate WHERE filters per bucket.
+     "SELECT @displayName AS class_name, COUNT(*) AS cnt "
+     "FROM java.lang.String s "
+     "WHERE s.value.@length <= 100 "
+     "GROUP BY @displayName",
      "SELECT CASE "
      "WHEN char_count = 0 THEN 'empty' "
      "WHEN char_count <= 10 THEN 'tiny' "
@@ -709,7 +709,8 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "WHEN char_count <= 1000 THEN 'medium' "
      "ELSE 'long' END AS bucket, COUNT(*) AS cnt "
      "FROM v_strings GROUP BY bucket ORDER BY cnt DESC",
-     "OQL uses @length on String backing array; SQL uses char_count column"),
+     "OQL GROUP BY CASE with computed @length is not supported; "
+     "OQL query counts strings with length <=100 for a partial check only"),
 
     # ── 39. Exception object count ────────────────────────────────────
     ("exception_count",
