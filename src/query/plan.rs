@@ -2544,6 +2544,17 @@ pub(crate) fn pred_uses_array_index(p: &Predicate) -> bool {
     }
 }
 
+/// True if an expression tree references `@length`.
+/// `@length` is resolved during the array scan (from the array header in the
+/// dump file) but returns `Null` in the late phase when `ctx.offsets` is
+/// empty. When a carry-mode GROUP BY re-aggregates objects via
+/// `join_retained_group_by`, the late-phase `deferred_where_passes` must
+/// NOT re-evaluate `@length` comparisons — the scan already applied them
+/// correctly, and re-evaluating would drop every row (Null ≠ 0 → false).
+pub(crate) fn expr_uses_length(e: &Expr) -> bool {
+    expr_any_attr(e, |a| matches!(a, Attr::Length))
+}
+
 /// The maximum RefPath hop count across every `Attr::RefPath` reachable in a
 /// SELECT projection (following aggregate arguments). `0` if none.
 fn select_refpath_hops(it: &SelectItem) -> usize {

@@ -1724,17 +1724,53 @@ fn eval_late_pred_multi(
     ctx: &LateCtx,
     like_regexes: &std::collections::HashMap<String, regex::Regex>,
 ) -> bool {
+    eval_late_pred_impl(p, idx, ret, ctx, like_regexes, false)
+}
+
+/// Variant for carry-mode late re-filter: treats `@length` predicates as `true`
+/// when `ctx.offsets` is empty. Objects in the carry already passed the
+/// scan-time WHERE (which correctly evaluated `@length`), so re-evaluating
+/// `@length` in the late phase would return Null and drop every row.
+fn eval_late_pred_carry(
+    p: &Predicate,
+    idx: u32,
+    ret: u64,
+    ctx: &LateCtx,
+    like_regexes: &std::collections::HashMap<String, regex::Regex>,
+) -> bool {
+    eval_late_pred_impl(p, idx, ret, ctx, like_regexes, true)
+}
+
+fn eval_late_pred_impl(
+    p: &Predicate,
+    idx: u32,
+    ret: u64,
+    ctx: &LateCtx,
+    like_regexes: &std::collections::HashMap<String, regex::Regex>,
+    carry: bool,
+) -> bool {
     match p {
         Predicate::And(a, b) => {
-            eval_late_pred_multi(a, idx, ret, ctx, like_regexes)
-                && eval_late_pred_multi(b, idx, ret, ctx, like_regexes)
+            eval_late_pred_impl(a, idx, ret, ctx, like_regexes, carry)
+                && eval_late_pred_impl(b, idx, ret, ctx, like_regexes, carry)
         }
         Predicate::Or(a, b) => {
-            eval_late_pred_multi(a, idx, ret, ctx, like_regexes)
-                || eval_late_pred_multi(b, idx, ret, ctx, like_regexes)
+            eval_late_pred_impl(a, idx, ret, ctx, like_regexes, carry)
+                || eval_late_pred_impl(b, idx, ret, ctx, like_regexes, carry)
         }
-        Predicate::Not(a) => !eval_late_pred_multi(a, idx, ret, ctx, like_regexes),
+        Predicate::Not(a) => !eval_late_pred_impl(a, idx, ret, ctx, like_regexes, carry),
         Predicate::Compare { lhs, op, rhs } => {
+            // In carry mode, `@length` comparisons were already applied at scan
+            // time. The late phase has no array offsets for carry paths, so
+            // eval_late_expr_multi returns Null for @length, which would
+            // incorrectly drop every row. Return true (already-filtered pass).
+            if carry
+                && ctx.offsets.is_empty()
+                && (crate::query::plan::expr_uses_length(lhs)
+                    || crate::query::plan::expr_uses_length(rhs))
+            {
+                return true;
+            }
             let lv = eval_late_expr_multi(lhs, idx, ret, ctx, like_regexes);
             let rv = eval_late_expr_multi(rhs, idx, ret, ctx, like_regexes);
             cmp_late_qv(&lv, *op, &rv, like_regexes)
@@ -2466,7 +2502,7 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
 
     for idx in entry.carry.indices() {
         let ret = *ctx.retained.get(idx as usize).unwrap_or(&0);
-        if !deferred_where_passes(q, idx, ret, ctx, &like_regexes) {
+        if !deferred_where_passes_carry(q, idx, ret, ctx, &like_regexes) {
             continue;
         }
         // Compute the GROUP BY key vector.
@@ -3347,6 +3383,23 @@ fn deferred_where_passes(
     match &q.where_ {
         None => true,
         Some(p) => eval_late_pred_multi(p, idx, ret, ctx, like_regexes),
+    }
+}
+
+/// Carry-mode variant of `deferred_where_passes`. Objects in the carry already
+/// passed the scan-time WHERE, so scan-time-only predicates (like `@length`)
+/// must not be re-evaluated — the late phase has no array offsets for carry
+/// paths and would return Null, incorrectly dropping every row.
+fn deferred_where_passes_carry(
+    q: &Query,
+    idx: u32,
+    ret: u64,
+    ctx: &LateCtx,
+    like_regexes: &std::collections::HashMap<String, regex::Regex>,
+) -> bool {
+    match &q.where_ {
+        None => true,
+        Some(p) => eval_late_pred_carry(p, idx, ret, ctx, like_regexes),
     }
 }
 
