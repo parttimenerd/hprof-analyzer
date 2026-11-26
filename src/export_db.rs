@@ -717,15 +717,11 @@ fn derive_kind(class_name: &str, is_class_obj: bool) -> u8 {
     0 // instance
 }
 
-/// Normalize a JVM-internal class name to dot-separated form.
+/// Normalize a JVM-internal class name to a human-readable form.
+/// Converts `/` to `.`, strips `L...;` descriptors, and converts array
+/// descriptors like `[B` → `byte[]`, `[Ljava/lang/String;` → `java.lang.String[]`.
 fn normalize_class_name(raw: &str) -> String {
-    let s = raw.replace('/', ".");
-    // Strip leading "L" and trailing ";" for descriptor form: Ljava/lang/Object;
-    if s.starts_with('L') && s.ends_with(';') {
-        s[1..s.len() - 1].to_string()
-    } else {
-        s
-    }
+    crate::report::format::pretty_class_name(raw)
 }
 
 // ── Array length derivation ──────────────────────────────────────────────────
