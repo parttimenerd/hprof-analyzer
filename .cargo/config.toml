@@ -1,0 +1,42 @@
+# ── Build-time optimizations ──────────────────────────────────────────────
+#
+# How to get the most out of these:
+#
+# 1. Install a fast linker:
+#    - Linux:  sudo apt install mold   OR  sudo apt install lld
+#    - macOS:  brew install llvm        (for lld, or use Xcode 15+ default)
+#
+# 2. First `cargo build` after a clean will be slow (compiling deps with
+#    opt-level=2).  Subsequent incremental builds will be fast — deps are
+#    cached and only your code recompiles.
+#
+# 3. For release builds, `profile.release` in Cargo.toml (LTO=true,
+#    codegen-units=1) is intentionally slow to link — that's the
+#    performance/size tradeoff.  Use `cargo build --profile fast` for a
+#    quick "almost-release" build.
+
+# ── Linker selection (platform-specific) ──────────────────────────────────
+# Mold is ~5-10x faster than ld for linking.  Uncomment the line for your OS.
+# If mold is not installed, lld is the next best option.
+
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+[target.aarch64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+# macOS: Xcode 15+ default linker is already fast.  Uncomment below to use
+# lld from Homebrew LLVM if you have it (`brew install llvm`):
+# [target.aarch64-apple-darwin]
+# rustflags = ["-C", "link-arg=-fuse-ld=/opt/homebrew/opt/llvm/bin/ld64.lld"]
+# [target.x86_64-apple-darwin]
+# rustflags = ["-C", "link-arg=-fuse-ld=/usr/local/opt/llvm/bin/ld64.lld"]
+
+# ── Cargo settings ────────────────────────────────────────────────────────
+[build]
+# Omit jobs to let cargo use the default (all available CPU cores).
+
+[registries.crates-io]
+protocol = "sparse"

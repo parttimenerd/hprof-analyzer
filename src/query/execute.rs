@@ -1181,6 +1181,17 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
         if self.from_regex.is_some() {
             return true;
         }
+        // `FROM INSTANCEOF java.lang.Object` (and Cloneable / Serializable) must
+        // include arrays: in Java, every array IS-A Object/Cloneable/Serializable.
+        // Without this, `INSTANCEOF java.lang.Object` silently omits ~10% of heap.
+        if self.query.from.instanceof()
+            && matches!(
+                from,
+                "java.lang.Object" | "java.lang.Cloneable" | "java.io.Serializable"
+            )
+        {
+            return true;
+        }
         from.ends_with("[]") || from.contains('*')
     }
 
@@ -5522,6 +5533,74 @@ mod tests {
         let res = ex.finish("q1");
         assert_eq!(res.row_count, 2);
         assert!(res.truncated, "hitting the LIMIT cap must set truncated");
+    }
+
+    #[test]
+    fn instanceof_object_wants_arrays() {
+        // Every array IS-A java.lang.Object; INSTANCEOF Object must see arrays.
+        // This guards the bug where wants_arrays() returned false for INSTANCEOF
+        // java.lang.Object, silently dropping ~10% of heap from full scans.
+        let q = crate::query::parse::parse(
+            "SELECT @displayName AS n, COUNT(*) AS cnt \
+             FROM INSTANCEOF java.lang.Object \
+             GROUP BY @displayName",
+        )
+        .unwrap();
+        let plan = pq(&q);
+        let sc = FieldSchema::count_only();
+        let ex = SingleScanExecutor::new(&q, &plan, &sc);
+        assert!(
+            ex.wants_arrays(),
+            "INSTANCEOF java.lang.Object must want arrays"
+        );
+        // Cloneable and Serializable too.
+        let q2 = crate::query::parse::parse("SELECT COUNT(*) FROM INSTANCEOF java.lang.Cloneable")
+            .unwrap();
+        let plan2 = pq(&q2);
+        let ex2 = SingleScanExecutor::new(&q2, &plan2, &sc);
+        assert!(ex2.wants_arrays(), "INSTANCEOF Cloneable must want arrays");
+    }
+
+    #[test]
+    fn instanceof_object_visits_arrays() {
+        // End-to-end: visit_array IS accepted by an INSTANCEOF Object executor,
+        // and the array's @displayName shows up in the GROUP BY result.
+        let q = crate::query::parse::parse(
+            "SELECT @displayName AS n, COUNT(*) AS cnt \
+             FROM INSTANCEOF java.lang.Object \
+             GROUP BY @displayName ORDER BY cnt DESC",
+        )
+        .unwrap();
+        let plan = pq(&q);
+        let sc = FieldSchema::count_only();
+        let mut ex = SingleScanExecutor::new(&q, &plan, &sc);
+        ex.visit_instance(1, 10, &[]);
+        ex.visit_array(2, "char[]", 3);
+        ex.visit_array(3, "byte[]", 7);
+        let res = ex.finish("q1");
+        // Should have 3 groups: one instance class + two array classes.
+        // The exact instance class name depends on the resolver returning "?" for class_id=10.
+        assert!(
+            res.row_count >= 2,
+            "arrays must appear in INSTANCEOF Object result, got rows: {:?}",
+            res.rows
+        );
+        let names: Vec<String> = res
+            .rows
+            .iter()
+            .map(|r| match &r[0] {
+                QueryValue::Str(s) => s.clone(),
+                _ => String::new(),
+            })
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "char[]"),
+            "char[] must appear in INSTANCEOF Object GROUP BY"
+        );
+        assert!(
+            names.iter().any(|n| n == "byte[]"),
+            "byte[] must appear in INSTANCEOF Object GROUP BY"
+        );
     }
 
     #[test]

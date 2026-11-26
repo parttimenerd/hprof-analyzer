@@ -782,8 +782,9 @@ where
     let like = ident_ci("LIKE").to(CompareOp::Like);
     let op = sym_op.or(not_like).or(like).labelled("comparison operator");
 
-    // Optional `AS RETAINED SET` select modifier. `AS RETAINED` without a
-    // trailing `SET` is a hard, actionable error rather than a silent miss.
+    // Optional `AS RETAINED SET` select modifier at the SELECT level.
+    // `RETAINED` is only reserved in this position (before or after the select list);
+    // inside a select item, `AS retained` is a valid column alias.
     let retained_set = ident_ci("AS")
         .ignore_then(ident_ci("RETAINED"))
         .ignore_then(
@@ -791,7 +792,7 @@ where
                 emitter.emit(Rich::custom(
                     e.span(),
                     "expected SET after 'AS RETAINED' (usage: SELECT <expr> AS RETAINED SET FROM ...). \
-                     `RETAINED` is reserved here; use a different column alias (e.g. retained_count)",
+                     Did you mean `AS RETAINED SET`?",
                 ));
                 true
             })),
@@ -1175,6 +1176,15 @@ where
             let bool_lit = ident_ci("TRUE")
                 .to(Predicate::Bool(true))
                 .or(ident_ci("FALSE").to(Predicate::Bool(false)));
+            // `@root` as a bare boolean predicate: desugars to `@root IS NOT NULL`.
+            // MAT OQL supports `WHERE @root` as shorthand for filtering GC-rooted objects.
+            // Placed after `compare` so `@root = true` still parses via the compare arm.
+            let bare_root =
+                select! { Token::At(name) if name == "root" => () }.map(|_| Predicate::Compare {
+                    lhs: Expr::Attr(Attr::IsGcRoot),
+                    op: CompareOp::IsNotNull,
+                    rhs: Expr::Lit(Value::Null),
+                });
             let primary = paren
                 .or(bool_lit)
                 .or(instanceof)
@@ -1183,7 +1193,8 @@ where
                 .or(between_pred)
                 .or(is_null)
                 .or(exists_pred)
-                .or(compare);
+                .or(compare)
+                .or(bare_root);
             let not = recursive(|not| {
                 // `NOT EXISTS (...)` must be tried before the general `NOT <pred>` recursive
                 // arm so the `EXISTS` keyword is not mistakenly parsed as a predicate.
@@ -1671,8 +1682,11 @@ where
                 .or(select_attr_item)
                 .or(expr_item);
 
+            // `RETAINED` is only reserved when followed by `SET` (AS RETAINED SET).
+            // Allow it as a plain alias: `@retainedHeapSize AS retained` is valid.
             let alias_name = ident_ci("AS").ignore_then(
-                select! { Token::Str(s) => s }.or(any_ident().and_is(ident_ci("RETAINED").not())),
+                select! { Token::Str(s) => s }
+                    .or(any_ident().and_is(ident_ci("RETAINED").then(ident_ci("SET")).not())),
             );
 
             base_item
@@ -2433,7 +2447,8 @@ pub const RESERVED: &[&str] = &[
     "ENTRIES",
     // Column-alias / retained-set modifier keywords.
     "AS",
-    "RETAINED",
+    // Note: RETAINED is NOT in this list — it is context-sensitive.
+    // `AS RETAINED SET` is the retained-set modifier; `AS retained` is a valid alias.
     "SET",
     // Grouping keywords.
     "GROUP",
@@ -4926,21 +4941,36 @@ mod tests {
         );
     }
     #[test]
-    fn parse_as_retained_missing_set() {
-        let err = parse("SELECT s AS RETAINED FROM java.lang.String s").unwrap_err();
+    fn parse_as_retained_plain_alias_ok() {
+        // `AS retained` (no trailing SET) is now a valid column alias.
+        let q = parse("SELECT s AS RETAINED FROM java.lang.String s").unwrap();
         assert!(
-            err.to_string().contains("expected SET after 'AS RETAINED'"),
-            "unexpected: {err}"
+            !q.retained_set,
+            "retained_set must be false for a plain alias"
+        );
+        assert_eq!(q.select_aliases[0].as_deref(), Some("RETAINED"));
+    }
+    #[test]
+    fn parse_as_retained_set_still_reserved() {
+        // `AS RETAINED SET` must still be parsed as the retained-set modifier,
+        // not as alias + stray SET keyword.
+        let q = parse("SELECT s AS RETAINED SET FROM java.lang.String s").unwrap();
+        assert!(
+            q.retained_set,
+            "retained_set must be true for AS RETAINED SET"
+        );
+        // The alias should NOT be "RETAINED" — it was consumed by the modifier.
+        assert!(
+            q.select_aliases[0].as_deref() != Some("RETAINED"),
+            "alias must not be RETAINED when AS RETAINED SET is used"
         );
     }
     #[test]
-    fn parse_as_retained_missing_set_mentions_reserved_alias() {
-        let err = parse("SELECT COUNT(*) AS retained FROM java.lang.String").unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("reserved") && msg.contains("retained_count"),
-            "expected reserved alias guidance, got: {msg}"
-        );
+    fn parse_as_retained_aggregate_alias_ok() {
+        // COUNT(*) AS retained is now valid — the common benchmark pattern.
+        let q = parse("SELECT COUNT(*) AS retained FROM java.lang.String").unwrap();
+        assert!(!q.retained_set);
+        assert_eq!(q.select_aliases[0].as_deref(), Some("retained"));
     }
     #[test]
     fn parse_as_retained_set_with_where_and_limit() {
@@ -6857,6 +6887,30 @@ mod tests {
         assert!(parse("SELECT @GCRootInfo FROM java.lang.Thread").is_ok());
         assert!(parse("SELECT @info FROM java.lang.Thread").is_ok());
         assert!(parse("SELECT @root FROM java.lang.Thread").is_ok());
+    }
+
+    #[test]
+    fn bare_root_as_where_predicate() {
+        // `WHERE @root` desugars to `WHERE @root IS NOT NULL` (MAT parity).
+        let q = parse("SELECT @objectId FROM java.lang.Thread WHERE @root").unwrap();
+        let pred = q.where_.expect("expected WHERE clause");
+        assert!(
+            matches!(
+                &pred,
+                Predicate::Compare {
+                    op: CompareOp::IsNotNull,
+                    ..
+                }
+            ),
+            "expected IS NOT NULL predicate, got: {pred:?}"
+        );
+        // `NOT @root` = objects that are NOT GC roots.
+        assert!(parse("SELECT @objectId FROM java.lang.Thread WHERE NOT @root").is_ok());
+        // Can be combined with AND/OR.
+        assert!(parse(
+            "SELECT @objectId FROM INSTANCEOF java.lang.Object WHERE @root AND @retainedHeapSize > 100"
+        )
+        .is_ok());
     }
 
     // ============================================================
