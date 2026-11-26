@@ -12,6 +12,15 @@ OQL, for interrogating a heap dump. You can run queries three ways:
 
 Every example below was run against `tests/fixtures/dump_4_philosophers.hprof`.
 
+If your OQL queries are too slow (every query is a full heap scan — no indexes),
+consider exporting to SQLite first and querying with SQL:
+`hprof-analyzer heap export-db dump.hprof dump.sqlite`.
+See [SQLite export](sqlite-export.md) for schema docs, OQL→SQL translation
+examples, and benchmark numbers.  Across 45 queries on five dumps (103 K–10 M
+objects), SQL was **12–55× faster** than OQL — typically 20–30× on medium-sized
+heaps, narrowing to 12–17× on dumps with millions of objects where B-tree pages
+no longer fit in the page cache.  Every single query was faster in SQL.
+
 ---
 
 ## Quick start
