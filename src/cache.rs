@@ -95,6 +95,9 @@ pub struct CachedSession {
     pub mode: CacheMode,
     /// Dense pass2 class name table: index = class_idx value → class name string.
     pub class_names: Vec<String>,
+    /// Dense class-index → class-object-address table: index = class_idx → HPROF class address.
+    /// 0 means no address (bootstrap-only or primitive-array synthetic row).
+    pub class_idx_addrs: Vec<u64>,
     /// Field-name pool for resolving fwd_field_idx entries.  Only present when
     /// the cache was built with `with_graph=true` and had field-path data.
     pub field_name_pool: Option<Vec<String>>,
@@ -194,6 +197,34 @@ impl CacheDir {
         serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(io::Error::other)
+    }
+
+    /// Write the dense class-index → class-object-address table (index = class_idx → addr).
+    pub fn write_class_idx_addrs(&self, addrs: &[u64]) -> io::Result<()> {
+        let bytes: Vec<u8> = addrs.iter().flat_map(|a| a.to_le_bytes()).collect();
+        write_zstd(&self.path.join("class_idx_addrs.bin.zst"), &bytes)
+    }
+
+    /// Read the class-index → class-object-address table.
+    pub fn read_class_idx_addrs(&self) -> io::Result<Option<Vec<u64>>> {
+        let path = self.path.join("class_idx_addrs.bin.zst");
+        let bytes = match read_zstd(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if bytes.len() % 8 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "class_idx_addrs size not a multiple of 8",
+            ));
+        }
+        Ok(Some(
+            bytes
+                .chunks_exact(8)
+                .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+                .collect(),
+        ))
     }
 
     // ── Pass1 layer ───────────────────────────────────────────────────────────

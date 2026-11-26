@@ -10,6 +10,8 @@ pub mod collections;
 pub mod cvec;
 mod dominator;
 #[cfg(feature = "native")]
+pub mod export_db;
+#[cfg(feature = "native")]
 pub mod gzindex;
 #[cfg(feature = "native")]
 pub mod heap_ops;
@@ -529,6 +531,7 @@ pub fn analyze_with_cache(
             .read_pass1()?
             .ok_or_else(|| std::io::Error::other("cache corrupt: missing pass1"))?;
         let class_names = cache.read_class_names()?.unwrap_or_default();
+        let class_idx_addrs = cache.read_class_idx_addrs()?.unwrap_or_default();
         let field_name_pool = cache.read_field_name_pool().unwrap_or(None);
         let session = CachedSession {
             dump_path: path.to_path_buf(),
@@ -537,6 +540,7 @@ pub fn analyze_with_cache(
             cache,
             mode,
             class_names,
+            class_idx_addrs,
             field_name_pool,
         };
         // Back-fill offsets.bin for caches that predate offset capture, and
@@ -617,6 +621,7 @@ pub fn analyze_with_cache(
     let pass1 = cache
         .read_pass1()?
         .ok_or_else(|| std::io::Error::other("cache corrupt: missing pass1 after write"))?;
+    let class_idx_addrs = cache.read_class_idx_addrs()?.unwrap_or_default();
     let field_name_pool = cache.read_field_name_pool().unwrap_or(None);
 
     Ok(CachedSession {
@@ -626,6 +631,7 @@ pub fn analyze_with_cache(
         cache,
         mode,
         class_names,
+        class_idx_addrs,
         field_name_pool,
     })
 }
@@ -1006,6 +1012,20 @@ fn analyze_to_report_inner_with_cache(
     progress("pass2", 1.0);
 
     inbound.compress_id_map(compress)?;
+
+    // Build and cache dense-class-index → class-object-address table (before inbound is consumed).
+    {
+        let num_cls = g.class_names.len();
+        let mut idx_to_addr = vec![0u64; num_cls];
+        for (&addr, &idx) in &inbound.class_addr_to_hist {
+            if (idx as usize) < num_cls {
+                idx_to_addr[idx as usize] = addr;
+            }
+        }
+        if let Err(e) = cache.write_class_idx_addrs(&idx_to_addr) {
+            eprintln!("hprof-cache: failed to write class_idx_addrs.bin.zst: {e}");
+        }
+    }
 
     let rpo = rpo_dfs::rpo_dfs(g.n, &g.gc_root_indices, &g.fwd_offsets, &g.fwd_targets);
     progress("rpo", 1.0);

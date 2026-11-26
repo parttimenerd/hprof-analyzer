@@ -1885,6 +1885,7 @@ mod tests {
             mode: CacheMode::Graph,
             class_names,
             field_name_pool: None,
+            class_idx_addrs: vec![],
         };
         (dir, sess)
     }

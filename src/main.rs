@@ -351,6 +351,11 @@ enum Cmd {
     /// reference-graph attributes (@retainedHeapSize, dominators(x), @inbounds,
     /// path(a,b), ...) need the full report instead. See docs/OQL.md.
     ///
+    /// PERFORMANCE NOTE: OQL always does a full heap scan (no indexes). If your
+    /// queries are too slow, export to SQLite first and query with SQL — typically
+    /// 30-60x faster for aggregate queries:
+    ///   hprof-analyzer heap export-db dump.hprof dump.sqlite  (see docs/sqlite-export.md)
+    ///
     /// OQL FEATURES AVAILABLE IN THE QUERY-ONLY PATH:
     ///   SELECT, WHERE, ORDER BY, LIMIT, OFFSET, GROUP BY, HAVING, UNION,
     ///   INTERSECT, EXCEPT, DISTINCT, WITH (CTEs), subqueries (IN/FROM),
@@ -700,6 +705,10 @@ enum HeapCmd {
         json: bool,
     },
     /// Run an OQL query against a heap dump.
+    ///
+    /// Every OQL query is a full heap scan (no indexes). For repeated queries
+    /// or complex aggregations, export to SQLite first with `heap export-db`
+    /// and query with SQL — typically 30-60x faster.
     Query {
         /// Path to the .hprof dump.
         #[arg(value_hint = ValueHint::FilePath)]
@@ -919,6 +928,33 @@ enum HeapCmd {
         /// Emit JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Export the heap analysis as a SQLite database for ad-hoc SQL queries.
+    ///
+    /// Creates a `.sqlite` file containing classes, objects (with sizes,
+    /// dominator, GC root info), and reference edges. Supports recursive-CTE
+    /// dominator tree walks and standard SQL aggregation — an alternative to
+    /// OQL for users who prefer SQL tooling (DBeaver, sqlite3 CLI, Python).
+    ///
+    /// EXAMPLES:
+    ///   hprof-analyzer heap export-db dump.hprof dump.sqlite
+    ///   hprof-analyzer heap export-db dump.hprof dump.sqlite --no-edges
+    ///   sqlite3 dump.sqlite "SELECT c.name, COUNT(*) n FROM object o
+    ///     JOIN class c ON o.class_id=c.id GROUP BY c.name ORDER BY n DESC LIMIT 20"
+    ExportDb {
+        /// Path to the .hprof dump.
+        #[arg(value_hint = ValueHint::FilePath)]
+        dump: String,
+        /// Output path for the SQLite database file.
+        #[arg(value_hint = ValueHint::AnyPath)]
+        output: String,
+        /// Skip the reference (edge) table. Faster export, smaller DB, but
+        /// no graph traversal queries.
+        #[arg(long)]
+        no_edges: bool,
+        /// Skip decoding java.lang.String values (faster export, no string_value column data).
+        #[arg(long)]
+        no_strings: bool,
     },
     /// Start a loopback HTTP server exposing all heap subcommands as JSON
     /// endpoints. Loads the cache once (running the full pipeline if needed),
@@ -3059,6 +3095,49 @@ fn run_heap_cmd(
                 if !hint.is_empty() {
                     println!("\nNote: {hint}");
                 }
+            }
+        }
+        HeapCmd::ExportDb {
+            dump,
+            output,
+            no_edges,
+            no_strings,
+        } => {
+            // Load in Graph mode if edges are requested and the graph cache exists;
+            // fall back to Full mode otherwise.
+            let mut want_edges = !no_edges;
+            let mode = if want_edges {
+                let graph_cached =
+                    hprof_analyzer::cache::CacheDir::for_dump(std::path::Path::new(&dump))
+                        .map(|c| c.is_valid(CacheMode::Graph))
+                        .unwrap_or(false);
+                if graph_cached {
+                    CacheMode::Graph
+                } else {
+                    eprintln!(
+                        "hint: graph cache not found — run `hprof-analyzer heap load \
+                         --with-graph {dump}` first for reference edges. Exporting without edges."
+                    );
+                    want_edges = false;
+                    CacheMode::Full
+                }
+            } else {
+                CacheMode::Full
+            };
+            let sess = load(&dump, mode)?;
+            truncation_gate(&sess, &dump)?;
+            let opts = hprof_analyzer::export_db::ExportDbOptions {
+                include_edges: want_edges,
+                include_strings: !no_strings,
+            };
+            let show_progress = std::io::stderr().is_terminal();
+            hprof_analyzer::export_db::export_db(&sess, &output, &opts, &|stage| {
+                if show_progress {
+                    eprint!("\r\x1b[K[export-db] {stage}");
+                }
+            })?;
+            if show_progress {
+                eprintln!();
             }
         }
         HeapCmd::Server { dump, port } => {

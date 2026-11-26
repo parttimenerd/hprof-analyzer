@@ -51,7 +51,7 @@ mat-oracle = []
 # The WASM crate depends on hprof-analyzer with default-features = false to
 # avoid pulling in these non-WASM-compatible crates.
 default = ["native"]
-native = ["dep:reedline", "dep:crossterm", "dep:tiny_http", "dep:clap", "dep:clap_complete", "dep:scraper", "dep:zstd", "dep:zip", "dep:tar", "dep:ureq", "dep:self-replace", "dep:rmcp", "dep:tokio", "dep:anyhow", "dep:bincode", "dep:indexed_deflate"]
+native = ["dep:reedline", "dep:crossterm", "dep:tiny_http", "dep:clap", "dep:clap_complete", "dep:scraper", "dep:zstd", "dep:zip", "dep:tar", "dep:ureq", "dep:self-replace", "dep:rmcp", "dep:tokio", "dep:anyhow", "dep:bincode", "dep:indexed_deflate", "dep:rusqlite"]
 # Minimal feature set for the standalone hprof-redact binary: only zip/tar compression.
 # Excludes the CLI, REPL, MCP server, and all their heavy transitive deps.
 redact-bin = ["dep:zip", "dep:tar"]
@@ -69,6 +69,10 @@ zstd = { version = "0.13", default-features = false, optional = true }
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
 tar = { version = "0.4", optional = true }
 # HTTP download for `update` subcommand; TLS via native OS roots (rustls + webpki).
+# BUILD-TIME NOTE: ureq→rustls pulls both `ring` AND `aws-lc-sys` (cmake-based,
+# ~40s cold compile).  When ureq exposes a `rustls-ring` feature (or we can
+# patch rustls to ring-only without feature unification re-adding aws-lc-rs),
+# switch to it.  See: https://github.com/algesten/ureq/issues/XXX
 ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
 # Atomic self-replacement of the running binary (handles Windows file locking).
 self-replace = { version = "1", optional = true }
@@ -93,6 +97,8 @@ bincode = { version = "2", features = ["serde"], optional = true }
 regex = "1"
 # Seekable gz decoder for jsonify and array subscript on .hprof.gz files.
 indexed_deflate = { version = "0.1", optional = true }
+# SQLite for `heap export-db` — statically links libsqlite3 (bundled feature).
+rusqlite = { version = "0.33", features = ["bundled"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -128,6 +134,28 @@ collapsible_if = "allow"
 too_many_arguments = "allow"
 redundant_closure_call = "allow"
 
+# ── Dev profile: optimise for compile speed ──────────────────────────────
+# After the first build, deps are cached at opt-level=2 and only your code
+# recompiles (at opt-level=0).  This gives ~10x faster incremental rebuilds
+# while keeping runtime performance reasonable for testing.
+[profile.dev]
+# macOS: separate .dSYM bundles — faster linking (no DWARF embedding).
+split-debuginfo = "unpacked"
+# Incremental is on by default; explicit for documentation.
+incremental = true
+
+# Compile ALL dependencies with optimisations in dev mode.
+# They are compiled once and cached; this makes the resulting binary
+# usable for performance testing too (only your code is unoptimised).
+[profile.dev.package."*"]
+opt-level = 2
+
+# Build-scripts and proc-macros: compile with opt so they run faster.
+# This pays for itself immediately (serde_derive, logos-codegen, etc.).
+[profile.dev.build-override]
+opt-level = 2
+
+# ── Release profile: optimise for binary quality ─────────────────────────
 [profile.release]
 lto = true
 codegen-units = 1
