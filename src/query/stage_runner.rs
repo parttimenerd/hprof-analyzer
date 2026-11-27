@@ -453,9 +453,10 @@ pub fn resume_without_late_ctx(state: QueryExecState) -> Vec<QueryResult> {
              query-only path. Run the full report (drop --query-only) to use \
              dominator queries."
         } else if entry.plan.needs.gc_roots {
-            "@GCRoots/@GCRootInfo/@info require the full analysis pipeline; \
-             GC-root data is not collected in the query-only path. Run the full \
-             report (drop --query-only) to use GC-root queries."
+            "@GCRoots/@GCRootInfo require the full analysis pipeline; \
+             GC-root type data is not collected in the query-only path. \
+             Use `@root` (boolean GC-root flag) instead, or run the full \
+             report (drop --query-only) to use @GCRoots/@GCRootInfo."
         } else {
             "@retainedHeapSize requires the full analysis pipeline; \
              it is not available in the query-only path. Run the full \
@@ -521,6 +522,7 @@ fn run_entry(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResult {
             || crate::query::plan::pred_uses_edge(p)
             || crate::query::plan::pred_uses_dominator_of(p)
             || crate::query::plan::pred_uses_fill_ratio(p)
+            || crate::query::plan::pred_uses_gc_roots(p)
     });
     let like_regexes = crate::query::execute::compile_like_regexes(q).unwrap_or_default();
     let get_filtered_idx = |carry: &CrossPhaseEntry| -> Vec<u32> {

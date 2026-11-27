@@ -2544,6 +2544,29 @@ pub(crate) fn pred_uses_array_index(p: &Predicate) -> bool {
     }
 }
 
+/// True if any comparison (or bare boolean test) in the predicate tree
+/// references `@root` / `@GCRoots` / `@GCRootInfo`. GC-root tags are only
+/// populated in the late phase (they come from `g.gc_root_indices` / types,
+/// built by pass1/2). At scan time, `IsGcRoot`/`GcRoots`/`GcRootInfo` project
+/// `Null`, so a carry-mode scan that evaluates `WHERE @root` early would drop
+/// every GC-rooted object before the late window fills in the tags.
+pub(crate) fn pred_uses_gc_roots(p: &Predicate) -> bool {
+    match p {
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            pred_uses_gc_roots(a) || pred_uses_gc_roots(b)
+        }
+        Predicate::Not(a) => pred_uses_gc_roots(a),
+        Predicate::Compare { lhs, rhs, .. } => {
+            expr_any_attr(lhs, |a| {
+                matches!(a, Attr::IsGcRoot | Attr::GcRoots | Attr::GcRootInfo)
+            }) || expr_any_attr(rhs, |a| {
+                matches!(a, Attr::IsGcRoot | Attr::GcRoots | Attr::GcRootInfo)
+            })
+        }
+        _ => false,
+    }
+}
+
 /// True if an expression tree references `@length`.
 /// `@length` is resolved during the array scan (from the array header in the
 /// dump file) but returns `Null` in the late phase when `ctx.offsets` is
@@ -5495,6 +5518,19 @@ mod tests {
             plan.finalize_at,
             Phase::P1,
             "@root must force finalize_at != P1"
+        );
+    }
+
+    #[test]
+    fn where_at_root_sets_needs_gc_roots() {
+        let plan =
+            pq(&parse("SELECT @objectId FROM INSTANCEOF java.lang.Object WHERE @root").unwrap())
+                .unwrap();
+        assert!(plan.needs.gc_roots, "WHERE @root must set needs.gc_roots");
+        assert_ne!(
+            plan.finalize_at,
+            Phase::P1,
+            "WHERE @root must force finalize_at != P1 so gc_root_tags are populated"
         );
     }
 
