@@ -2105,7 +2105,8 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             }
             // @root / @GCRoots / @GCRootInfo are resolved in the late phase from
             // gc_root_tags (populated after the full analysis pipeline). At scan time
-            // IsGcRoot projects Null, so a WHERE that tests @root would drop every
+            // IsGcRoot projects Null, so WHERE @root (desugared to @root = true)
+            // would compare Null = true → Null → false, dropping every GC-rooted
             // object before the late window fills in the tags.
             if self.plan.finalize_at != crate::query::plan::Phase::P1
                 && crate::query::plan::pred_uses_gc_roots(&term.pred)

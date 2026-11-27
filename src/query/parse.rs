@@ -1176,14 +1176,16 @@ where
             let bool_lit = ident_ci("TRUE")
                 .to(Predicate::Bool(true))
                 .or(ident_ci("FALSE").to(Predicate::Bool(false)));
-            // `@root` as a bare boolean predicate: desugars to `@root IS NOT NULL`.
+            // `@root` as a bare boolean predicate: desugars to `@root = true`.
             // MAT OQL supports `WHERE @root` as shorthand for filtering GC-rooted objects.
+            // `@root` resolves to Bool(true/false), never Null, so IS NOT NULL would
+            // pass every object; the correct desugar is an equality check against true.
             // Placed after `compare` so `@root = true` still parses via the compare arm.
             let bare_root =
                 select! { Token::At(name) if name == "root" => () }.map(|_| Predicate::Compare {
                     lhs: Expr::Attr(Attr::IsGcRoot),
-                    op: CompareOp::IsNotNull,
-                    rhs: Expr::Lit(Value::Null),
+                    op: CompareOp::Eq,
+                    rhs: Expr::Lit(Value::Bool(true)),
                 });
             let primary = paren
                 .or(bool_lit)
@@ -6891,19 +6893,23 @@ mod tests {
 
     #[test]
     fn bare_root_as_where_predicate() {
-        // `WHERE @root` desugars to `WHERE @root IS NOT NULL` (MAT parity).
+        // `WHERE @root` desugars to `WHERE @root = true` (not IS NOT NULL).
+        // `@root` returns Bool(true/false), never Null, so IS NOT NULL would
+        // pass every object; the correct test is equality against true.
         let q = parse("SELECT @objectId FROM java.lang.Thread WHERE @root").unwrap();
         let pred = q.where_.expect("expected WHERE clause");
-        assert!(
-            matches!(
-                &pred,
-                Predicate::Compare {
-                    op: CompareOp::IsNotNull,
-                    ..
-                }
-            ),
-            "expected IS NOT NULL predicate, got: {pred:?}"
-        );
+        match &pred {
+            Predicate::Compare { op, rhs, lhs } => {
+                assert_eq!(*op, CompareOp::Eq, "expected Eq op, got {op:?}");
+                assert_eq!(*lhs, Expr::Attr(Attr::IsGcRoot), "expected IsGcRoot lhs");
+                assert_eq!(
+                    rhs,
+                    &Expr::Lit(Value::Bool(true)),
+                    "expected Bool(true) rhs, got {rhs:?}"
+                );
+            }
+            other => panic!("expected Compare predicate, got: {other:?}"),
+        }
         // `NOT @root` = objects that are NOT GC roots.
         assert!(parse("SELECT @objectId FROM java.lang.Thread WHERE NOT @root").is_ok());
         // Can be combined with AND/OR.

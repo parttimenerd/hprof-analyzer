@@ -3787,6 +3787,52 @@ mod tests {
     }
 
     #[test]
+    fn where_root_filters_to_gc_roots_only() {
+        // Regression: `WHERE @root` desugared to IS NOT NULL (always true for Bool).
+        // The fix desugars to `@root = true`, so only objects in gc_root_tags pass.
+        use crate::types::heap;
+        let q = crate::query::parse::parse(
+            "SELECT @objectId AS id, @root AS is_root FROM C WHERE @root",
+        )
+        .unwrap();
+        let plan = pq(&q);
+        assert!(plan.needs.gc_roots, "WHERE @root must set needs.gc_roots");
+        let mut carry = crate::query::carry::Carry::index_only(10);
+        carry.push_index(3); // a GC root
+        carry.push_index(5); // not a GC root
+        carry.push_index(7); // another GC root
+        let mut st = QueryExecState::new();
+        st.push_cross_phase(0, "q1".to_string(), plan, carry);
+        let retained = vec![0u64; 10];
+        let tags: std::collections::HashMap<u32, u8> =
+            [(3u32, heap::ROOT_THREAD_OBJ), (7u32, heap::ROOT_THREAD_OBJ)]
+                .into_iter()
+                .collect();
+        let base = ctx(&retained);
+        let ctx = LateCtx {
+            gc_root_tags: &tags,
+            ..base
+        };
+        let out = resume(st, &q_slice(&q), &ctx);
+        let r = &out[0];
+        // Only indices 3 and 7 should appear; index 5 (non-root) must be filtered.
+        assert_eq!(
+            r.rows.len(),
+            2,
+            "expected 2 GC-root rows, got {}",
+            r.rows.len()
+        );
+        // Both rows must have is_root = true.
+        for row in &r.rows {
+            assert_eq!(
+                row[1],
+                QueryValue::Bool(true),
+                "is_root must be true for retained GC roots"
+            );
+        }
+    }
+
+    #[test]
     fn join_retained_projects_and_orders_desc() {
         let q = crate::query::parse::parse(
             "SELECT @objectId, @retainedHeapSize FROM C ORDER BY @retainedHeapSize DESC",

@@ -2548,8 +2548,9 @@ pub(crate) fn pred_uses_array_index(p: &Predicate) -> bool {
 /// references `@root` / `@GCRoots` / `@GCRootInfo`. GC-root tags are only
 /// populated in the late phase (they come from `g.gc_root_indices` / types,
 /// built by pass1/2). At scan time, `IsGcRoot`/`GcRoots`/`GcRootInfo` project
-/// `Null`, so a carry-mode scan that evaluates `WHERE @root` early would drop
-/// every GC-rooted object before the late window fills in the tags.
+/// `Null`, so a carry-mode scan that evaluates `WHERE @root = true` early
+/// would drop every GC-rooted object (Null ≠ true) before the late window
+/// fills in the tags.
 pub(crate) fn pred_uses_gc_roots(p: &Predicate) -> bool {
     match p {
         Predicate::And(a, b) | Predicate::Or(a, b) => {
