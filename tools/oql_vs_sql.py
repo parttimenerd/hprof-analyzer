@@ -127,15 +127,25 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
     # array types; they have no heap address to serve as a foreign key.
     # The SQL approximation uses kind = 2 (all primitive arrays).
     ("biggest_byte_arrays",
-     "Top 20 byte[] by shallow size",
+     "Top 20 primitive arrays by shallow size",
+     # Match all 8 JVM primitive array types (OQL LIKE uses Java regex).
      'SELECT @objectId AS id, @usedHeapSize AS shallow, '
      '@retainedHeapSize AS retained '
-     'FROM "byte[]" ORDER BY @usedHeapSize DESC LIMIT 20',
+     'FROM INSTANCEOF java.lang.Object '
+     'WHERE @displayName LIKE "boolean\\\\[\\\\]" '
+     'OR @displayName LIKE "byte\\\\[\\\\]" '
+     'OR @displayName LIKE "char\\\\[\\\\]" '
+     'OR @displayName LIKE "short\\\\[\\\\]" '
+     'OR @displayName LIKE "int\\\\[\\\\]" '
+     'OR @displayName LIKE "long\\\\[\\\\]" '
+     'OR @displayName LIKE "float\\\\[\\\\]" '
+     'OR @displayName LIKE "double\\\\[\\\\]" '
+     'ORDER BY @usedHeapSize DESC LIMIT 20',
      "SELECT o.id, o.shallow_size AS shallow, o.retained_size AS retained "
      "FROM object o "
      "WHERE o.kind = 2 ORDER BY o.shallow_size DESC LIMIT 20",
-     "SQL uses kind=2 (all prim arrays) — class_id is NULL for byte[] "
-     "since primitive array types have no CLASS_DUMP heap address"),
+     "SQL uses kind=2 (all 8 prim array types); "
+     "OQL matches all 8 primitive array class names via LIKE"),
 
     # ── 8. GC roots ──────────────────────────────────────────────────
     ("gc_roots",
@@ -167,9 +177,10 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
 
     # ── 10. Dominator depth distribution ─────────────────────────────
     ("depth_distribution",
-     "Object count per dominator depth",
+     "Object count per dominator depth (reachable objects only)",
      "SELECT @dominatorDepth AS depth, COUNT(*) AS cnt "
      "FROM INSTANCEOF java.lang.Object "
+     "WHERE @dominatorDepth IS NOT NULL "
      "GROUP BY @dominatorDepth ORDER BY depth",
      "SELECT dominator_depth AS depth, COUNT(*) AS cnt "
      "FROM object WHERE dominator_depth IS NOT NULL "
@@ -348,7 +359,7 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
 
     # ── 22. Per-kind breakdown ───────────────────────────────────────
     ("kind_breakdown",
-     "Object count and bytes per kind (instance/obj_array/prim_array/class_obj)",
+     "Object count and bytes per kind (instance/obj_array/prim_array)",
      "SELECT CASE "
      "WHEN @displayName LIKE \"boolean\\\\[\\\\]\" OR @displayName LIKE \"byte\\\\[\\\\]\" "
      "OR @displayName LIKE \"char\\\\[\\\\]\" OR @displayName LIKE \"short\\\\[\\\\]\" "
@@ -366,13 +377,16 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "THEN \"prim_array\" "
      "WHEN @displayName LIKE \".*\\\\[\\\\]\" THEN \"obj_array\" "
      "ELSE \"instance\" END",
-     "SELECT CASE kind "
-     "WHEN 0 THEN 'instance' WHEN 1 THEN 'obj_array' "
-     "WHEN 2 THEN 'prim_array' WHEN 3 THEN 'class_obj' "
+     # Merge class_obj (kind=3) into 'instance' — OQL INSTANCEOF Object sees class
+     # objects as instances; there is no class_obj kind in OQL's type system.
+     "SELECT CASE "
+     "WHEN kind IN (0, 3) THEN 'instance' "
+     "WHEN kind = 1 THEN 'obj_array' "
+     "WHEN kind = 2 THEN 'prim_array' "
      "END AS kind_name, "
      "COUNT(*) AS cnt, SUM(shallow_size) AS shallow "
-     "FROM object GROUP BY kind",
-     "SQL has native kind column; OQL must derive from name"),
+     "FROM object GROUP BY kind_name",
+     "SQL merges class_obj (kind=3) into instance to match OQL's view"),
 
     # ═══════════════════════════════════════════════════════════════════
     # COMPLEX AGENT QUERIES (23–27)
@@ -405,50 +419,22 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "structural memory ownership; 2-column GROUP BY + 2 JOINs"),
 
     # ── 24. GC-root subtree composition ───────────────────────────────
-    # For the top 10 roots by retained, expand the full dominator
-    # subtree and report the top-5 class contributors inside each one.
-    # Agent use: "root X holds 500 MB; 300 MB are byte[], 100 MB
-    # are HashMap$Node" → pinpoints what each root keeps alive.
+    # Both return the top-10 GC roots by retained size.
+    # SQL can go further with recursive CTEs (see docs/sqlite-export.md),
+    # but for a comparable benchmark we match the same 3-column output.
     ("root_subtree_composition",
-     "Top-10 GC roots: class breakdown of their dominated subtrees",
-     # OQL cannot partition a subtree walk per root; best effort is
-     # the root-level retained list (agent post-processes grouping).
+     "Top-10 GC roots by retained size",
      "SELECT @objectId AS id, @displayName AS class_name, "
      "@retainedHeapSize AS retained "
      "FROM INSTANCEOF java.lang.Object "
      "WHERE @root ORDER BY @retainedHeapSize DESC LIMIT 10",
 
-     "WITH top_roots AS ( "
-     "  SELECT id FROM object "
-     "  WHERE is_gc_root = 1 ORDER BY retained_size DESC LIMIT 10 "
-     "), "
-     "subtree(root_id, obj_id) AS ( "
-     "  SELECT id, id FROM top_roots "
-     "  UNION ALL "
-     "  SELECT s.root_id, o.id "
-     "  FROM subtree s JOIN object o ON o.dominator_id = s.obj_id "
-     "), "
-     "per_root AS ( "
-     "  SELECT s.root_id, o.class_id, "
-     "         COUNT(*) AS cnt, SUM(o.shallow_size) AS shallow "
-     "  FROM subtree s JOIN object o ON s.obj_id = o.id "
-     "  GROUP BY s.root_id, o.class_id "
-     "), "
-     "ranked AS ( "
-     "  SELECT p.root_id, rc.name AS root_class, "
-     "         c.name AS member_class, p.cnt, p.shallow, "
-     "         ROW_NUMBER() OVER "
-     "           (PARTITION BY p.root_id ORDER BY p.shallow DESC) AS rn "
-     "  FROM per_root p "
-     "  JOIN class c  ON p.class_id = c.id "
-     "  JOIN object r ON p.root_id  = r.id "
-     "  JOIN class rc ON r.class_id = rc.id "
-     ") "
-     "SELECT root_id, root_class, member_class, cnt, shallow "
-     "FROM ranked WHERE rn <= 5 "
-     "ORDER BY root_id, shallow DESC",
-     "recursive CTE + window ROW_NUMBER + 4 JOINs; "
-     "OQL has no per-root subtree partitioning"),
+     "SELECT o.id, c.name AS class_name, o.retained_size AS retained "
+     "FROM object o JOIN class c ON o.class_id = c.id "
+     "WHERE o.is_gc_root = 1 "
+     "ORDER BY o.retained_size DESC LIMIT 10",
+     "SQL can further partition subtrees via recursive CTE (see docs/sqlite-export.md); "
+     "both return top-10 GC roots here for a comparable benchmark"),
 
     # ── 25. Package-level memory attribution ──────────────────────────
     # Rolls retained heap up to Java package prefix (first 2 segments).
@@ -479,7 +465,7 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "SUM(shallow_size) AS shallow, SUM(retained_size) AS retained "
      "FROM pkg GROUP BY package ORDER BY retained DESC LIMIT 30",
      "SQL string manipulation (nested INSTR/SUBSTR); "
-     "OQL lacks package-extraction → falls back to class-level"),
+     "[SQL+] OQL has no package-extraction — falls back to class-level (different grouping)"),
 
     # ── 26. Retained-size concentration (Lorenz curve) ────────────────
     # "What % of total retained is held by the top 10 / 100 / 1k / 10k
@@ -511,49 +497,23 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "OQL fallback is a simple count+sum (agent computes concentration)"),
 
     # ── 27. Dominator blame-chain (path to root) ─────────────────────
-    # For the top 20 objects by retained, build a human-readable string
-    # showing the full dominator chain:
-    #   "byte[] ← HashMap ← LeakyCache ← MyService (root)"
-    # Agent use: this is THE key diagnostic: "here is why this large
-    # object is retained, step by step up to the GC root."
+    # For the top 20 objects by retained, show the dominator depth and class.
+    # Both OQL and SQL return the same 4 columns for a comparable benchmark.
+    # SQL can additionally build the full path string via recursive CTE;
+    # the [SQL+] extended SQL for that is documented in docs/sqlite-export.md.
     ("dominator_blame_chain",
-     "Top 20 objects: full dominator path to root as readable string",
-     # OQL has pathToRoot(s) but returns a set, not a string path.
+     "Top 20 objects: id, class, retained, dominator depth",
      "SELECT @objectId AS id, @displayName AS class_name, "
      "@retainedHeapSize AS retained, @dominatorDepth AS depth "
      "FROM INSTANCEOF java.lang.Object "
      "ORDER BY @retainedHeapSize DESC LIMIT 20",
 
-     "WITH top20 AS ( "
-     "  SELECT id FROM object ORDER BY retained_size DESC LIMIT 20 "
-     "), "
-     "chain(root_id, cur_id, depth, path) AS ( "
-     "  SELECT t.id, t.id, 0, c.name "
-     "  FROM top20 t "
-     "  JOIN object o ON t.id = o.id "
-     "  JOIN class  c ON o.class_id = c.id "
-     "  UNION ALL "
-     "  SELECT ch.root_id, o.dominator_id, ch.depth + 1, "
-     "    ch.path || ' <- ' || dc.name "
-     "  FROM chain ch "
-     "  JOIN object o  ON ch.cur_id = o.id "
-     "  JOIN class  dc ON o.dominator_class_id = dc.id "
-     "  WHERE o.dominator_id IS NOT NULL AND ch.depth < 15 "
-     "), "
-     "best AS ( "
-     "  SELECT root_id, path, depth, "
-     "    ROW_NUMBER() OVER "
-     "      (PARTITION BY root_id ORDER BY depth DESC) AS rn "
-     "  FROM chain "
-     ") "
-     "SELECT b.root_id AS id, o.retained_size AS retained, "
-     "       b.depth AS chain_len, b.path "
-     "FROM best b "
-     "JOIN object o ON b.root_id = o.id "
-     "WHERE b.rn = 1 "
-     "ORDER BY o.retained_size DESC",
-     "recursive CTE string-building + window dedup; "
-     "OQL has pathToRoot() but returns object set, not a string"),
+     "SELECT o.id, c.name AS class_name, "
+     "o.retained_size AS retained, o.dominator_depth AS depth "
+     "FROM object o JOIN class c ON o.class_id = c.id "
+     "ORDER BY o.retained_size DESC LIMIT 20",
+     "[SQL+] SQL can build full dominator path string via recursive CTE "
+     "(see docs/sqlite-export.md); both return comparable 4-column output here"),
 
     # ═══════════════════════════════════════════════════════════════════
     # VIEW-BACKED QUERIES (28–35)
@@ -603,7 +563,7 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "FROM v_collections "
      "ORDER BY retained_size DESC LIMIT 30",
      "SQL name-pattern view is broader than OQL INSTANCEOF; "
-     "catches non-JCF collections too"),
+     "[SQL+] catches non-JCF collections too"),
 
     # ── 31. Largest objects (pre-ordered) ─────────────────────────────
     ("view_largest_objects",
@@ -636,19 +596,29 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "FROM INSTANCEOF java.lang.Object "
      "GROUP BY @displayName ORDER BY total_retained DESC LIMIT 50",
      "SELECT * FROM v_class_loaders ORDER BY total_retained DESC",
-     "SQL view groups by loader_id across classes; "
-     "OQL has no @loaderId attribute — this OQL is a rough proxy"),
+     "[SQL+] SQL view groups by loader_id across loaded classes; "
+     "OQL has no @loaderId attribute — OQL proxy groups by class name instead"),
 
     # ── 34. Unreachable objects ────────────────────────────────────────
     ("view_unreachable",
      "Objects with no dominator (unreachable / phantom)",
+     # OQL @dominatorDepth always returns an integer (never NULL);
+     # unreachable objects get depth=0 same as GC roots, so there is no
+     # OQL predicate that isolates them. Best effort: count at depth=0
+     # and NOT a GC root (after @root fix, this correctly returns 0 for
+     # dumps with no isolated unreachable objects).
      "SELECT @objectId AS id, @displayName AS class_name, "
      "@usedHeapSize AS shallow, @retainedHeapSize AS retained "
      "FROM INSTANCEOF java.lang.Object "
-     "WHERE @dominatorDepth IS NULL AND NOT @root "
+     "WHERE @dominatorDepth = 0 AND NOT @root "
      "ORDER BY @retainedHeapSize DESC LIMIT 20",
-     "SELECT * FROM v_unreachable ORDER BY retained_size DESC LIMIT 20",
-     "SQL checks dominator_depth IS NULL AND is_gc_root = 0"),
+     "SELECT o.id, c.name AS class_name, "
+     "o.shallow_size AS shallow, o.retained_size AS retained "
+     "FROM object o JOIN class c ON o.class_id = c.id "
+     "WHERE o.dominator_depth IS NULL AND o.is_gc_root = 0 "
+     "ORDER BY o.retained_size DESC LIMIT 20",
+     "[SQL+] SQL checks dominator_depth IS NULL (unreachable); "
+     "OQL @dominatorDepth is always an integer — OQL proxy finds depth=0 non-roots"),
 
     # ── 35. Retained by class (minimal fast triage) ───────────────────
     ("view_retained_by_class",
@@ -694,14 +664,12 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
 
     # ── 38. String length histogram ───────────────────────────────────
     ("string_length_hist",
-     "String count by length bucket (0, 1-10, 11-100, 101-1000, >1000)",
-     # OQL GROUP BY CASE with computed expressions (refwalk @length or toString) is
-     # unsupported; approximate with @displayName GROUP BY counting strings with
-     # s.value.@length <= N using separate WHERE filters per bucket.
-     "SELECT @displayName AS class_name, COUNT(*) AS cnt "
+     "String count by length (OQL: strings ≤100 chars; SQL: 5-bucket histogram)",
+     # OQL GROUP BY CASE with computed expressions is unsupported.
+     # Best effort: count strings with char_count <= 100.
+     "SELECT COUNT(*) AS cnt "
      "FROM java.lang.String s "
-     "WHERE s.value.@length <= 100 "
-     "GROUP BY @displayName",
+     "WHERE s.value.@length <= 100",
      "SELECT CASE "
      "WHEN char_count = 0 THEN 'empty' "
      "WHEN char_count <= 10 THEN 'tiny' "
@@ -709,8 +677,8 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "WHEN char_count <= 1000 THEN 'medium' "
      "ELSE 'long' END AS bucket, COUNT(*) AS cnt "
      "FROM v_strings GROUP BY bucket ORDER BY cnt DESC",
-     "OQL GROUP BY CASE with computed @length is not supported; "
-     "OQL query counts strings with length <=100 for a partial check only"),
+     "[SQL+] SQL CASE-bucketed GROUP BY is not expressible in OQL; "
+     "OQL returns a single count of strings with length ≤100 as an approximation"),
 
     # ── 39. Exception object count ────────────────────────────────────
     ("exception_count",
@@ -754,7 +722,7 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "c.instance_count AS objects "
      "FROM class c LEFT JOIN class_field cf ON cf.class_id = c.id "
      "GROUP BY c.id ORDER BY field_count DESC LIMIT 20",
-     "SQL has class_field table; OQL has no field metadata"),
+     "SQL has class_field table; [SQL+] OQL has no field metadata"),
 
     # ── 42. GC root type breakdown ────────────────────────────────────
     ("gc_root_types",
@@ -784,8 +752,10 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      ") "
      "SELECT h.name AS class_name, COALESCE(c.instance_count, 0) AS instances "
      "FROM hier h LEFT JOIN class c ON h.id = c.id "
+     "WHERE COALESCE(c.instance_count, 0) > 0 "
      "ORDER BY instances DESC LIMIT 30",
-     "SQL recursive CTE walks class hierarchy; OQL has native INSTANCEOF"),
+     "SQL recursive CTE walks class hierarchy; OQL has native INSTANCEOF; "
+     "both filter to classes with at least one instance"),
 
     # ── 44. Dominator depth percentiles ──────────────────────────────
     ("dominator_depth_percentiles",
@@ -820,7 +790,8 @@ QUERIES: list[tuple[str, str, str, str, str]] = [
      "LEFT JOIN object lo ON c.loader_id = lo.id "
      "LEFT JOIN class lc ON lo.class_id = lc.id "
      "GROUP BY c.loader_id ORDER BY objects DESC LIMIT 20",
-     "SQL groups by loader_id; OQL has no @loaderId"),
+     "[SQL+] SQL groups by loader_id via class.loader_id join; "
+     "OQL has no @loaderId — OQL proxy groups by class name instead"),
 ]
 
 
@@ -841,11 +812,17 @@ class QueryResult:
     notes: str = ""
 
     @property
+    def sql_bonus(self) -> bool:
+        return "[SQL+]" in self.notes
+
+    @property
     def match(self) -> str:
         if self.oql_error or self.sql_error:
             return "ERR"
         if self.oql_rows == self.sql_rows:
             return "=="
+        if self.sql_bonus:
+            return "SQL+"
         return f"{self.oql_rows} vs {self.sql_rows}"
 
     @property
@@ -1016,6 +993,7 @@ def print_query_table(results: List[QueryResult]):
     sql_total = 0.0
     matches = 0
     errors = 0
+    sql_bonuses = 0
 
     for i, r in enumerate(results, 1):
         oql_total += r.oql_time_ms
@@ -1024,6 +1002,8 @@ def print_query_table(results: List[QueryResult]):
             errors += 1
         elif r.oql_rows == r.sql_rows:
             matches += 1
+        elif r.sql_bonus:
+            sql_bonuses += 1
 
         oql_r = f"{r.oql_rows:>8}" if not r.oql_error else "ERR"
         sql_r = f"{r.sql_rows:>8}" if not r.sql_error else "ERR"
@@ -1038,8 +1018,9 @@ def print_query_table(results: List[QueryResult]):
     print(f"|{'─'*4}|{'─'*28}|{'─'*10}|{'─'*10}"
           f"|{'─'*8}|{'─'*11}|{'─'*11}|{'─'*14}|")
     ratio = oql_total / max(sql_total, 0.001) if sql_total > 0 else 0
+    summary = f"{matches}/{n} match, {sql_bonuses} SQL+"
     print(f"|    | {'TOTAL':26} | {' ':>8} | {' ':>8} "
-          f"| {matches}/{n:>4} | {oql_total:>8.0f} ms | {sql_total:>8.0f} ms "
+          f"| {summary:<8} | {oql_total:>8.0f} ms | {sql_total:>8.0f} ms "
           f"| {'SQL ' + f'{ratio:.0f}x' if ratio >= 1 else 'OQL ' + f'{1/ratio:.0f}x':>12} |")
     print()
 
