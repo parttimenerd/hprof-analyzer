@@ -62,9 +62,47 @@ All notable changes to hprof-analyzer are documented here.
 - **REPL: custom prompt** — the prompt now shows the dump filename (e.g.
   `heap.hprof〉`) instead of the default reedline prompt, so you always know which
   dump you're querying.
+- **`heap export-db` — export any heap dump to SQLite** — `hprof-analyzer heap
+  export-db dump.hprof dump.sqlite` writes a fully-normalized relational
+  database with 7 tables and 21 views so the entire heap can be queried with
+  standard SQL. Includes all objects, classes, field metadata, string values,
+  GC roots, dominator depths, retained sizes, and 8 pre-built views
+  (`v_class_histogram`, `v_strings`, `v_largest_objects`, `v_collections`,
+  `v_empty_arrays`, `v_class_loaders`, `v_unreachable`, `v_retained_by_class`).
+  SQL queries are **12–55× faster** than OQL across 45 benchmark queries on
+  five real-world dumps. See `docs/sqlite-export.md` for schema documentation,
+  OQL→SQL translation examples, and benchmark numbers.
+- **`oql_vs_sql.py` benchmark — 45-query OQL vs SQL comparison tool** — a
+  Python script (`tools/oql_vs_sql.py`) that runs 45 representative
+  heap-analysis queries in both OQL and SQL on the same dump, compares row
+  counts and timings, and prints a Markdown report. Supports `--plots DIR`
+  (requires matplotlib) to generate three PNG charts: a timing scatter (log-log
+  OQL vs SQL), a per-query speedup bar chart, and a coverage doughnut. Also
+  supports `--markdown FILE` to write the full report with embedded plot
+  references.
 
 ### Fixed
 
+- **OQL: `WHERE @root` now correctly filters to GC-root objects only** — the
+  bare `@root` predicate was desugared to `@root IS NOT NULL`, which always
+  passed because `@root` returns `Bool(true/false)` (never `Null`). Fixed to
+  desugar to `@root = true` so only GC-root-tagged objects pass the filter.
+  Removes the `gc_roots` and `gc_root_types` rows from the OQL–SQL mismatch
+  table; matching-query counts improve by 2 per dump.
+- **OQL: `WHERE @root` / `WHERE @GCRoots` now run correctly in `heap query`
+  mode** — GC-root tags are populated in the full analysis pipeline, not at
+  scan time. A `WHERE @root` query in carry mode now correctly defers the
+  filter to the late phase (where `gc_root_tags` is populated) instead of
+  evaluating it at scan time where every object returned `Null`.
+- **OQL: `GROUP BY` deferred WHERE no longer re-evaluates `@length`** —
+  `@length` is captured at scan time (arrays only) and the slot is unavailable
+  in the late-phase carry. A deferred WHERE predicate referencing `@length`
+  now reads the already-captured value instead of calling the late evaluator
+  and silently returning `Null`.
+- **`export-db`: JVM array class names normalized** — the binary JVM encoding
+  for array types (e.g. `[B`, `[[Ljava.lang.String;`) is now mapped to the
+  Java source name (`byte[]`, `java.lang.String[][]`) in the exported `class`
+  table, matching the display names shown in OQL and HTML reports.
 - **Thread-local leaks now name their holder** — leak suspects held through a
   Java `ThreadLocal` (the value stored in a `ThreadLocalMap$Entry`) now carry
   `owner_thread_local_class` — the class of the thread-local value — the
