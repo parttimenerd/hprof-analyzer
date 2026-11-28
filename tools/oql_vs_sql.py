@@ -4,6 +4,7 @@ Benchmark: OQL vs SQL on the same heap dump.
 
 Usage:
     python3 tools/oql_vs_sql.py <heap.hprof> [--binary hprof-analyzer] [--warm N]
+    python3 tools/oql_vs_sql.py <heap.hprof> --plots docs/bench/ --markdown docs/bench/results.md
 
 What it does:
   1. Builds the analysis cache  (hprof-analyzer heap load --with-graph)
@@ -11,10 +12,12 @@ What it does:
   3. Runs 45 heap-analysis queries in BOTH OQL and SQL
      (22 standard + 5 complex agent + 8 view-backed + 10 extended)
   4. Compares row counts + timings, prints a Markdown report
+  5. Optionally writes PNG plots (--plots DIR) and a Markdown file (--markdown FILE)
 
 Requirements:
   - hprof-analyzer on PATH (or pass --binary)
   - Python 3.8+   (sqlite3 built-in)
+  - matplotlib    (optional, for --plots)
 """
 from __future__ import annotations
 
@@ -1039,6 +1042,253 @@ def print_error_details(results: List[QueryResult]):
     print()
 
 
+def save_plots(results: List[QueryResult], out_dir: str, dump_stem: str) -> List[str]:
+    """Generate timing + match plots.  Returns list of written file paths."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        import matplotlib.ticker as ticker
+        import numpy as np
+    except ImportError:
+        print("  (matplotlib not installed — skipping plots; pip install matplotlib)")
+        return []
+
+    os.makedirs(out_dir, exist_ok=True)
+    written = []
+
+    # Colour palette
+    C_MATCH   = "#4CAF50"   # green  — row counts match
+    C_SQLP    = "#2196F3"   # blue   — SQL+ (SQL can do more)
+    C_MISM    = "#F44336"   # red    — real mismatch
+    C_OQL_WIN = "#9C27B0"   # purple — OQL faster
+    C_SQL_WIN = "#FF9800"   # orange — SQL faster
+
+    # ── 1. Timing scatter: OQL ms vs SQL ms (log-log) ────────────────────
+    fig, ax = plt.subplots(figsize=(8, 7))
+    for r in results:
+        if r.oql_error or r.sql_error:
+            continue
+        x, y = max(r.sql_time_ms, 0.1), max(r.oql_time_ms, 0.1)
+        if r.match == "==":
+            c = C_MATCH
+        elif r.sql_bonus:
+            c = C_SQLP
+        else:
+            c = C_MISM
+        ax.scatter(x, y, color=c, s=55, zorder=3, alpha=0.85)
+        ax.annotate(r.name, (x, y), fontsize=6.5, alpha=0.75,
+                    xytext=(3, 3), textcoords="offset points")
+
+    lo = min(0.1, min((max(r.sql_time_ms, 0.1) for r in results
+                       if not r.sql_error), default=0.1))
+    hi = max(1, max((max(r.sql_time_ms, 0.1) for r in results
+                     if not r.sql_error), default=1))
+    hi = max(hi, max((max(r.oql_time_ms, 0.1) for r in results
+                      if not r.oql_error), default=1))
+    ax.plot([lo * 0.5, hi * 2], [lo * 0.5, hi * 2], "k--", linewidth=0.8,
+            alpha=0.4, label="OQL = SQL")
+    ax.set_xscale("log"); ax.set_yscale("log")
+    ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda v, _: f"{v:.0f}"))
+    ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda v, _: f"{v:.0f}"))
+    ax.set_xlabel("SQL time (ms)", fontsize=11)
+    ax.set_ylabel("OQL time (ms)", fontsize=11)
+    ax.set_title(f"Query timing: OQL vs SQL — {dump_stem}", fontsize=12)
+    from matplotlib.lines import Line2D
+    legend_els = [
+        Line2D([0], [0], marker="o", color="w", markerfacecolor=C_MATCH,  markersize=8, label="rows match"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor=C_SQLP,   markersize=8, label="SQL+ (SQL richer)"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor=C_MISM,   markersize=8, label="row-count mismatch"),
+        Line2D([0], [0], linestyle="--", color="k", alpha=0.4,             label="OQL = SQL baseline"),
+    ]
+    ax.legend(handles=legend_els, fontsize=9)
+    ax.grid(True, which="both", alpha=0.25)
+    p = os.path.join(out_dir, f"{dump_stem}_timing_scatter.png")
+    fig.tight_layout(); fig.savefig(p, dpi=130); plt.close(fig)
+    written.append(p)
+
+    # ── 2. Speedup bar chart: SQL/OQL ratio per query ─────────────────────
+    valid = [r for r in results if not r.oql_error and not r.sql_error
+             and r.oql_time_ms > 0.01 and r.sql_time_ms > 0.01]
+    if valid:
+        names  = [r.name for r in valid]
+        ratios = [r.oql_time_ms / r.sql_time_ms for r in valid]
+        colors = []
+        for ratio, r in zip(ratios, valid):
+            if r.sql_bonus:
+                colors.append(C_SQLP)
+            elif ratio >= 1:
+                colors.append(C_SQL_WIN)
+            else:
+                colors.append(C_OQL_WIN)
+
+        fig, ax = plt.subplots(figsize=(12, max(5, len(names) * 0.35)))
+        y_pos = np.arange(len(names))
+        log_ratios = np.log2(ratios)
+        bars = ax.barh(y_pos, log_ratios, color=colors, height=0.65, alpha=0.85)
+
+        ax.axvline(0, color="k", linewidth=1)
+        ax.set_yticks(y_pos)
+        ax.set_yticklabels(names, fontsize=8)
+        ax.set_xlabel("log₂(OQL time / SQL time)   ←SQL faster   OQL faster→",
+                      fontsize=10)
+        ax.set_title(f"Per-query speedup (log₂ OQL/SQL) — {dump_stem}", fontsize=12)
+        ax.xaxis.set_major_formatter(
+            ticker.FuncFormatter(lambda v, _: f"{2**abs(v):.1f}×"))
+        ax.grid(True, axis="x", alpha=0.25)
+        from matplotlib.patches import Patch
+        legend_els = [
+            Patch(facecolor=C_SQL_WIN, label="SQL faster  (bar → left of 0)"),
+            Patch(facecolor=C_OQL_WIN, label="OQL faster  (bar → right of 0)"),
+            Patch(facecolor=C_SQLP,    label="SQL+ (richer output)"),
+        ]
+        ax.legend(handles=legend_els, fontsize=9, loc="lower right")
+        p = os.path.join(out_dir, f"{dump_stem}_speedup_bar.png")
+        fig.tight_layout(); fig.savefig(p, dpi=130); plt.close(fig)
+        written.append(p)
+
+    # ── 3. Summary doughnut: match / SQL+ / mismatch / error ─────────────
+    n_match = sum(1 for r in results if not r.oql_error and not r.sql_error
+                  and r.oql_rows == r.sql_rows and not r.sql_bonus)
+    n_sqlp  = sum(1 for r in results if r.sql_bonus)
+    n_mism  = sum(1 for r in results if not r.oql_error and not r.sql_error
+                  and r.oql_rows != r.sql_rows and not r.sql_bonus)
+    n_err   = sum(1 for r in results if r.oql_error or r.sql_error)
+    labels  = ["rows match", "SQL+ (richer)", "row mismatch", "error"]
+    sizes   = [n_match, n_sqlp, n_mism, n_err]
+    colors  = [C_MATCH, C_SQLP, C_MISM, "#9E9E9E"]
+    nz = [(l, s, c) for l, s, c in zip(labels, sizes, colors) if s > 0]
+    if nz:
+        labels_, sizes_, colors_ = zip(*nz)
+        fig, ax = plt.subplots(figsize=(6, 5))
+        wedges, texts, autotexts = ax.pie(
+            sizes_, labels=labels_, colors=colors_,
+            autopct=lambda p: f"{p:.0f}%\n({round(p*len(results)/100)})",
+            startangle=90, pctdistance=0.75,
+            wedgeprops=dict(width=0.55))
+        for t in autotexts:
+            t.set_fontsize(9)
+        ax.set_title(f"Query coverage — {len(results)} queries ({dump_stem})",
+                     fontsize=12)
+        p = os.path.join(out_dir, f"{dump_stem}_coverage_pie.png")
+        fig.tight_layout(); fig.savefig(p, dpi=130); plt.close(fig)
+        written.append(p)
+
+    return written
+
+
+def write_markdown(results: List[QueryResult], md_path: str,
+                   dump_name: str, plot_paths: List[str],
+                   cache_ms: float, export_ms: float, stats: dict):
+    """Write the full benchmark report as a Markdown file."""
+    n = len(results)
+    n_match  = sum(1 for r in results if not r.oql_error and not r.sql_error
+                   and r.oql_rows == r.sql_rows and not r.sql_bonus)
+    n_sqlp   = sum(1 for r in results if r.sql_bonus)
+    n_mism   = sum(1 for r in results if not r.oql_error and not r.sql_error
+                   and r.oql_rows != r.sql_rows and not r.sql_bonus)
+    n_err    = sum(1 for r in results if r.oql_error or r.sql_error)
+    oql_total = sum(r.oql_time_ms for r in results)
+    sql_total = sum(r.sql_time_ms for r in results)
+    ratio = oql_total / max(sql_total, 0.001)
+
+    lines = [
+        f"# OQL vs SQL Benchmark — `{dump_name}`\n",
+        "## Summary\n",
+        f"| Metric | Value |",
+        f"|--------|-------|",
+        f"| Queries | {n} |",
+        f"| Row-count match | **{n_match}** / {n} |",
+        f"| SQL+ (richer output) | {n_sqlp} |",
+        f"| Row-count mismatch | {n_mism} |",
+        f"| Errors | {n_err} |",
+        f"| Total OQL time | {oql_total:.0f} ms |",
+        f"| Total SQL time | {sql_total:.0f} ms |",
+        f"| Overall winner | {'SQL' if ratio >= 1 else 'OQL'} "
+        f"({ratio:.1f}× faster) |",
+        "",
+    ]
+
+    # Plots
+    if plot_paths:
+        lines.append("## Plots\n")
+        for p in plot_paths:
+            fname = os.path.basename(p)
+            # Relative path from the markdown file's directory
+            md_dir = os.path.dirname(os.path.abspath(md_path))
+            try:
+                rel = os.path.relpath(p, md_dir)
+            except ValueError:
+                rel = p
+            if "scatter" in fname:
+                lines.append(f"### Timing scatter (OQL ms vs SQL ms, log-log scale)\n")
+                lines.append(f"![Timing scatter]({rel})\n")
+            elif "speedup" in fname:
+                lines.append(f"### Per-query speedup (log₂ OQL/SQL)\n")
+                lines.append(f"![Speedup bar chart]({rel})\n")
+            elif "coverage" in fname:
+                lines.append(f"### Coverage summary\n")
+                lines.append(f"![Coverage pie]({rel})\n")
+
+    # Build phase
+    if cache_ms or export_ms:
+        lines += [
+            "## Build Phase\n",
+            f"| Phase | Time |",
+            f"|-------|------|",
+            f"| Cache build (heap load --with-graph) | {cache_ms:.0f} ms |",
+            f"| DB export (export-db) | {export_ms:.0f} ms |",
+            "",
+        ]
+        if stats:
+            lines += [
+                f"**Heap stats:** {stats.get('objects', '?'):,} objects, "
+                f"{stats.get('classes', '?'):,} classes, "
+                f"{stats.get('shallow', 0)/1e6:.1f} MB shallow, "
+                f"{stats.get('retained', 0)/1e6:.1f} MB retained, "
+                f"{stats.get('db_size_mb', 0):.1f} MB SQLite DB\n",
+            ]
+
+    # Query table
+    lines += [
+        "## Query Results\n",
+        f"| # | Name | OQL rows | SQL rows | Match | OQL ms | SQL ms | Winner |",
+        f"|---|------|----------|----------|-------|--------|--------|--------|",
+    ]
+    for i, r in enumerate(results, 1):
+        oql_r = str(r.oql_rows) if not r.oql_error else "ERR"
+        sql_r = str(r.sql_rows) if not r.sql_error else "ERR"
+        oql_t = f"{r.oql_time_ms:.1f}" if not r.oql_error else "—"
+        sql_t = f"{r.sql_time_ms:.1f}" if not r.sql_error else "—"
+        lines.append(
+            f"| {i} | `{r.name}` | {oql_r} | {sql_r} | {r.match} "
+            f"| {oql_t} | {sql_t} | {r.speedup} |"
+        )
+    lines.append("")
+
+    # Error details
+    errs = [(r.name, r.oql_error, r.sql_error) for r in results
+            if r.oql_error or r.sql_error]
+    if errs:
+        lines.append("## Errors\n")
+        for name, oql_e, sql_e in errs:
+            if oql_e:
+                lines.append(f"- **[{name}] OQL:** {oql_e}")
+            if sql_e:
+                lines.append(f"- **[{name}] SQL:** {sql_e}")
+        lines.append("")
+
+    # Notes per query
+    lines.append("## Query Notes\n")
+    for r in results:
+        if r.notes:
+            lines.append(f"- **{r.name}:** {r.notes}")
+    lines.append("")
+
+    with open(md_path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def print_gaps():
     print_header("OQL vs SQL COVERAGE GAPS")
     print("""\
@@ -1091,6 +1341,10 @@ def main():
                     help="Skip cache/DB build (assume already done)")
     ap.add_argument("--only", nargs="*", default=None,
                     help="Run only named queries (space-separated)")
+    ap.add_argument("--plots", metavar="DIR", default=None,
+                    help="Write PNG plots to DIR (requires matplotlib)")
+    ap.add_argument("--markdown", metavar="FILE", default=None,
+                    help="Write full Markdown report (with plot image refs) to FILE")
     args = ap.parse_args()
 
     hprof = os.path.abspath(args.hprof)
@@ -1174,6 +1428,23 @@ def main():
     print_query_table(results)
     print_error_details(results)
     print_gaps()
+
+    # ── Plots ────────────────────────────────────────────────────────
+    dump_stem = Path(hprof).stem.replace(".hprof", "")
+    saved_plots: List[str] = []
+    if args.plots:
+        saved_plots = save_plots(results, args.plots, dump_stem)
+        if saved_plots:
+            print_header("PLOTS")
+            for p in saved_plots:
+                print(f"  {p}")
+            print()
+
+    # ── Markdown report ──────────────────────────────────────────────
+    if args.markdown:
+        write_markdown(results, args.markdown, dump_stem, saved_plots,
+                       cache_ms, export_ms, stats)
+        print(f"  Markdown report: {args.markdown}")
 
 
 if __name__ == "__main__":
