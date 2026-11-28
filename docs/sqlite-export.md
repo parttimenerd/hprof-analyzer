@@ -107,22 +107,21 @@ on the second run.
 
 | Dump | Objects | OQL total | SQL total | Speedup | Matching rows |
 |------|---------|-----------|-----------|---------|---------------|
-| `01_StaticCacheLeak` | 103 K | 16 432 ms | 296 ms | **SQL 55×** | 33/45 |
-| `04_UnboundedCollectionLeak` | 295 K | 26 461 ms | 906 ms | **SQL 29×** | 34/45 |
-| `18_OversizedHashMapWaste` | 362 K | 38 148 ms | 1 216 ms | **SQL 31×** | 34/45 |
-| `java_pid4244.hprof` | 10 555 K | 619 834 ms | 37 130 ms | **SQL 17×** | 35/45 |
-| `java_pid6975.hprof` | 6 642 K | 361 620 ms | 29 422 ms | **SQL 12×** | 37/45 |
+| `01_StaticCacheLeak` | 103 K | 16 432 ms | 296 ms | **SQL 55×** | 35/45 |
+| `04_UnboundedCollectionLeak` | 295 K | 26 461 ms | 906 ms | **SQL 29×** | 36/45 |
+| `18_OversizedHashMapWaste` | 362 K | 38 148 ms | 1 216 ms | **SQL 31×** | 36/45 |
+| `java_pid4244.hprof` | 10 555 K | 619 834 ms | 37 130 ms | **SQL 17×** | 37/45 |
+| `java_pid6975.hprof` | 6 642 K | 361 620 ms | 29 422 ms | **SQL 12×** | 39/45 |
 
 SQL wins every query on every dump.  Speedup ranges from **12× to 55×** and
 narrows as dumps grow larger because SQL B-tree pages no longer fit in the OS
 page cache.  On the two real-world JVM dumps (10 M and 6.6 M objects), the
 factor drops to 12–17× — still a dramatic win.
 
-The 8–12/45 non-matching rows are **not bugs** but known capability gaps:
+The 6–10/45 non-matching rows are **not bugs** but known capability gaps:
 
 | Gap | Queries affected | Root cause |
 |-----|-----------------|------------|
-| `@root` / `@GCRootInfo` need full pipeline | `gc_roots`, `gc_root_types` (2) | `heap query` runs query-only, GC tags are only tagged in the full report pipeline |
 | `biggest_byte_arrays` scope | 1 | OQL returns `byte[]` only; SQL `kind = 2` returns all primitive arrays |
 | `kind_breakdown` class-object kind | 1 | OQL `INSTANCEOF Object` excludes class objects |
 | `root_subtree_composition` | 1 | Complex recursive subquery not expressible in OQL |
