@@ -3186,12 +3186,12 @@ pub(crate) fn value_to_qv(v: &Value) -> QueryValue {
     }
 }
 
-/// Apply a binary arithmetic operator with Java numeric semantics.
+/// Apply a binary arithmetic operator with SQL numeric semantics.
 ///
-/// - Both `Int`: result is `Int`, using wrapping arithmetic (Java `long` overflow
-///   wraps). Division by zero → `QueryValue::Null` (safe row-level sentinel; Java
-///   would throw `ArithmeticException` which must not crash the analyzer).
-///   `i64::MIN / -1` also uses `wrapping_div` so it wraps to `i64::MIN`.
+/// - Both `Int`: `+`, `-`, `*`, `%` stay `Int` (wrapping arithmetic for Java
+///   `long` overflow). `/` promotes **both operands to `f64`** so `5 / 2 = 2.5`
+///   (SQL standard), not `2` (Java/C integer truncation). Division by zero →
+///   `QueryValue::Null` (safe row-level sentinel).
 /// - Any `Float` operand: both sides promoted to `f64`, result is `Float`.
 ///   Float division by zero → IEEE 754 `±inf`/`NaN` (Java parity).
 /// - Any `Null`/`Str`/`Bool`/`ObjRef` operand → `QueryValue::Null` (arithmetic
@@ -3202,11 +3202,13 @@ pub(crate) fn arith(lhs: &QueryValue, op: ArithOp, rhs: &QueryValue) -> QueryVal
             ArithOp::Add => QueryValue::Int(a.wrapping_add(*b)),
             ArithOp::Sub => QueryValue::Int(a.wrapping_sub(*b)),
             ArithOp::Mul => QueryValue::Int(a.wrapping_mul(*b)),
+            // SQL semantics: int/int promotes to float (5/2 = 2.5, not 2).
+            // Div-by-zero → Null (consistent with the Int/Float arm below).
             ArithOp::Div => {
                 if *b == 0 {
                     QueryValue::Null
                 } else {
-                    QueryValue::Int(a.wrapping_div(*b))
+                    QueryValue::Float(*a as f64 / *b as f64)
                 }
             }
             ArithOp::Mod => {
@@ -4952,6 +4954,44 @@ mod tests {
         assert_eq!(
             decode("b", 0, crate::types::HprofType::Byte, &[0x2a]),
             QueryValue::Int(42)
+        );
+    }
+
+    #[test]
+    fn decode_byte_sign_extends_negative() {
+        // Java byte is signed: 0xFF → -1, not 255.
+        assert_eq!(
+            decode("b", 0, crate::types::HprofType::Byte, &[0xff]),
+            QueryValue::Int(-1)
+        );
+        assert_eq!(
+            decode("b", 0, crate::types::HprofType::Byte, &[0x80]),
+            QueryValue::Int(-128)
+        );
+    }
+
+    #[test]
+    fn int_div_promotes_to_float() {
+        // SQL semantics: int / int → float (5/2 = 2.5, not 2).
+        use crate::query::ast::ArithOp;
+        assert_eq!(
+            arith(&QueryValue::Int(5), ArithOp::Div, &QueryValue::Int(2)),
+            QueryValue::Float(2.5)
+        );
+        // Even division still returns float.
+        assert_eq!(
+            arith(&QueryValue::Int(6), ArithOp::Div, &QueryValue::Int(2)),
+            QueryValue::Float(3.0)
+        );
+        // Division by zero → Null.
+        assert_eq!(
+            arith(&QueryValue::Int(5), ArithOp::Div, &QueryValue::Int(0)),
+            QueryValue::Null
+        );
+        // Modulo stays integer.
+        assert_eq!(
+            arith(&QueryValue::Int(5), ArithOp::Mod, &QueryValue::Int(2)),
+            QueryValue::Int(1)
         );
     }
 
