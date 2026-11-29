@@ -53,6 +53,40 @@ The SQLite export addresses both:
 
 ---
 
+## Verdict
+
+**SQL wins every query on every dump, by 12–55×.**
+
+Benchmarked across 45 heap-analysis queries on five dumps (103 K to 10 M
+objects, Apple M4 Pro):
+
+| Dump | Objects | OQL total | SQL total | Speedup | Rows matching |
+|------|---------|-----------|-----------|---------|---------------|
+| `01_StaticCacheLeak` | 103 K | 16 432 ms | 296 ms | **55×** | 35/45 |
+| `04_UnboundedCollectionLeak` | 295 K | 26 461 ms | 906 ms | **29×** | 36/45 |
+| `18_OversizedHashMapWaste` | 362 K | 38 148 ms | 1 216 ms | **31×** | 36/45 |
+| `java_pid4244` | 10 555 K | 619 834 ms | 37 130 ms | **17×** | 37/45 |
+| `java_pid6975` | 6 642 K | 361 620 ms | 29 422 ms | **12×** | 39/45 |
+
+The speedup narrows as dumps grow larger (B-tree pages stop fitting in the OS
+page cache), but even at 10 M objects the factor is 17×.  The 6–10 non-matching
+rows are **known capability gaps**, not bugs — primarily SQL-only queries (class
+loader grouping, recursive subtree composition) that have no OQL equivalent.
+
+**When NOT to export:** if you need live Java instance field values (`x.size`,
+`x.name`), you must use OQL — field values are not stored in the analysis cache
+and therefore not in the export.  For everything else — repeated queries,
+external tools, recursive traversals, window functions — export first.
+
+To generate the benchmark yourself:
+
+```console
+$ python3 tools/oql_vs_sql.py heap.hprof
+$ python3 tools/oql_vs_sql.py heap.hprof --plots docs/bench/ --markdown docs/bench/results.md
+```
+
+---
+
 ## Quick start
 
 ```console
@@ -105,6 +139,8 @@ on the second run.
 
 ### Query speedup (OQL vs SQL, 45 queries, Apple M4 Pro)
 
+See [Verdict](#verdict) for the summary table.  Detail per dump:
+
 | Dump | Objects | OQL total | SQL total | Speedup | Matching rows |
 |------|---------|-----------|-----------|---------|---------------|
 | `01_StaticCacheLeak` | 103 K | 16 432 ms | 296 ms | **SQL 55×** | 35/45 |
@@ -115,8 +151,7 @@ on the second run.
 
 SQL wins every query on every dump.  Speedup ranges from **12× to 55×** and
 narrows as dumps grow larger because SQL B-tree pages no longer fit in the OS
-page cache.  On the two real-world JVM dumps (10 M and 6.6 M objects), the
-factor drops to 12–17× — still a dramatic win.
+page cache.
 
 The 6–10/45 non-matching rows are **not bugs** but known capability gaps:
 

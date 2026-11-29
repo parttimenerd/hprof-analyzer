@@ -14,6 +14,7 @@ Analyze Java heap dumps and find memory leaks. One binary, no JVM required — g
 | **[OQL queries](#oql-queries)** — GROUP BY, aggregates, viz directives, Eclipse MAT-compatible | `hprof-analyzer query heap.hprof --query "..."` |
 | **[Interactive REPL](#interactive-repl)** — Tab completion, named views, result shaping, persistent history | `hprof-analyzer query heap.hprof --repl` |
 | **[Interactive analysis](#cached-interactive-analysis)** — histogram, dominator tree, inspect objects (cached, sub-second after first run) | `hprof-analyzer heap summary heap.hprof` |
+| **[SQLite export](#sqlite-export)** — export to SQLite for SQL queries, window functions, recursive CTEs, and external tools (12–55× faster than OQL) | `hprof-analyzer heap export-db heap.hprof dump.sqlite` |
 | **[MCP server](#mcp-server)** — AI-assisted triage in Claude, Cline, and other agents | `hprof-analyzer mcp` |
 | **[Browser UI](https://parttimenerd.github.io/hprof-analyzer/)** — WebAssembly, works offline, up to 3 GB | [Open in browser](https://parttimenerd.github.io/hprof-analyzer/) |
 | **[Secret detection](#secret-detection)** — find credentials and tokens in heap strings ([betterleaks](https://github.com/betterleaks/betterleaks) patterns) | `hprof-analyzer detect-secrets heap.hprof` |
@@ -38,6 +39,7 @@ Also: [heap redaction](#heap-redaction), [HTTP API](#http-api-server-subcommand)
   - [Tune the report size with `--detail`](#tune-the-report-size-with---detail)
 - [OQL queries](#oql-queries)
   - [Interactive REPL](#interactive-repl)
+- [SQLite export](#sqlite-export)
 - [Cached interactive analysis](#cached-interactive-analysis)
 - [MCP server](#mcp-server)
 - [AI assistant integration](#ai-assistant-integration)
@@ -346,6 +348,43 @@ Use `--query=` (with `=`) to avoid `clap` misinterpreting the leading `--` in th
 
 The full OQL language reference (grammar, attributes, aggregates, visualization directives, worked examples) is in [docs/OQL.md](docs/OQL.md).
 
+## SQLite export
+
+Export a fully-analysed heap dump to a SQLite database for fast SQL queries, recursive CTEs, window functions, and external tooling (Jupyter, DBeaver, DataGrip).
+
+```sh
+# Export (builds analysis cache on first run, reuses on second)
+hprof-analyzer heap export-db heap.hprof dump.sqlite
+
+# Query with sqlite3
+sqlite3 dump.sqlite "SELECT * FROM v_class_histogram ORDER BY total_retained DESC LIMIT 20"
+
+# Or use Python / pandas
+python3 -c "import sqlite3, pandas as pd; \
+  df = pd.read_sql('SELECT * FROM v_class_histogram ORDER BY total_retained DESC LIMIT 50', \
+  sqlite3.connect('dump.sqlite')); print(df)"
+```
+
+**Why bother?** OQL (`heap query`) is the fastest path for one-off queries because it needs no setup. SQLite shines when:
+- You run the same dump repeatedly — build once, query in <5 ms
+- You need recursive CTEs (dominator path as a string, full class hierarchy)
+- You need window functions (Lorenz curve, running totals, percentiles)
+- You want an external tool (Jupyter, DBeaver, DataGrip) to browse the heap
+
+**Speed:** benchmarked against 45 heap-analysis queries across five dumps — SQL wins every query on every dump, by 12–55×:
+
+| Dump | Objects | OQL total | SQL total | Speedup |
+|------|---------|-----------|-----------|---------|
+| `01_StaticCacheLeak` | 103 K | 16 432 ms | 296 ms | **55×** |
+| `04_UnboundedCollectionLeak` | 295 K | 26 461 ms | 906 ms | **29×** |
+| `18_OversizedHashMapWaste` | 362 K | 38 148 ms | 1 216 ms | **31×** |
+| `java_pid4244` | 10 555 K | 619 834 ms | 37 130 ms | **17×** |
+| `java_pid6975` | 6 642 K | 361 620 ms | 29 422 ms | **12×** |
+
+The database ships with 7 tables and 21 pre-built views covering class histograms, dominator tree, GC roots, duplicate strings, class hierarchy (recursive CTE), and more. Skip edge export with `--no-edges` for a 20–40% smaller database when you don't need graph-traversal queries.
+
+See [docs/sqlite-export.md](docs/sqlite-export.md) for the full schema, OQL→SQL mapping, sample queries (including SQL-only queries OQL cannot express), and performance notes.
+
 ## Cached interactive analysis
 
 The `heap` subcommand group runs the full analysis once, writes a cache alongside the dump, and serves all results in ~1 s on every subsequent call. No flags or setup needed. This is the fastest interface for repeated exploration of the same dump.
@@ -382,6 +421,7 @@ Available subcommands:
 | `heap find-incoming <dump> --index N [--limit N]` | List all objects that directly reference a given object. Requires graph cache (`heap load --with-graph`). |
 | `heap docs [--topic syntax\|attributes\|examples\|workflow]` | Full OQL reference (no dump needed) |
 | `heap load <dump> [--with-graph]` | Pre-populate cache; `--with-graph` enables `heap find-incoming` and inbound refs in `heap inspect` |
+| `heap export-db <dump> <output.sqlite> [--no-edges] [--no-strings]` | Export to SQLite: 7 tables, 21 views. `--no-edges` skips the reference table (20–40% smaller). See [SQLite export](#sqlite-export). |
 | `heap cache-list [<dump>]` | Show cache entries and sizes |
 | `heap cache-clear <dump>` | Delete cache for a dump |
 
@@ -811,7 +851,7 @@ hprof-analyzer <INPUT> [OUTPUT] [OPTIONS]
 Named subcommands:
   compare      Compare reports (MAT export vs ours, or two of ours across time)
   completions  Generate a shell completion script
-  heap         Cached interactive analysis: query, browse, inspect (see above)
+  heap         Cached interactive analysis: query, browse, inspect, export-db (see above)
   mat          Generate Eclipse MAT index cache files
   mcp          Start the MCP server for AI assistant integration (Claude, Cline, etc.)
   query        Run OQL queries against a heap dump (no full report needed)
