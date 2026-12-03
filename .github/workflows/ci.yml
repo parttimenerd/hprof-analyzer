@@ -16,9 +16,34 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Detect which paths changed so downstream jobs can skip the full Rust build
+  # when only docs/HTML/Markdown files were touched.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - 'src/**'
+              - 'crates/**'
+              - 'tests/**'
+              - 'web/**'
+              - 'scripts/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'build.rs'
+              - '.github/workflows/**'
+
   # Lint + full test suite (unit + integration + parity). Ubuntu only: the tests
   # are platform-independent and the parity fixtures are the same everywhere.
   build-test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -128,9 +153,13 @@ jobs:
 
   # Deploy GitHub Pages only on main push, after build-test passes.
   # Re-uses the binary artifact from build-test to avoid a second full Rust build.
+  # On docs-only pushes, build-test is skipped — deploy still runs but rebuilds
+  # the binary itself (the wasm/pages build needs it regardless).
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: build-test
+    needs: [changes, build-test]
+    # Allow deploy to run even when build-test was skipped (docs-only push).
+    # 'skipped' counts as success here; a genuine failure still blocks deploy.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -162,13 +191,23 @@ jobs:
       # Download AFTER cache restore — rust-cache restores target/ and would
       # overwrite the artifact if this step came first.
       - name: Download binary artifact
+        if: needs.build-test.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: hprof-analyzer-linux
           path: target/release
 
       - name: Make binary executable
+        if: needs.build-test.result == 'success'
         run: chmod +x target/release/hprof-analyzer
+
+      # On docs-only pushes build-test was skipped; rebuild the binary here.
+      - name: Build binary (docs-only push, build-test skipped)
+        if: needs.build-test.result == 'skipped'
+        run: |
+          cd web && npm ci && cd ..
+          cargo build --release --features native
+          chmod +x target/release/hprof-analyzer
 
       - name: Generate sample reports
         run: BIN=$(pwd)/target/release/hprof-analyzer ./scripts/gen-samples.sh
@@ -219,8 +258,8 @@ jobs:
   # Package the linux-gnu binary from build-test alongside hprof-redact.
   # Reuses the build-test artifact to avoid a duplicate full Rust build.
   package-linux-gnu:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: build-test
+    if: (github.ref == 'refs/heads/main' && github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && needs.build-test.result == 'success'
+    needs: [changes, build-test]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -272,7 +311,8 @@ jobs:
 
   # Build release binaries for all non-linux-gnu targets.
   build-release:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: (github.ref == 'refs/heads/main' && github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && needs.changes.outputs.rust == 'true'
+    needs: changes
     name: build-release (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -601,7 +641,7 @@ jobs:
   # Main push / manual: replace the single rolling `nightly` pre-release.
   release-nightly:
     needs: [build-release, package-linux-gnu]
-    if: (github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch'
+    if: ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch') && needs.build-release.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

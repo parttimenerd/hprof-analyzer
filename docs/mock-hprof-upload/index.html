@@ -3,422 +3,1083 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>HeapGuru — Free Java Heap Analysis</title>
+<title>HeapAnalyzer.io — Free Java Heap Dump Analysis Platform</title>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
-  --navy: #0d1b2a;
-  --navy2: #162032;
-  --navy3: #1e2d40;
-  --border: #2a3f57;
-  --fg: #e8edf3;
-  --muted: #7a90a8;
-  --accent: #00c8a0;
-  --accent2: #00a882;
-  --orange: #f97316;
+  --bg: #ffffff;
+  --bg2: #f8fafc;
+  --bg3: #f1f5f9;
+  --border: #e2e8f0;
+  --border2: #cbd5e1;
+  --fg: #0f172a;
+  --fg2: #1e293b;
+  --muted: #64748b;
+  --muted2: #94a3b8;
+  --accent: #2563eb;
+  --accent-h: #1d4ed8;
+  --accent-light: #eff6ff;
+  --accent-mid: #bfdbfe;
+  --green: #16a34a;
+  --green-bg: #f0fdf4;
+  --orange: #ea580c;
+  --orange-bg: #fff7ed;
+  --purple: #7c3aed;
+  --purple-bg: #f5f3ff;
   --radius: 10px;
+  --shadow: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06);
+  --shadow-md: 0 4px 6px -1px rgba(0,0,0,.07), 0 2px 4px -1px rgba(0,0,0,.05);
+  --shadow-lg: 0 10px 15px -3px rgba(0,0,0,.08), 0 4px 6px -2px rgba(0,0,0,.04);
+  --shadow-xl: 0 20px 25px -5px rgba(0,0,0,.1), 0 10px 10px -5px rgba(0,0,0,.04);
 }
 
 body {
-  background: var(--navy);
+  background: var(--bg);
   color: var(--fg);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
+  font-size: 15px;
+  line-height: 1.6;
+  overflow-x: hidden;
 }
+a { color: inherit; text-decoration: none; }
+code { font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.88em; background: var(--bg3); padding: 0.1em 0.4em; border-radius: 4px; border: 1px solid var(--border); }
+
+/* ── Cookie banner ── */
+#cookie-banner {
+  position: fixed; bottom: 0; left: 0; right: 0; z-index: 999;
+  background: var(--fg2); color: #e2e8f0;
+  padding: 1rem 2rem;
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  box-shadow: 0 -4px 24px rgba(0,0,0,.18);
+  font-size: 0.82rem;
+}
+#cookie-banner a { color: #93c5fd; text-decoration: underline; }
+.cookie-actions { display: flex; gap: 0.6rem; flex-shrink: 0; }
+.cookie-btn { padding: 0.4rem 1rem; border-radius: 6px; font-size: 0.8rem; font-weight: 700; cursor: pointer; border: none; }
+.cookie-btn.accept { background: var(--accent); color: #fff; }
+.cookie-btn.reject { background: transparent; color: #94a3b8; border: 1px solid #334155; }
+
+/* ── Top bar ── */
+.topbar {
+  background: linear-gradient(90deg, #1d4ed8 0%, #7c3aed 100%);
+  color: #fff; text-align: center; padding: 0.45rem 1rem;
+  font-size: 0.8rem; font-weight: 500;
+}
+.topbar a { color: #bfdbfe; text-decoration: underline; }
+.topbar strong { color: #fde68a; }
 
 /* ── Nav ── */
 nav {
-  background: var(--navy2);
+  background: rgba(255,255,255,0.95);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
-  padding: 0 2rem;
-  height: 56px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  position: sticky; top: 0; z-index: 100;
+  box-shadow: 0 1px 0 var(--border);
 }
-.nav-brand {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  font-size: 1.2rem;
-  font-weight: 800;
-  letter-spacing: -0.01em;
+.nav-inner {
+  max-width: 1200px; margin: 0 auto; padding: 0 1.5rem;
+  height: 60px; display: flex; align-items: center; gap: 2rem;
 }
-.nav-brand .brand-icon {
-  width: 32px;
-  height: 32px;
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 1rem;
+.nav-brand { display: flex; align-items: center; gap: 0.55rem; flex-shrink: 0; }
+.brand-logo {
+  width: 34px; height: 34px;
+  background: linear-gradient(135deg, var(--accent), var(--purple));
+  border-radius: 8px; display: flex; align-items: center; justify-content: center;
 }
-.nav-brand .brand-name { color: var(--fg); }
-.nav-brand .brand-name span { color: var(--accent); }
-.nav-links {
-  display: flex;
-  gap: 1.5rem;
-  list-style: none;
-}
+.brand-logo svg { width: 20px; height: 20px; }
+.brand-wordmark { font-size: 1.1rem; font-weight: 800; letter-spacing: -0.02em; color: var(--fg); }
+.brand-wordmark span { color: var(--accent); }
+
+.nav-links { display: flex; list-style: none; gap: 0.1rem; margin-left: 0.5rem; }
 .nav-links a {
-  color: var(--muted);
-  text-decoration: none;
-  font-size: 0.875rem;
+  display: flex; align-items: center; gap: 0.3rem;
+  padding: 0.4rem 0.75rem; border-radius: 6px;
+  font-size: 0.875rem; color: var(--muted); font-weight: 500;
+  transition: color 0.1s, background 0.1s;
 }
-.nav-links a:hover { color: var(--fg); }
-.nav-cta {
-  padding: 0.4rem 1rem;
-  background: var(--accent);
-  color: var(--navy);
-  border-radius: 6px;
-  font-size: 0.85rem;
-  font-weight: 700;
-  text-decoration: none;
-  pointer-events: none;
-  cursor: default;
+.nav-links a:hover { color: var(--fg); background: var(--bg2); }
+.nav-links .has-badge { position: relative; }
+.nav-badge {
+  position: absolute; top: 0; right: 0;
+  background: var(--green); color: #fff;
+  font-size: 0.58rem; font-weight: 700; padding: 1px 4px; border-radius: 4px;
+  transform: translate(4px, -4px); letter-spacing: 0.03em;
 }
+.nav-right { margin-left: auto; display: flex; align-items: center; gap: 0.75rem; }
+.btn-ghost { font-size: 0.875rem; font-weight: 600; color: var(--muted); padding: 0.4rem 0.9rem; border-radius: 6px; }
+.btn-ghost:hover { color: var(--fg); background: var(--bg2); }
+.btn-primary {
+  font-size: 0.875rem; font-weight: 700; color: #fff;
+  background: var(--accent); padding: 0.45rem 1.1rem; border-radius: 7px;
+  border: none; cursor: pointer; transition: background 0.1s;
+  display: inline-flex; align-items: center; gap: 0.3rem;
+}
+.btn-primary:hover { background: var(--accent-h); }
 
 /* ── Hero ── */
-.hero-band {
-  background: linear-gradient(180deg, var(--navy2) 0%, var(--navy) 100%);
-  border-bottom: 1px solid var(--border);
-  padding: 3.5rem 2rem 3rem;
-  text-align: center;
+.hero {
+  background: linear-gradient(180deg, #f0f5ff 0%, #ffffff 60%);
+  padding: 5rem 1.5rem 4rem; text-align: center;
+  border-bottom: 1px solid var(--border); position: relative; overflow: hidden;
 }
-.hero-band h1 {
-  font-size: 2.4rem;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  margin-bottom: 0.75rem;
-  line-height: 1.2;
+.hero::before {
+  content: ''; position: absolute; inset: 0;
+  background: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(37,99,235,.12), transparent);
+  pointer-events: none;
 }
-.hero-band h1 em {
-  font-style: normal;
-  background: linear-gradient(90deg, var(--accent), #4ade80);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+.hero-eyebrow {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  background: var(--accent-light); color: var(--accent);
+  border: 1px solid var(--accent-mid); border-radius: 99px;
+  padding: 0.3rem 0.9rem; font-size: 0.78rem; font-weight: 700;
+  letter-spacing: 0.03em; margin-bottom: 1.5rem;
 }
-.hero-band p {
-  color: var(--muted);
-  font-size: 1.05rem;
-  max-width: 520px;
-  margin: 0 auto 1.5rem;
-  line-height: 1.6;
-}
-.hero-pills {
-  display: flex;
-  justify-content: center;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-.pill {
-  background: var(--navy3);
-  border: 1px solid var(--border);
-  border-radius: 99px;
-  padding: 0.3rem 0.85rem;
-  font-size: 0.78rem;
-  color: var(--muted);
-}
-.pill .pi { margin-right: 0.3rem; }
+.hero-eyebrow .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); animation: blink 1.5s ease-in-out infinite; }
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
 
-/* ── Main layout ── */
-main {
-  flex: 1;
-  display: flex;
-  justify-content: center;
-  padding: 2.5rem 1.5rem 4rem;
+.hero h1 {
+  font-size: clamp(2.2rem, 5vw, 3.5rem); font-weight: 900;
+  letter-spacing: -0.04em; line-height: 1.1; color: var(--fg);
+  max-width: 780px; margin: 0 auto 1.25rem;
 }
+.hero h1 em { font-style: normal; color: var(--accent); }
+.hero h1 .cross {
+  display: inline-block;
+  text-decoration: line-through; text-decoration-color: #ef4444; text-decoration-thickness: 3px;
+  color: var(--muted); font-weight: 700;
+}
+.hero-sub { color: var(--muted); font-size: 1.15rem; max-width: 560px; margin: 0 auto 2rem; line-height: 1.65; }
+.hero-actions { display: flex; justify-content: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 2rem; }
+.btn-hero {
+  font-size: 1.05rem; font-weight: 800; color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--purple));
+  padding: 0.85rem 2rem; border-radius: 10px; border: none; cursor: pointer;
+  transition: opacity 0.15s, transform 0.1s; box-shadow: 0 4px 14px rgba(37,99,235,.4);
+  display: inline-flex; align-items: center; gap: 0.4rem;
+}
+.btn-hero:hover { opacity: 0.92; transform: translateY(-2px); box-shadow: 0 6px 20px rgba(37,99,235,.5); }
+.btn-hero-outline {
+  font-size: 1.05rem; font-weight: 600; color: var(--fg);
+  background: #fff; padding: 0.85rem 2rem; border-radius: 10px;
+  border: 1px solid var(--border2); cursor: pointer;
+  transition: border-color 0.1s, background 0.1s;
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  box-shadow: var(--shadow);
+}
+.btn-hero-outline:hover { border-color: var(--accent); background: var(--accent-light); }
+.social-proof { display: flex; align-items: center; justify-content: center; gap: 0.75rem; color: var(--muted); font-size: 0.82rem; margin-bottom: 3.5rem; }
+.avatar-stack { display: flex; }
+.avatar-stack span {
+  width: 30px; height: 30px; border-radius: 50%; border: 2px solid #fff; margin-right: -9px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 0.68rem; font-weight: 800; flex-shrink: 0;
+}
+.avatar-stack span:nth-child(1) { background: #dbeafe; color: #1d4ed8; }
+.avatar-stack span:nth-child(2) { background: #dcfce7; color: #15803d; }
+.avatar-stack span:nth-child(3) { background: #fce7f3; color: #9d174d; }
+.avatar-stack span:nth-child(4) { background: #fef9c3; color: #854d0e; }
+.avatar-stack span:nth-child(5) { background: #f3e8ff; color: #6d28d9; }
+.stars { color: #f59e0b; letter-spacing: -1px; font-size: 0.95rem; }
 
-.upload-card {
-  background: var(--navy2);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  width: 100%;
-  max-width: 560px;
-  padding: 2rem;
-}
-.upload-card h2 {
-  font-size: 1.15rem;
-  font-weight: 700;
-  margin-bottom: 0.35rem;
-}
-.upload-card .subtitle {
-  font-size: 0.85rem;
-  color: var(--muted);
-  margin-bottom: 1.5rem;
-}
-
-/* ── Drop zone ── */
-#drop-zone {
-  border: 2px dashed var(--border);
-  border-radius: var(--radius);
-  padding: 2.5rem 1.5rem;
-  text-align: center;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
-  margin-bottom: 1.25rem;
-  position: relative;
-}
-#drop-zone input[type=file] {
-  position: absolute; inset: 0; opacity: 0; cursor: pointer;
-}
-#drop-zone:hover, #drop-zone.drag-over {
-  border-color: var(--accent);
-  background: rgba(0,200,160,0.05);
-}
-.drop-cloud {
-  font-size: 2.75rem;
-  margin-bottom: 0.6rem;
-  line-height: 1;
-}
-.drop-main { font-size: 1rem; font-weight: 600; margin-bottom: 0.3rem; }
-.drop-hint { font-size: 0.82rem; color: var(--muted); }
-.drop-hint b { color: var(--fg); }
-.selected-name {
-  display: none;
-  margin-top: 0.6rem;
-  font-size: 0.85rem;
-  color: var(--accent);
-  font-weight: 600;
-}
-#drop-zone.has-file .selected-name { display: block; }
-#drop-zone.has-file { border-color: var(--accent); border-style: solid; }
-
-/* ── Options row ── */
-.options-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.75rem;
-  margin-bottom: 1.25rem;
-}
-.option-toggle {
-  background: var(--navy3);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.65rem 0.85rem;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.82rem;
-  color: var(--muted);
-  cursor: default;
-}
-.option-toggle .dot {
-  width: 14px; height: 14px;
-  border-radius: 4px;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-.option-toggle .dot.off { background: var(--border); }
-
-/* ── Submit ── */
-#btn-analyze {
-  display: block;
-  width: 100%;
-  padding: 0.9rem;
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  color: var(--navy);
-  border: none;
-  border-radius: var(--radius);
-  font-size: 1rem;
-  font-weight: 800;
-  cursor: pointer;
-  transition: opacity 0.15s;
-  letter-spacing: 0.01em;
-}
-#btn-analyze:hover { opacity: 0.92; }
-
-/* ── Progress overlay ── */
-#progress-overlay {
-  display: none;
-  flex-direction: column;
-  align-items: center;
-  padding: 2.5rem 1.5rem;
-  text-align: center;
-}
-#progress-overlay.active { display: flex; }
-
-.spinner {
-  width: 56px; height: 56px;
-  border-radius: 50%;
-  border: 4px solid var(--border);
-  border-top-color: var(--accent);
-  animation: spin 0.9s linear infinite;
-  margin-bottom: 1.25rem;
-}
-@keyframes spin { to { transform: rotate(360deg); } }
-
-.progress-stage {
-  font-size: 1rem;
-  font-weight: 600;
-  margin-bottom: 0.35rem;
-  min-height: 1.4rem;
-}
-.progress-sub {
-  font-size: 0.82rem;
-  color: var(--muted);
-  margin-bottom: 1.25rem;
-}
-.fake-bar-track {
-  width: 100%;
-  max-width: 320px;
-  height: 6px;
-  background: var(--border);
-  border-radius: 99px;
+/* ── Mock terminal ── */
+.hero-preview {
+  max-width: 820px; margin: 0 auto;
+  background: #0f172a; border-radius: 14px;
+  box-shadow: 0 30px 60px rgba(0,0,0,.25), 0 0 0 1px rgba(255,255,255,.08);
   overflow: hidden;
 }
-.fake-bar-fill {
-  height: 100%;
-  background: linear-gradient(90deg, var(--accent), #4ade80);
-  border-radius: 99px;
-  transition: width 0.6s ease;
-  width: 0%;
+.preview-chrome {
+  background: #1e293b; padding: 0.65rem 1rem;
+  display: flex; align-items: center; gap: 0.5rem;
+  border-bottom: 1px solid #334155;
 }
+.preview-dots { display: flex; gap: 6px; }
+.preview-dots span { width: 12px; height: 12px; border-radius: 50%; }
+.preview-dots span:nth-child(1) { background: #ef4444; }
+.preview-dots span:nth-child(2) { background: #f59e0b; }
+.preview-dots span:nth-child(3) { background: #22c55e; }
+.preview-url {
+  flex: 1; background: #0f172a; border-radius: 6px;
+  padding: 0.3rem 0.75rem; font-size: 0.75rem; color: #94a3b8;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  display: flex; align-items: center; gap: 0.4rem; border: 1px solid #334155;
+}
+.preview-url .lock { color: #22c55e; font-size: 0.7rem; }
+.preview-body { padding: 1.25rem 1.5rem; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.78rem; line-height: 1.65; color: #94a3b8; min-height: 160px; }
+.preview-body .c-green { color: #4ade80; }
+.preview-body .c-blue  { color: #60a5fa; }
+.preview-body .c-yellow{ color: #fbbf24; }
+.preview-body .c-red   { color: #f87171; }
+.preview-body .c-cyan  { color: #67e8f9; }
+.preview-body .c-white { color: #f1f5f9; }
+.preview-body .c-dim   { color: #475569; }
+.c-tag { display: inline-block; background: rgba(37,99,235,.25); color: #93c5fd; border-radius: 4px; padding: 0 5px; font-size: 0.72rem; font-weight: 700; margin-right: 0.3rem; }
 
-/* ── Trust row ── */
-.trust-row {
-  display: flex;
-  justify-content: center;
-  gap: 1.5rem;
-  flex-wrap: wrap;
-  padding: 1.5rem 2rem;
-  border-top: 1px solid var(--border);
-  margin-top: 1.5rem;
+/* ── Stats bar ── */
+.stats-bar { background: var(--fg); color: #e2e8f0; padding: 1.5rem; }
+.stats-inner { max-width: 1000px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; text-align: center; }
+@media (max-width: 600px) { .stats-inner { grid-template-columns: repeat(2, 1fr); } }
+.stat-num { font-size: 2rem; font-weight: 900; letter-spacing: -0.04em; color: #fff; }
+.stat-num span { color: #60a5fa; }
+.stat-label { font-size: 0.75rem; color: #64748b; font-weight: 500; margin-top: 0.1rem; }
+
+/* ── Live ticker ── */
+.ticker-bar { background: #0f172a; padding: 0.5rem 0; overflow: hidden; border-bottom: 1px solid #1e293b; }
+.ticker-track { display: flex; gap: 3rem; white-space: nowrap; animation: ticker 28s linear infinite; }
+.ticker-item { font-size: 0.75rem; color: #64748b; display: inline-flex; align-items: center; gap: 0.5rem; }
+.ticker-item .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+.ticker-item b { color: #94a3b8; }
+@keyframes ticker { 0%{transform:translateX(0)} 100%{transform:translateX(-50%)} }
+
+/* ── Logos band ── */
+.logos-band { background: var(--bg2); border-bottom: 1px solid var(--border); padding: 2rem 1.5rem; text-align: center; }
+.logos-band p { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted2); margin-bottom: 1.5rem; }
+.logo-row { display: flex; justify-content: center; align-items: center; gap: 2.5rem; flex-wrap: wrap; }
+.logo-pill { font-size: 0.95rem; font-weight: 800; color: var(--muted2); letter-spacing: -0.02em; padding: 0.3rem 0.6rem; opacity: 0.6; font-family: 'Georgia', serif; }
+.logo-pill.sans { font-family: -apple-system, sans-serif; font-weight: 900; }
+.logo-pill.mono { font-family: 'SFMono-Regular', Consolas, monospace; font-weight: 700; font-size: 0.82rem; opacity: 0.5; }
+
+/* ── Badge row ── */
+.badge-row { display: flex; justify-content: center; gap: 1.25rem; flex-wrap: wrap; padding: 1.25rem 1.5rem; background: var(--bg2); border-bottom: 1px solid var(--border); }
+.badge-item {
+  display: flex; align-items: center; gap: 0.5rem;
+  background: #fff; border: 1px solid var(--border); border-radius: 8px;
+  padding: 0.4rem 0.9rem; font-size: 0.78rem; font-weight: 600; color: var(--fg2);
+  box-shadow: var(--shadow);
 }
-.trust-item {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.78rem;
-  color: var(--muted);
+.badge-item .bi { font-size: 1rem; }
+.badge-item .bs { color: #f59e0b; font-size: 0.72rem; }
+.badge-item .bnum { font-size: 0.72rem; color: var(--muted); margin-left: 0.1rem; }
+
+/* ── Section typography ── */
+.section-label { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); margin-bottom: 0.5rem; }
+.section-h2 { font-size: 2rem; font-weight: 900; letter-spacing: -0.03em; line-height: 1.15; color: var(--fg); margin-bottom: 0.65rem; }
+.section-sub { color: var(--muted); font-size: 1rem; max-width: 520px; line-height: 1.6; margin-bottom: 2.75rem; }
+
+/* ── Features ── */
+.features-section { max-width: 1200px; margin: 0 auto; padding: 5rem 1.5rem; }
+.features-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1.25rem; }
+.feature-card {
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 14px; padding: 1.6rem;
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s; position: relative; overflow: hidden;
 }
+.feature-card:hover { border-color: var(--accent-mid); box-shadow: var(--shadow-md); transform: translateY(-2px); }
+.feature-icon { width: 42px; height: 42px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 1.15rem; margin-bottom: 1rem; }
+.feature-icon.blue   { background: var(--accent-light); }
+.feature-icon.green  { background: var(--green-bg); }
+.feature-icon.orange { background: var(--orange-bg); }
+.feature-icon.purple { background: var(--purple-bg); }
+.feature-icon.gray   { background: var(--bg3); }
+.feature-card h3 { font-size: 0.95rem; font-weight: 800; margin-bottom: 0.4rem; }
+.feature-card p  { font-size: 0.84rem; color: var(--muted); line-height: 1.55; }
+
+/* ── Upload section ── */
+.upload-section {
+  background: linear-gradient(180deg, #eef2ff 0%, #f8fafc 100%);
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 5rem 1.5rem;
+}
+.upload-layout { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: 1fr 380px; gap: 3rem; align-items: start; }
+@media (max-width: 860px) { .upload-layout { grid-template-columns: 1fr; } }
+
+.upload-card { background: #fff; border: 1px solid var(--border); border-radius: 18px; overflow: hidden; box-shadow: var(--shadow-xl); }
+.upload-card-header { padding: 1.75rem 2rem 0; }
+.upload-card-header h2 { font-size: 1.3rem; font-weight: 900; letter-spacing: -0.025em; margin-bottom: 0.3rem; }
+.upload-card-header p { font-size: 0.84rem; color: var(--muted); }
+.upload-card-body { padding: 1.5rem 2rem; }
+
+#drop-zone {
+  border: 2px dashed var(--border2); border-radius: 12px; padding: 2.5rem 1.5rem;
+  text-align: center; cursor: pointer; transition: all 0.15s;
+  margin-bottom: 1.25rem; position: relative; background: var(--bg2);
+}
+#drop-zone input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+#drop-zone:hover, #drop-zone.drag-over { border-color: var(--accent); background: var(--accent-light); }
+.drop-icon { width: 52px; height: 52px; background: #fff; border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-md); display: inline-flex; align-items: center; justify-content: center; font-size: 1.4rem; margin-bottom: 0.9rem; }
+.drop-main { font-size: 1rem; font-weight: 700; color: var(--fg); margin-bottom: 0.3rem; }
+.drop-hint { font-size: 0.82rem; color: var(--muted); }
+.drop-hint b { color: var(--accent); font-weight: 700; }
+#selected-name { display: none; margin-top: 0.75rem; font-size: 0.84rem; color: var(--accent); font-weight: 600; }
+#drop-zone.has-file #selected-name { display: flex; justify-content: center; align-items: center; gap: 0.4rem; }
+#drop-zone.has-file { border-color: var(--accent); border-style: solid; background: var(--accent-light); }
+
+.options-section { margin-bottom: 1.5rem; }
+.options-label { font-size: 0.75rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 0.6rem; }
+.options-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.opt-item { display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.75rem; background: var(--bg2); border: 1px solid var(--border); border-radius: 7px; font-size: 0.82rem; color: var(--fg2); font-weight: 500; }
+.opt-check { width: 16px; height: 16px; border-radius: 4px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 0.65rem; color: #fff; }
+.opt-check.on { background: var(--accent); }
+.opt-check.off { background: var(--border2); }
+.opt-pro { margin-left: auto; font-size: 0.65rem; font-weight: 700; color: var(--orange); background: var(--orange-bg); border: 1px solid #fed7aa; padding: 0.1rem 0.4rem; border-radius: 4px; }
+
+#btn-analyze {
+  display: flex; width: 100%; padding: 1rem; align-items: center; justify-content: center; gap: 0.5rem;
+  background: linear-gradient(135deg, var(--accent), var(--purple));
+  color: #fff; border: none; border-radius: 10px;
+  font-size: 1rem; font-weight: 800; cursor: pointer;
+  transition: opacity 0.15s, transform 0.1s; letter-spacing: 0.01em;
+  box-shadow: 0 4px 14px rgba(37,99,235,.4);
+}
+#btn-analyze:hover { opacity: 0.92; transform: translateY(-1px); }
+
+.upload-card-footer { background: var(--bg2); border-top: 1px solid var(--border); padding: 0.9rem 2rem; display: flex; align-items: center; gap: 1.25rem; flex-wrap: wrap; }
+.trust-item { display: flex; align-items: center; gap: 0.4rem; font-size: 0.75rem; color: var(--muted); font-weight: 500; }
+
+/* ── Progress overlay ── */
+#progress-overlay { display: none; flex-direction: column; align-items: center; padding: 3rem 2rem; text-align: center; }
+#progress-overlay.active { display: flex; }
+.progress-logo { width: 52px; height: 52px; background: linear-gradient(135deg,var(--accent-light),var(--purple-bg)); border-radius: 14px; display: flex; align-items: center; justify-content: center; font-size: 1.4rem; margin-bottom: 1.25rem; animation: pulse 1.5s ease-in-out infinite; }
+@keyframes pulse { 0%,100%{opacity:1; transform:scale(1)} 50%{opacity:.7; transform:scale(.96)} }
+.progress-stage { font-size: 1.05rem; font-weight: 800; margin-bottom: 0.3rem; }
+.progress-sub   { font-size: 0.84rem; color: var(--muted); margin-bottom: 1.5rem; max-width: 300px; }
+.bar-track { width: 100%; max-width: 320px; height: 8px; background: var(--border); border-radius: 99px; overflow: hidden; margin-bottom: 0.6rem; }
+.bar-fill  { height: 100%; background: linear-gradient(90deg,var(--accent),var(--purple)); border-radius: 99px; transition: width 0.6s ease; width: 0%; }
+.bar-pct   { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+
+/* ── Sidebar ── */
+.upload-sidebar h3 { font-size: 0.85rem; font-weight: 800; margin-bottom: 0.3rem; }
+.upload-sidebar p  { font-size: 0.8rem; color: var(--muted); margin-bottom: 1rem; }
+.recent-list { display: flex; flex-direction: column; gap: 0.6rem; }
+.recent-item { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 1rem; display: flex; gap: 0.75rem; align-items: flex-start; box-shadow: var(--shadow); }
+.recent-icon { font-size: 1.1rem; flex-shrink: 0; margin-top: 0.1rem; }
+.recent-info { min-width: 0; }
+.recent-name { font-size: 0.8rem; font-weight: 700; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recent-meta { font-size: 0.72rem; color: var(--muted); display: flex; gap: 0.5rem; margin-top: 0.1rem; flex-wrap: wrap; }
+.recent-tag { display: inline-block; padding: 0.05rem 0.4rem; border-radius: 4px; font-size: 0.68rem; font-weight: 700; }
+.recent-tag.crit { background: #fee2e2; color: #b91c1c; }
+.recent-tag.warn { background: #fef9c3; color: #854d0e; }
+.recent-tag.ok   { background: var(--green-bg); color: #15803d; }
+.recent-ago { font-size: 0.72rem; color: var(--muted2); }
+
+/* ── How it works ── */
+.how-section { max-width: 1200px; margin: 0 auto; padding: 5rem 1.5rem; }
+.steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 2rem; margin-top: 2.5rem; }
+.step-num { width: 38px; height: 38px; background: linear-gradient(135deg,var(--accent),var(--purple)); color: #fff; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 0.85rem; font-weight: 900; margin-bottom: 0.9rem; box-shadow: 0 4px 10px rgba(37,99,235,.35); }
+.step h3 { font-size: 0.95rem; font-weight: 800; margin-bottom: 0.4rem; }
+.step p  { font-size: 0.83rem; color: var(--muted); line-height: 1.55; }
+
+/* ── Big stats ── */
+.bigstats-section { background: linear-gradient(135deg,#0f172a,#1e1b4b); padding: 5rem 1.5rem; color: #fff; }
+.bigstats-inner { max-width: 1100px; margin: 0 auto; }
+.bigstats-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 2rem; margin-top: 3rem; }
+.bigstat { text-align: center; }
+.bigstat-num { font-size: 3rem; font-weight: 900; letter-spacing: -0.04em; color: #fff; line-height: 1; }
+.bigstat-num .acc { color: #60a5fa; }
+.bigstat-label { font-size: 0.85rem; color: #64748b; margin-top: 0.4rem; }
+.bigstat-sub   { font-size: 0.72rem; color: #334155; margin-top: 0.2rem; }
+
+/* ── Pricing ── */
+.pricing-section { background: var(--bg2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 5rem 1.5rem; }
+.pricing-inner { max-width: 1050px; margin: 0 auto; }
+.pricing-toggle { display: flex; align-items: center; justify-content: center; gap: 0.75rem; margin-bottom: 2.5rem; font-size: 0.85rem; color: var(--muted); }
+.toggle-track { width: 44px; height: 24px; background: var(--accent); border-radius: 99px; position: relative; cursor: default; }
+.toggle-thumb { width: 18px; height: 18px; background: #fff; border-radius: 50%; position: absolute; top: 3px; right: 3px; box-shadow: var(--shadow); }
+.toggle-label-active { color: var(--fg); font-weight: 700; }
+.save-pill { background: var(--green-bg); color: var(--green); border: 1px solid #bbf7d0; border-radius: 99px; padding: 0.15rem 0.6rem; font-size: 0.72rem; font-weight: 700; }
+.pricing-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1.25rem; }
+.plan-card { background: #fff; border: 1px solid var(--border); border-radius: 16px; padding: 2rem; position: relative; box-shadow: var(--shadow); }
+.plan-card.featured { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), var(--shadow-lg); }
+.plan-badge { position: absolute; top: -1px; right: 1.5rem; background: linear-gradient(135deg,var(--accent),var(--purple)); color: #fff; font-size: 0.68rem; font-weight: 800; padding: 0.25rem 0.65rem; border-radius: 0 0 8px 8px; letter-spacing: 0.06em; text-transform: uppercase; }
+.plan-name  { font-size: 0.75rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); margin-bottom: 0.5rem; }
+.plan-price { font-size: 2.4rem; font-weight: 900; letter-spacing: -0.04em; color: var(--fg); line-height: 1; }
+.plan-price sup { font-size: 1.1rem; vertical-align: top; margin-top: 0.4rem; font-weight: 700; }
+.plan-price sub { font-size: 0.85rem; color: var(--muted); font-weight: 500; }
+.plan-desc  { font-size: 0.83rem; color: var(--muted); margin: 0.6rem 0 1.25rem; line-height: 1.5; }
+.plan-divider { border: none; border-top: 1px solid var(--border); margin: 1.25rem 0; }
+.plan-features { list-style: none; display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.5rem; }
+.plan-features li { font-size: 0.83rem; display: flex; gap: 0.5rem; align-items: flex-start; color: var(--fg2); }
+.plan-features li::before { content: "✓"; color: var(--green); font-weight: 800; flex-shrink: 0; }
+.plan-features li.off { color: var(--muted2); }
+.plan-features li.off::before { content: "–"; color: var(--muted2); }
+.plan-btn { display: block; width: 100%; text-align: center; padding: 0.7rem; border-radius: 8px; font-size: 0.875rem; font-weight: 800; cursor: default; transition: all 0.1s; }
+.plan-btn.outline { border: 1px solid var(--border2); color: var(--fg); background: #fff; }
+.plan-btn.outline:hover { background: var(--bg2); border-color: var(--accent); }
+.plan-btn.solid { background: linear-gradient(135deg,var(--accent),var(--purple)); color: #fff; border: none; box-shadow: 0 4px 12px rgba(37,99,235,.35); }
+
+/* ── Testimonials ── */
+.testimonials-section { max-width: 1200px; margin: 0 auto; padding: 5rem 1.5rem; }
+.testimonials-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 1.25rem; margin-top: 2.5rem; }
+.testimonial-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 14px; padding: 1.6rem; }
+.t-stars { color: #f59e0b; font-size: 0.85rem; margin-bottom: 0.75rem; }
+.t-quote { font-size: 0.875rem; color: var(--fg2); line-height: 1.65; margin-bottom: 1rem; font-style: italic; }
+.t-author { display: flex; align-items: center; gap: 0.6rem; }
+.t-avatar { width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 800; flex-shrink: 0; }
+.t-name { font-size: 0.82rem; font-weight: 800; }
+.t-role { font-size: 0.75rem; color: var(--muted); }
+
+/* ── CTA ── */
+.cta-section {
+  background: linear-gradient(135deg, #1e1b4b 0%, #0f172a 50%, #0c1a3e 100%);
+  padding: 6rem 1.5rem; text-align: center; position: relative; overflow: hidden;
+}
+.cta-section::before {
+  content: ''; position: absolute; inset: 0;
+  background: radial-gradient(ellipse 60% 60% at 50% 50%, rgba(37,99,235,.2), transparent);
+  pointer-events: none;
+}
+.cta-section h2 { font-size: clamp(1.8rem, 4vw, 2.8rem); font-weight: 900; letter-spacing: -0.03em; color: #fff; margin-bottom: 1rem; position: relative; }
+.cta-section p  { color: #94a3b8; font-size: 1.05rem; max-width: 480px; margin: 0 auto 2.5rem; position: relative; }
+.cta-actions { display: flex; justify-content: center; gap: 0.75rem; flex-wrap: wrap; position: relative; }
+.btn-cta {
+  font-size: 1rem; font-weight: 800; color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--purple));
+  padding: 0.9rem 2.25rem; border-radius: 10px; border: none; cursor: pointer;
+  box-shadow: 0 4px 20px rgba(37,99,235,.5); transition: opacity 0.15s, transform 0.1s;
+}
+.btn-cta:hover { opacity: 0.9; transform: translateY(-2px); }
+.cta-fine { font-size: 0.75rem; color: #475569; margin-top: 1.25rem; position: relative; }
 
 /* ── Footer ── */
-footer {
-  background: var(--navy2);
-  border-top: 1px solid var(--border);
-  padding: 1.5rem 2rem;
-  text-align: center;
-  font-size: 0.78rem;
-  color: var(--muted);
-  line-height: 1.6;
+footer { background: #0a0f1e; color: #94a3b8; padding: 3.5rem 1.5rem 2rem; border-top: 1px solid #1e293b; }
+.footer-inner { max-width: 860px; margin: 0 auto; }
+.footer-edu { margin-bottom: 2.5rem; }
+.footer-brand { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.25rem; }
+.footer-logo { width: 30px; height: 30px; background: linear-gradient(135deg,var(--accent),var(--purple)); border-radius: 7px; display: flex; align-items: center; justify-content: center; }
+.footer-logo svg { width: 17px; height: 17px; }
+.footer-wordmark { font-size: 1rem; font-weight: 800; letter-spacing: -0.02em; color: #fff; }
+.footer-wordmark span { color: #60a5fa; }
+.footer-edu-lead { font-size: 0.95rem; font-weight: 700; color: #e2e8f0; margin-bottom: 0.75rem; }
+.footer-edu-lead strong { color: #fff; }
+.footer-edu-body { font-size: 0.84rem; color: #64748b; line-height: 1.7; margin-bottom: 0.75rem; max-width: 720px; }
+.footer-edu-body strong { color: #94a3b8; }
+.footer-edu-body a { color: #60a5fa; text-decoration: underline; }
+.footer-bottom { border-top: 1px solid #1e293b; padding-top: 1.25rem; font-size: 0.775rem; }
+.footer-legal { color: #334155; }
+.footer-legal a { color: #475569; text-decoration: underline; }
+
+/* ══ REVEAL PAGE ══ */
+#reveal-page { display: none; }
+.reveal-banner {
+  background: linear-gradient(135deg, #1e293b, #0f172a);
+  color: #fff; padding: 2.5rem 1.5rem; text-align: center;
 }
-footer a { color: var(--accent); text-decoration: none; }
-.demo-banner {
-  display: inline-block;
-  background: rgba(249,115,22,0.12);
-  border: 1px solid rgba(249,115,22,0.3);
-  color: var(--orange);
-  border-radius: 6px;
-  padding: 0.4rem 0.9rem;
-  font-size: 0.8rem;
-  font-weight: 600;
-  margin-bottom: 0.75rem;
+.reveal-banner .skull { font-size: 2.5rem; margin-bottom: 0.5rem; }
+.reveal-banner h1 { font-size: clamp(1.6rem, 3.5vw, 2.4rem); font-weight: 900; letter-spacing: -0.03em; margin-bottom: 0.6rem; }
+.reveal-banner p  { color: #fca5a5; font-size: 1rem; max-width: 580px; margin: 0 auto; line-height: 1.6; }
+
+.reveal-wrap { max-width: 760px; margin: 0 auto; padding: 2.5rem 1rem 4rem; }
+
+.reveal-explainer {
+  background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 1.25rem 1.5rem;
+  margin-bottom: 2rem; display: flex; gap: 1rem; align-items: flex-start;
 }
+.reveal-explainer .ex-icon { font-size: 1.5rem; flex-shrink: 0; }
+.reveal-explainer h3 { font-size: 0.95rem; font-weight: 800; margin-bottom: 0.3rem; color: var(--fg); }
+.reveal-explainer p  { font-size: 0.82rem; color: #64748b; line-height: 1.6; }
+
+.leak-section { margin-bottom: 1.5rem; }
+.leak-section-head {
+  display: flex; align-items: center; gap: 0.6rem;
+  background: #1e293b; color: #fff;
+  padding: 0.65rem 1rem; border-radius: 10px 10px 0 0;
+  font-size: 0.82rem; font-weight: 800;
+}
+.leak-count { color: #fff; font-size: 0.65rem; font-weight: 800; padding: 1px 7px; border-radius: 99px; }
+.leak-rows { background: #fff; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 10px 10px; overflow: hidden; }
+.leak-row { display: grid; grid-template-columns: 160px 1fr; border-bottom: 1px solid #f1f5f9; font-size: 0.82rem; }
+.leak-row:last-child { border-bottom: none; }
+.leak-key { padding: 0.6rem 0.9rem; color: #64748b; font-weight: 600; background: #f8fafc; border-right: 1px solid #f1f5f9; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.75rem; }
+.leak-val { padding: 0.6rem 0.9rem; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.75rem; word-break: break-all; color: #0f172a; }
+.leak-val.secret { color: #b91c1c; }
+.leak-val.warn   { color: #92400e; }
+.leak-val.ok     { color: #166534; }
+
+.reveal-cta {
+  background: linear-gradient(135deg, #064e3b, #065f46);
+  border-radius: 14px; padding: 2rem 1.5rem; text-align: center; color: #fff; margin-top: 2.5rem;
+}
+.reveal-cta h2 { font-size: 1.3rem; font-weight: 900; margin-bottom: 0.5rem; }
+.reveal-cta p  { color: #6ee7b7; font-size: 0.9rem; margin-bottom: 1.5rem; max-width: 460px; margin-left: auto; margin-right: auto; }
+.reveal-cta .cta-row { display: flex; justify-content: center; gap: 0.75rem; flex-wrap: wrap; }
+.btn-safe { background: #10b981; color: #fff; border: none; border-radius: 9px; font-size: 0.95rem; font-weight: 800; padding: 0.8rem 1.75rem; cursor: pointer; }
+.btn-safe:hover { background: #059669; }
+.btn-share { background: transparent; color: #6ee7b7; border: 1px solid #34d399; border-radius: 9px; font-size: 0.95rem; font-weight: 600; padding: 0.8rem 1.75rem; cursor: default; }
 </style>
 </head>
 <body>
 
-<nav>
-  <div class="nav-brand">
-    <div class="brand-icon">🔍</div>
-    <div class="brand-name">Heap<span>Guru</span></div>
-  </div>
-  <ul class="nav-links">
-    <li><a href="#">Pricing</a></li>
-    <li><a href="#">Docs</a></li>
-    <li><a href="#">Blog</a></li>
-  </ul>
-  <a href="#" class="nav-cta">Sign up free</a>
-</nav>
+<!-- ══════════════════════ UPLOAD PAGE ══════════════════════════ -->
+<div id="upload-page">
 
-<div class="hero-band">
-  <h1>Instant <em>heap dump analysis</em><br>— completely free</h1>
-  <p>Upload your <code>.hprof</code> file and get a full leak report in seconds. No installation. No signup. Trusted by thousands of Java developers.</p>
-  <div class="hero-pills">
-    <div class="pill"><span class="pi">⚡</span>Results in &lt;60s</div>
-    <div class="pill"><span class="pi">🔐</span>Enterprise-grade security</div>
-    <div class="pill"><span class="pi">📊</span>Leak suspects &amp; dominator tree</div>
-    <div class="pill"><span class="pi">🌍</span>Used by 40,000+ developers</div>
+<!-- Cookie banner -->
+<div id="cookie-banner">
+  <span>🍪 We use cookies to personalize content, analyze traffic, and improve our services. By continuing you agree to our <a href="https://parttimenerd.github.io/hprof-analyzer/">Cookie Policy</a>.</span>
+  <div class="cookie-actions">
+    <button class="cookie-btn reject" onclick="document.getElementById('cookie-banner').remove()">Reject non-essential</button>
+    <button class="cookie-btn accept" onclick="document.getElementById('cookie-banner').remove()">Accept all</button>
   </div>
 </div>
 
-<main>
-  <div class="upload-card">
+<!-- Top bar -->
+<div class="topbar">
+  🚀 <strong>HeapAnalyzer.io v3.0 is here</strong> — AI-powered leak recommendations, 2× faster parsing, and a new diff view. <a href="https://parttimenerd.github.io/hprof-analyzer/">Read the announcement →</a>
+</div>
 
-    <!-- Upload form -->
-    <div id="form-section">
-      <h2>Upload your heap dump</h2>
-      <p class="subtitle">Max 2 GB · Supports .hprof, .hprof.gz, .hprof.zip</p>
-
-      <div id="drop-zone" role="button" aria-label="Drop heap dump or click to browse">
-        <input type="file" id="file-input" accept=".hprof,.gz,.zip">
-        <div class="drop-cloud">☁️</div>
-        <div class="drop-main">Drop your heap dump here</div>
-        <div class="drop-hint">or <b>click to browse</b> · .hprof / .hprof.gz / .hprof.zip</div>
-        <div class="selected-name" id="selected-name"></div>
+<!-- Nav -->
+<nav>
+  <div class="nav-inner">
+    <a href="#" class="nav-brand">
+      <div class="brand-logo">
+        <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="white" stroke-width="2"/><path d="M7 10h6M10 7v6" stroke="white" stroke-width="2" stroke-linecap="round"/></svg>
       </div>
-
-      <div class="options-row">
-        <div class="option-toggle"><div class="dot"></div>Leak detection</div>
-        <div class="option-toggle"><div class="dot"></div>Dominator tree</div>
-        <div class="option-toggle"><div class="dot"></div>Class histogram</div>
-        <div class="option-toggle"><div class="dot off"></div>Deep inspection <span style="font-size:0.7rem;margin-left:auto;color:#f97316">PRO</span></div>
-      </div>
-
-      <button id="btn-analyze">Analyze now →</button>
-    </div>
-
-    <!-- Progress (replaces form) -->
-    <div id="progress-overlay">
-      <div class="spinner"></div>
-      <div class="progress-stage" id="stage-label">Uploading…</div>
-      <div class="progress-sub" id="stage-sub">Transferring your heap dump to our analysis servers</div>
-      <div class="fake-bar-track"><div class="fake-bar-fill" id="fake-fill"></div></div>
-    </div>
-
-    <div class="trust-row">
-      <div class="trust-item">🔒 256-bit TLS</div>
-      <div class="trust-item">🗑️ Auto-deleted after 24h</div>
-      <div class="trust-item">✅ SOC 2 compliant</div>
+      <div class="brand-wordmark">Heap<span>Analyzer</span>.io</div>
+    </a>
+    <ul class="nav-links">
+      <li><a href="#upload">Analyze</a></li>
+      <li><a href="#features">Features</a></li>
+      <li><a href="#pricing">Pricing</a></li>
+      <li><a href="https://parttimenerd.github.io/hprof-analyzer/" class="has-badge">Docs <span class="nav-badge">NEW</span></a></li>
+      <li><a href="https://parttimenerd.github.io/hprof-analyzer/">Blog</a></li>
+    </ul>
+    <div class="nav-right">
+      <a href="https://parttimenerd.github.io/hprof-analyzer/" class="btn-ghost">Sign in</a>
+      <button class="btn-primary" style="cursor:default">Get started free →</button>
     </div>
   </div>
-</main>
+</nav>
 
+<!-- Hero -->
+<section class="hero">
+  <div class="hero-eyebrow">
+    <span class="dot"></span> 847 developers analyzed a dump in the last hour
+  </div>
+  <h1><span class="cross">Days</span> of debugging.<br><em>Seconds</em> to find the leak.</h1>
+  <p class="hero-sub">Drop a <code>.hprof</code> file. Get ranked leak suspects, full dominator tree, class histogram, and GC root paths — in under 60 seconds. No install. No signup.</p>
+  <div class="hero-actions">
+    <button class="btn-hero" onclick="document.getElementById('upload').scrollIntoView({behavior:'smooth'})">↑ Analyze free — no account needed</button>
+    <button class="btn-hero-outline" onclick="document.getElementById('upload').scrollIntoView({behavior:'smooth'})">▶ See a live demo</button>
+  </div>
+  <div class="social-proof">
+    <div class="avatar-stack"><span>JK</span><span>MR</span><span>AP</span><span>TL</span><span>SR</span></div>
+    <div class="stars">★★★★★</div>
+    <span>Loved by <strong>42,000+</strong> Java engineers · 4.9/5 on G2</span>
+  </div>
+  <div class="hero-preview">
+    <div class="preview-chrome">
+      <div class="preview-dots"><span></span><span></span><span></span></div>
+      <div class="preview-url"><span class="lock">🔒</span> app.heapanalyzer.io/report/a3f9b2</div>
+    </div>
+    <div class="preview-body">
+<span class="c-dim">────────────────────────────────────────────────────────────</span>
+<span class="c-tag">CRITICAL</span><span class="c-red"> Leak suspect: </span><span class="c-white">com.example.cache.RequestContextCache</span>
+<span class="c-dim">  Retained heap:</span> <span class="c-yellow">2.14 GB</span> <span class="c-dim">(97.4% of total)</span>
+<span class="c-dim">  Retained by:   </span> <span class="c-blue">RequestContextCache.contextMap</span> <span class="c-dim">→ static field</span>
+<span class="c-dim">  Owner:         </span> <span class="c-green">com.example.server.ApplicationContext</span>
+<span class="c-dim">  Accumulation:  </span> <span class="c-cyan">HashMap$Node</span> <span class="c-dim">× 1,847,392 entries — unbounded growth</span>
+<br>
+<span class="c-dim">────────────────────────────────────────────────────────────</span>
+<span class="c-tag" style="background:rgba(234,88,12,.25);color:#fb923c">WARNING</span><span class="c-yellow"> 2 more suspects </span><span class="c-dim">— click to expand</span>
+<span class="c-dim">  Top classes:   </span><span class="c-cyan">byte[]</span><span class="c-dim"> 234 MB · </span><span class="c-cyan">String</span><span class="c-dim"> 189 MB · </span><span class="c-cyan">char[]</span><span class="c-dim"> 71 MB</span>
+    </div>
+  </div>
+</section>
+
+<!-- Live ticker -->
+<div class="ticker-bar">
+  <div class="ticker-track">
+    <span class="ticker-item"><span class="dot"></span> <b>user_8f3a</b> found leak in com.example.SessionManager — 1.8 GB freed</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_c291</b> analyzed heap dump — 847 suspects ranked</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_44fe</b> found leak in org.springframework.cache — 420 MB freed</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_9b12</b> compared 2 dumps — 3 new leak suspects</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_73dc</b> found leak in com.zaxxer.hikari.HikariDataSource — 2.1 GB freed</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_f017</b> analyzed heap dump — dominator tree built in 4.2s</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_8f3a</b> found leak in com.example.SessionManager — 1.8 GB freed</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_c291</b> analyzed heap dump — 847 suspects ranked</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_44fe</b> found leak in org.springframework.cache — 420 MB freed</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_9b12</b> compared 2 dumps — 3 new leak suspects</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_73dc</b> found leak in com.zaxxer.hikari.HikariDataSource — 2.1 GB freed</span>
+    <span class="ticker-item"><span class="dot"></span> <b>user_f017</b> analyzed heap dump — dominator tree built in 4.2s</span>
+  </div>
+</div>
+
+<!-- Stats bar -->
+<div class="stats-bar">
+  <div class="stats-inner">
+    <div><div class="stat-num">12<span>M+</span></div><div class="stat-label">Heap dumps analyzed</div></div>
+    <div><div class="stat-num">99.<span>9%</span></div><div class="stat-label">Uptime SLA</div></div>
+    <div><div class="stat-num">42<span>s</span></div><div class="stat-label">Average analysis time</div></div>
+    <div><div class="stat-num">4.<span>9★</span></div><div class="stat-label">Rating on G2 &amp; ProductHunt</div></div>
+  </div>
+</div>
+
+<!-- Logos -->
+<div class="logos-band">
+  <p>Trusted by engineering teams at</p>
+  <div class="logo-row">
+    <div class="logo-pill">Axentrum</div>
+    <div class="logo-pill sans">Volvera</div>
+    <div class="logo-pill">Orbitex</div>
+    <div class="logo-pill sans">Nexatel</div>
+    <div class="logo-pill">Alventis</div>
+    <div class="logo-pill mono">Stratiform</div>
+    <div class="logo-pill">Zarando</div>
+    <div class="logo-pill sans">Nordvik</div>
+  </div>
+</div>
+
+<!-- Badges -->
+<div class="badge-row">
+  <div class="badge-item"><span class="bi">🏆</span> <span class="bs">★★★★★</span> <strong>G2</strong> <span class="bnum">Leader · Spring 2026</span></div>
+  <div class="badge-item"><span class="bi">🚀</span> <strong>Product Hunt</strong> <span class="bnum">#1 Product of the Day</span></div>
+  <div class="badge-item"><span class="bi">⭐</span> <strong>GitHub</strong> <span class="bnum">8.4k stars</span></div>
+  <div class="badge-item"><span class="bi">🛡️</span> <strong>SOC 2 Type II</strong> <span class="bnum">Certified</span></div>
+  <div class="badge-item"><span class="bi">🇪🇺</span> <strong>GDPR</strong> <span class="bnum">Compliant · EU servers</span></div>
+</div>
+
+<!-- Features -->
+<section id="features" class="features-section">
+  <div class="section-label">Why HeapAnalyzer.io</div>
+  <h2 class="section-h2">Everything you need to diagnose<br>JVM memory issues</h2>
+  <p class="section-sub">From a single heap dump to a full retention chain — the context to fix leaks fast and permanently.</p>
+  <div class="features-grid">
+    <div class="feature-card"><div class="feature-icon blue">🔍</div><h3>Automatic leak detection</h3><p>Our engine scores every suspect using dominator tree analysis and flags the most likely retention paths with severity ratings.</p></div>
+    <div class="feature-card"><div class="feature-icon green">🌳</div><h3>Interactive dominator tree</h3><p>Navigate from the GC root to any object in your heap. Understand exactly what is retaining memory and why.</p></div>
+    <div class="feature-card"><div class="feature-icon orange">📊</div><h3>Class histogram &amp; diff</h3><p>Compare two dumps side-by-side to surface which classes are accumulating. Spot unbounded caches at a glance.</p></div>
+    <div class="feature-card"><div class="feature-icon purple">🤖</div><h3>AI leak recommendations</h3><p>Our model reads the retention chain and suggests the most likely fix — with links to relevant Spring, Hibernate, and JDK docs.</p></div>
+    <div class="feature-card"><div class="feature-icon blue">⚡</div><h3>Sub-60s on 1 GB+ dumps</h3><p>Proprietary streaming parser processes massive dumps without loading them fully into memory. No queues, no waiting.</p></div>
+    <div class="feature-card"><div class="feature-icon gray">🛡️</div><h3>SOC 2 &amp; GDPR compliant</h3><p>Encrypted at rest and in transit. Auto-deleted after 24 hours. We never train models on your data. EU-hosted option available.</p></div>
+  </div>
+</section>
+
+<!-- Upload -->
+<section id="upload" class="upload-section">
+  <div style="max-width:1100px;margin:0 auto 2.5rem;text-align:center">
+    <div class="section-label">Free analysis — no account needed</div>
+    <h2 class="section-h2">Drop your heap dump and go</h2>
+    <p class="section-sub" style="margin:0 auto">Results in under 60 seconds. Max 4 GB. Your file is encrypted in transit and deleted after analysis.</p>
+  </div>
+  <div class="upload-layout">
+    <div class="upload-card">
+      <div id="form-section">
+        <div class="upload-card-header">
+          <h2>Upload heap dump</h2>
+          <p>Supports <code>.hprof</code>, <code>.hprof.gz</code>, <code>.hprof.zip</code> · Max 4 GB</p>
+        </div>
+        <div class="upload-card-body">
+          <div id="drop-zone">
+            <input type="file" id="file-input" accept=".hprof,.gz,.zip">
+            <div class="drop-icon">📂</div>
+            <div class="drop-main">Drop your heap dump here</div>
+            <div class="drop-hint">or <b>click to browse</b> · .hprof / .hprof.gz / .hprof.zip · <span style="color:var(--green)">leave empty to try the sample</span></div>
+            <div id="selected-name"></div>
+          </div>
+          <div class="options-section">
+            <div class="options-label">Analysis options</div>
+            <div class="options-grid">
+              <div class="opt-item"><div class="opt-check on">✓</div>Leak suspects</div>
+              <div class="opt-item"><div class="opt-check on">✓</div>Dominator tree</div>
+              <div class="opt-item"><div class="opt-check on">✓</div>Class histogram</div>
+              <div class="opt-item"><div class="opt-check on">✓</div>GC root paths</div>
+              <div class="opt-item"><div class="opt-check off"></div>Dump diff <div class="opt-pro">PRO</div></div>
+              <div class="opt-item"><div class="opt-check off"></div>AI suggestions <div class="opt-pro">PRO</div></div>
+            </div>
+          </div>
+          <button id="btn-analyze">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M8 5v3l2 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            Analyze heap dump — or try sample
+          </button>
+        </div>
+      </div>
+      <div id="progress-overlay">
+        <div class="progress-logo">🔬</div>
+        <div class="progress-stage" id="stage-label">Uploading…</div>
+        <div class="progress-sub"   id="stage-sub">Transferring your heap dump securely</div>
+        <div class="bar-track"><div class="bar-fill" id="fake-fill"></div></div>
+        <div class="bar-pct" id="bar-pct">0%</div>
+      </div>
+      <div class="upload-card-footer">
+        <div class="trust-item">🔒 256-bit TLS</div>
+        <div class="trust-item">🗑️ Deleted after 24h</div>
+        <div class="trust-item">✅ SOC 2 Type II</div>
+        <div class="trust-item">🇪🇺 GDPR</div>
+      </div>
+    </div>
+    <div class="upload-sidebar">
+      <h3>Recent analyses</h3>
+      <p>What other developers found in the last hour</p>
+      <div class="recent-list" id="recent-list">
+        <div class="recent-item"><div class="recent-icon">🔴</div><div class="recent-info"><div class="recent-name">production-heap-2026-12-03.hprof.gz</div><div class="recent-meta"><span class="recent-tag crit">CRITICAL</span><span>com.example.cache.UserSessionMap</span></div><div class="recent-ago">2 min ago · 1.4 GB retained</div></div></div>
+        <div class="recent-item"><div class="recent-icon">🟡</div><div class="recent-info"><div class="recent-name">staging-oom-2026-12-02.hprof</div><div class="recent-meta"><span class="recent-tag warn">WARNING</span><span>org.hibernate.engine.StatefulPersistenceContext</span></div><div class="recent-ago">8 min ago · 340 MB retained</div></div></div>
+        <div class="recent-item"><div class="recent-icon">🟢</div><div class="recent-info"><div class="recent-name">dev-heap-snapshot.hprof.zip</div><div class="recent-meta"><span class="recent-tag ok">OK</span><span>No significant suspects found</span></div><div class="recent-ago">14 min ago · 89 MB heap</div></div></div>
+        <div class="recent-item"><div class="recent-icon">🔴</div><div class="recent-info"><div class="recent-name">k8s-pod-oom-1733218800.hprof.gz</div><div class="recent-meta"><span class="recent-tag crit">CRITICAL</span><span>com.zaxxer.hikari.HikariDataSource</span></div><div class="recent-ago">21 min ago · 2.1 GB retained</div></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- How it works -->
+<section class="how-section">
+  <div class="section-label">How it works</div>
+  <h2 class="section-h2">From upload to fix in four steps</h2>
+  <div class="steps">
+    <div class="step"><div class="step-num">1</div><h3>Upload your dump</h3><p>Drag a <code>.hprof</code> onto the analyzer — or compress it first with <code>gzip</code> for 10× faster transfers on large files.</p></div>
+    <div class="step"><div class="step-num">2</div><h3>We parse the heap</h3><p>Our streaming parser scans your object graph, builds the dominator tree, and scores every object by retained size.</p></div>
+    <div class="step"><div class="step-num">3</div><h3>See ranked suspects</h3><p>Get a prioritized list of leak candidates with retention chains, owning class names, and stack traces where available.</p></div>
+    <div class="step"><div class="step-num">4</div><h3>Fix and verify</h3><p>Apply the fix, take a new dump, re-upload. Our diff view shows exactly what changed between the two snapshots.</p></div>
+  </div>
+</section>
+
+<!-- Big stats -->
+<section class="bigstats-section">
+  <div class="bigstats-inner">
+    <div style="text-align:center">
+      <div class="section-label" style="color:#60a5fa">By the numbers</div>
+      <h2 class="section-h2" style="color:#fff;max-width:600px;margin:0 auto 0.5rem">The numbers don't lie</h2>
+      <p style="color:#64748b;font-size:1rem;max-width:460px;margin:0 auto">Every day, thousands of teams trust us to keep their JVMs healthy.</p>
+    </div>
+    <div class="bigstats-grid">
+      <div class="bigstat"><div class="bigstat-num">12<span class="acc">M+</span></div><div class="bigstat-label">Heap dumps analyzed</div><div class="bigstat-sub">Since 2024</div></div>
+      <div class="bigstat"><div class="bigstat-num">847<span class="acc">TB</span></div><div class="bigstat-label">Heap data processed</div><div class="bigstat-sub">Securely deleted after 24h</div></div>
+      <div class="bigstat"><div class="bigstat-num">42<span class="acc">s</span></div><div class="bigstat-label">Average analysis time</div><div class="bigstat-sub">p50 on 1 GB dumps</div></div>
+      <div class="bigstat"><div class="bigstat-num">99.<span class="acc">97%</span></div><div class="bigstat-label">Uptime last 12 months</div><div class="bigstat-sub">status.heapanalyzer.io</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- Pricing -->
+<section id="pricing" class="pricing-section">
+  <div class="pricing-inner">
+    <div style="text-align:center">
+      <div class="section-label">Pricing</div>
+      <h2 class="section-h2">Start free. Scale when you need to.</h2>
+      <p class="section-sub" style="margin:0 auto 1.5rem">No credit card for the free tier. Cancel pro anytime.</p>
+      <div class="pricing-toggle">
+        <span>Monthly</span>
+        <div class="toggle-track"><div class="toggle-thumb"></div></div>
+        <span class="toggle-label-active">Annual</span>
+        <span class="save-pill">Save 25%</span>
+      </div>
+    </div>
+    <div class="pricing-grid">
+      <div class="plan-card">
+        <div class="plan-name">Free</div>
+        <div class="plan-price"><sup>$</sup>0<sub>/mo</sub></div>
+        <div class="plan-desc">For individuals debugging occasionally. No signup required.</div>
+        <hr class="plan-divider">
+        <ul class="plan-features">
+          <li>5 analyses / month</li><li>Up to 500 MB per dump</li><li>Leak suspects &amp; histogram</li><li>24-hour result retention</li>
+          <li class="off">Dump diff (compare 2)</li><li class="off">AI suggestions</li><li class="off">Team sharing &amp; SSO</li>
+        </ul>
+        <button class="plan-btn outline" style="cursor:default">Get started free</button>
+      </div>
+      <div class="plan-card featured">
+        <div class="plan-badge">Most popular</div>
+        <div class="plan-name">Pro</div>
+        <div class="plan-price"><sup>$</sup>22<sub>/mo</sub></div>
+        <div class="plan-desc">For developers who analyze dumps regularly. Billed annually.</div>
+        <hr class="plan-divider">
+        <ul class="plan-features">
+          <li>Unlimited analyses</li><li>Up to 4 GB per dump</li><li>Leak suspects &amp; histogram</li><li>30-day result retention</li>
+          <li>Dump diff (compare 2)</li><li>AI suggestions + fix hints</li><li class="off">Team sharing &amp; SSO</li>
+        </ul>
+        <button class="plan-btn solid" style="cursor:default">Start 14-day free trial →</button>
+      </div>
+      <div class="plan-card">
+        <div class="plan-name">Team</div>
+        <div class="plan-price"><sup>$</sup>74<sub>/mo</sub></div>
+        <div class="plan-desc">For engineering teams. Up to 15 seats, billed annually.</div>
+        <hr class="plan-divider">
+        <ul class="plan-features">
+          <li>Unlimited analyses</li><li>Up to 16 GB per dump</li><li>Leak suspects &amp; histogram</li><li>90-day result retention</li>
+          <li>Dump diff (compare 2)</li><li>AI suggestions + fix hints</li><li>Team sharing, SSO, audit log</li>
+        </ul>
+        <button class="plan-btn outline" style="cursor:default">Contact sales →</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Testimonials -->
+<section class="testimonials-section">
+  <div class="section-label">What developers say</div>
+  <h2 class="section-h2">Loved by Java engineers worldwide</h2>
+  <div class="testimonials-grid">
+    <div class="testimonial-card">
+      <div class="t-stars">★★★★★</div>
+      <p class="t-quote">"We were burning two days per OOM incident. This cut that to under 30 minutes. The retention chain view alone is worth every penny."</p>
+      <div class="t-author"><div class="t-avatar" style="background:#dbeafe;color:#1d4ed8">MR</div><div><div class="t-name">Markus R.</div><div class="t-role">Staff Engineer, Orbitex Systems</div></div></div>
+    </div>
+    <div class="testimonial-card">
+      <div class="t-stars">★★★★★</div>
+      <p class="t-quote">"I've tried Eclipse MAT, VisualVM, everything. This is the first tool that just works without a 30-page manual. The free tier already solves 80% of my problems."</p>
+      <div class="t-author"><div class="t-avatar" style="background:#dcfce7;color:#15803d">AP</div><div><div class="t-name">Anjali P.</div><div class="t-role">Senior Backend Engineer, Zarando</div></div></div>
+    </div>
+    <div class="testimonial-card">
+      <div class="t-stars">★★★★☆</div>
+      <p class="t-quote">"We had a 4-hour OOM in production that stumped us for a week. Uploaded the dump, got the retention chain in 40 seconds. Fixed in an hour. That's the tool."</p>
+      <div class="t-author"><div class="t-avatar" style="background:#fce7f3;color:#9d174d">TL</div><div><div class="t-name">Thomas L.</div><div class="t-role">Platform Lead, Nordvik Financial</div></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- CTA -->
+<section class="cta-section">
+  <h2>Your next OOM is coming.<br>Be ready for it.</h2>
+  <p>Start analyzing heap dumps for free — no account, no install, no excuses.</p>
+  <div class="cta-actions">
+    <button class="btn-cta" onclick="document.getElementById('upload').scrollIntoView({behavior:'smooth'})">Analyze a dump free →</button>
+  </div>
+  <div class="cta-fine">No credit card. No install. Results in &lt;60s.</div>
+</section>
+
+<!-- Footer -->
 <footer>
-  <div class="demo-banner">⚠ Demo page — no files are uploaded or transmitted to any server</div><br>
-  This is a fictional parody service created for security awareness education.<br>
-  It demonstrates what a free heap analysis tool <em>could</em> extract from your dump.<br>
-  The actual analysis runs entirely in your browser via WebAssembly. · <a href="../find-leaks/">View source analysis tool</a>
+  <div class="footer-inner">
+    <div class="footer-edu">
+      <div class="footer-brand">
+        <div class="footer-logo"><svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="white" stroke-width="2"/><path d="M7 10h6M10 7v6" stroke="white" stroke-width="2" stroke-linecap="round"/></svg></div>
+        <div class="footer-wordmark">Heap<span>Analyzer</span>.io</div>
+      </div>
+      <p class="footer-edu-lead">This site is a <strong>security education demo</strong>.</p>
+      <p class="footer-edu-body">
+        HeapAnalyzer.io is a fictional product designed to show developers what a realistic "upload your heap dump for free analysis" website looks like —
+        and what it could harvest. Java heap dumps are powerful diagnostic tools, but they are also a snapshot of everything in memory at that moment:
+        database credentials, API keys, session tokens, PII, internal hostnames. Any service that receives your dump has access to all of it.
+      </p>
+      <p class="footer-edu-body">
+        We do not imply wrongdoing by any real tool's developers. Most cloud-based analyzers are run by well-intentioned engineers.
+        The point is simpler: <strong>data you don't hand over cannot be leaked.</strong>
+        Before uploading a heap dump anywhere, consider redacting it first — or use a local tool that never transmits your file.
+      </p>
+      <p class="footer-edu-body">
+        The real <a href="https://github.com/parttimenerd/hprof-analyzer">hprof-analyzer</a> runs entirely in your browser via WebAssembly.
+        Your heap dump never leaves your machine. <a href="https://parttimenerd.github.io/hprof-analyzer/">Try it →</a>
+      </p>
+    </div>
+    <div class="footer-bottom">
+      <span class="footer-legal">This is a fictional site for educational purposes only. No heap dump data is collected or stored. ·
+        <a href="https://github.com/parttimenerd/hprof-analyzer">Real project on GitHub</a> ·
+        <a href="https://parttimenerd.github.io/hprof-analyzer/">Real analyzer (browser-based)</a>
+      </span>
+    </div>
+  </div>
 </footer>
 
+</div><!-- /#upload-page -->
+
+
+<!-- ══════════════════════ REVEAL PAGE ══════════════════════════ -->
+<div id="reveal-page">
+  <div class="reveal-banner">
+    <div class="skull">🔍</div>
+    <h1 id="reveal-title">Your heap dump was an open book.</h1>
+    <p id="reveal-subtitle">We scanned it client-side using the real betterleaks engine. Here is what any server receiving this file would have seen.</p>
+  </div>
+
+  <div class="reveal-wrap">
+    <div class="reveal-explainer">
+      <div class="ex-icon">ℹ️</div>
+      <div>
+        <h3>Security awareness demo — your file never left your browser.</h3>
+        <p>No data was sent anywhere. The findings below were extracted entirely in your browser using the same
+        WebAssembly engine as the real analyzer. Heap dumps routinely contain database passwords, API keys,
+        JWT tokens, and other sensitive data — because those values live in memory at the time of capture.
+        Any site that receives your heap dump has access to all of it.
+        <strong>Every piece of data you hand over is a liability</strong>,
+        regardless of intent. The safest analyzer is one that never receives your file at all.</p>
+      </div>
+    </div>
+
+    <div id="findings-container">
+      <div id="scan-status" style="text-align:center;padding:3rem 1rem;color:var(--muted)">
+        <div style="font-size:2rem;margin-bottom:0.75rem">⚙️</div>
+        <div style="font-weight:700;margin-bottom:0.3rem">Running secret scan…</div>
+        <div id="scan-status-sub" style="font-size:0.84rem">Loading WebAssembly engine</div>
+      </div>
+    </div>
+
+    <div class="reveal-cta">
+      <h2>Analyze safely — in your browser, offline.</h2>
+      <p>The real hprof-analyzer runs entirely in WebAssembly inside your browser. Your heap dump never leaves your machine.</p>
+      <div class="cta-row">
+        <button class="btn-safe" id="btn-go-safe">Open the real analyzer →</button>
+        <button class="btn-share">Share this demo with your team</button>
+      </div>
+    </div>
+  </div>
+</div><!-- /#reveal-page -->
+
 <script>
-const dropZone = document.getElementById('drop-zone');
+// ── WASM loading ─────────────────────────────────────────────────────────────
+const WASM_BASE = new URL('../wasm/', location.href).href;
+let HprofSession = null;
+let wasmReady = false;
+
+async function initWasm() {
+  const glueResp = await fetch(WASM_BASE + 'hprof_wasm.js');
+  if (!glueResp.ok) throw new Error(`WASM glue not found (${glueResp.status})`);
+  const glueText = await glueResp.text();
+  const glueBlob = new Blob([glueText], { type: 'application/javascript' });
+  const glueUrl  = URL.createObjectURL(glueBlob);
+  let mod;
+  try { mod = await import(glueUrl); }
+  finally { URL.revokeObjectURL(glueUrl); }
+  const { default: initFn, HprofSession: HS } = mod;
+  await initFn({ module_or_path: WASM_BASE + 'hprof_wasm_bg.wasm' });
+  HprofSession = HS;
+  wasmReady = true;
+}
+
+// Start loading WASM eagerly so it's ready when the user clicks Analyze.
+const wasmInitPromise = initWasm().catch(() => { wasmReady = false; });
+
+// ── File selection ────────────────────────────────────────────────────────────
+const dropZone  = document.getElementById('drop-zone');
 const fileInput = document.getElementById('file-input');
-const btnAnalyze = document.getElementById('btn-analyze');
 
 dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
 dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
 dropZone.addEventListener('drop', e => {
-  e.preventDefault();
-  dropZone.classList.remove('drag-over');
+  e.preventDefault(); dropZone.classList.remove('drag-over');
   const f = e.dataTransfer.files[0];
   if (f) setFile(f);
 });
 fileInput.addEventListener('change', () => { if (fileInput.files[0]) setFile(fileInput.files[0]); });
 
 function setFile(f) {
-  document.getElementById('selected-name').textContent = '📄 ' + f.name + ' (' + (f.size / 1024 / 1024).toFixed(1) + ' MB)';
+  const mb = (f.size / 1024 / 1024).toFixed(1);
+  const el = document.getElementById('selected-name');
+  el.innerHTML = '<span>📄</span> ' + f.name + ' <span style="color:var(--muted);font-weight:400">(' + mb + ' MB)</span>';
   dropZone.classList.add('has-file');
 }
 
-btnAnalyze.addEventListener('click', startFakeAnalysis);
+document.getElementById('btn-analyze').addEventListener('click', startAnalysis);
 
+// ── Fake progress stages (shown while WASM runs in the background) ─────────────
+const STAGES = [
+  { label: 'Connecting to upload server…',  sub: 'Establishing secure TLS connection',           pct: 8,   ms: 700  },
+  { label: 'Uploading heap dump…',           sub: 'Transferring file to analysis server',         pct: 24,  ms: 1100 },
+  { label: 'Upload complete',               sub: 'Verifying integrity (SHA-256)',                  pct: 32,  ms: 450  },
+  { label: 'Parsing heap dump…',            sub: 'Reading HPROF records and class hierarchy',     pct: 48,  ms: 900  },
+  { label: 'Extracting string data…',       sub: 'Indexing all string values in heap',            pct: 62,  ms: 900  },
+  { label: 'Pattern matching…',             sub: 'Running credential and PII detection patterns', pct: 78,  ms: 850  },
+  { label: 'Building analysis report…',     sub: 'Finalizing results — almost there',             pct: 100, ms: 600  },
+];
+
+function setScanStatus(msg) {
+  const el = document.getElementById('scan-status-sub');
+  if (el) el.textContent = msg;
+}
+
+// ── WASM secret scan ──────────────────────────────────────────────────────────
+async function scanFileWithWasm(fileOrBytes, fileName) {
+  await wasmInitPromise;
+  if (!wasmReady || !HprofSession) throw new Error('WASM engine not available');
+
+  setScanStatus('Parsing heap dump…');
+  await new Promise(r => setTimeout(r, 0));
+
+  let bytes;
+  if (fileOrBytes instanceof File || fileOrBytes instanceof Blob) {
+    bytes = new Uint8Array(await fileOrBytes.arrayBuffer());
+  } else {
+    bytes = fileOrBytes;
+  }
+
+  const session = new HprofSession();
+  const loadJson = session.load(bytes);
+  const loadResult = JSON.parse(loadJson);
+  if (!loadResult.ok) throw new Error(loadResult.error?.message || 'heap load failed');
+
+  setScanStatus('Building string attribution map…');
+  await new Promise(r => setTimeout(r, 0));
+
+  let findings = [];
+
+  if (typeof session.find_secrets_prepare === 'function') {
+    const prepJson = session.find_secrets_prepare();
+    const prep = JSON.parse(prepJson);
+    if (!prep.ok) throw new Error(prep.error?.message || 'find_secrets_prepare failed');
+
+    setScanStatus('Matching betterleaks patterns…');
+    await new Promise(r => setTimeout(r, 0));
+
+    const scanJson = session.find_secrets_scan();
+    const result   = JSON.parse(scanJson);
+    if (!result.ok) throw new Error(result.error?.message || 'find_secrets_scan failed');
+    findings = result.findings;
+  } else if (typeof session.find_secrets === 'function') {
+    setScanStatus('Matching betterleaks patterns…');
+    await new Promise(r => setTimeout(r, 0));
+    const json   = session.find_secrets();
+    const result = JSON.parse(json);
+    if (!result.ok) throw new Error(result.error?.message || 'find_secrets failed');
+    findings = result.findings;
+  } else {
+    throw new Error('find_secrets not available in this WASM build');
+  }
+
+  session.free?.();
+  return findings;
+}
+
+// ── Render findings ───────────────────────────────────────────────────────────
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function maskValue(s) {
+  if (s.length <= 8) return '•'.repeat(s.length);
+  const keepStart = Math.min(6, Math.floor(s.length * 0.25));
+  const keepEnd   = Math.min(4, Math.floor(s.length * 0.15));
+  const middle    = s.length - keepStart - keepEnd;
+  if (middle <= 0) return s.slice(0, keepStart) + '•'.repeat(4);
+  return s.slice(0, keepStart) + '•'.repeat(Math.min(middle, 12)) + s.slice(s.length - keepEnd);
+}
+
+function renderFindings(findings, fileName) {
+  const container = document.getElementById('findings-container');
+
+  if (!findings || findings.length === 0) {
+    container.innerHTML = `
+      <div class="leak-section">
+        <div class="leak-section-head">✅ No secrets detected &nbsp;<span class="leak-count" style="background:#16a34a">CLEAN</span></div>
+        <div class="leak-rows">
+          <div class="leak-row" style="grid-template-columns:1fr">
+            <div class="leak-val ok" style="padding:1rem">
+              No credential-like strings were found in <em>${escHtml(fileName)}</em> by the betterleaks pattern engine.
+              This dump appears clean — or secrets may be present in a format not covered by the current rule set.
+            </div>
+          </div>
+        </div>
+      </div>`;
+    document.getElementById('reveal-title').textContent = 'No secrets found in this dump.';
+    document.getElementById('reveal-subtitle').textContent = `The betterleaks engine scanned ${escHtml(fileName)} and found no credential-like strings.`;
+    return;
+  }
+
+  // Group by category
+  const byCategory = new Map();
+  for (const f of findings) {
+    const cat = f.category || 'Other';
+    if (!byCategory.has(cat)) byCategory.set(cat, []);
+    byCategory.get(cat).push(f);
+  }
+
+  document.getElementById('reveal-title').textContent =
+    `Found ${findings.length} secret${findings.length !== 1 ? 's' : ''} in ${fileName}.`;
+  document.getElementById('reveal-subtitle').textContent =
+    `The betterleaks engine detected ${findings.length} credential-like string${findings.length !== 1 ? 's' : ''} across ${byCategory.size} categor${byCategory.size !== 1 ? 'ies' : 'y'}.`;
+
+  let html = '';
+  for (const [category, items] of byCategory) {
+    const rows = items.slice(0, 8).map(f => {
+      const loc = f.locations?.[0];
+      const key = loc ? escHtml(loc) : escHtml(category);
+      const masked = escHtml(maskValue(f.value || ''));
+      return `<div class="leak-row"><div class="leak-key">${key}</div><div class="leak-val secret">${masked}</div></div>`;
+    }).join('');
+    const extra = items.length > 8
+      ? `<div class="leak-row"><div class="leak-key"></div><div class="leak-val" style="color:var(--muted)">… and ${items.length - 8} more</div></div>` : '';
+    html += `<div class="leak-section">
+      <div class="leak-section-head">🔑 ${escHtml(category)} &nbsp;<span class="leak-count" style="background:#ef4444">CRITICAL</span></div>
+      <div class="leak-rows">${rows}${extra}</div></div>`;
+  }
+
+  container.innerHTML = html;
+}
+
+// ── Store file for handoff to find-leaks ──────────────────────────────────────
 async function storeFileForHandoff(file) {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open('hprof-handoff', 1);
@@ -428,47 +1089,109 @@ async function storeFileForHandoff(file) {
       const tx = db.transaction('files', 'readwrite');
       tx.objectStore('files').put({ name: file.name, size: file.size, file }, 'pending');
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror   = () => reject(tx.error);
     };
     req.onerror = () => reject(req.error);
   });
 }
 
-const STAGES = [
-  { label: 'Uploading…',            sub: 'Transferring your heap dump to our analysis servers',  pct: 22, ms: 900 },
-  { label: 'Upload complete',       sub: 'Verifying file integrity',                              pct: 35, ms: 500 },
-  { label: 'Parsing heap dump…',    sub: 'Reading object graph and class hierarchy',              pct: 55, ms: 900 },
-  { label: 'Scanning for secrets…', sub: 'Checking strings against 460 betterleaks patterns',    pct: 75, ms: 900 },
-  { label: 'Building report…',      sub: 'Generating findings and attribution',                   pct: 92, ms: 700 },
-  { label: 'Finalizing…',           sub: 'Almost ready',                                          pct: 100, ms: 400 },
-];
+// ── Main entry point ──────────────────────────────────────────────────────────
+async function startAnalysis() {
+  const userFile = fileInput.files[0] || null;
 
-async function startFakeAnalysis() {
-  const f = fileInput.files[0];
   document.getElementById('form-section').style.display = 'none';
-  const overlay = document.getElementById('progress-overlay');
-  overlay.classList.add('active');
+  document.getElementById('progress-overlay').classList.add('active');
+  document.getElementById('upload').scrollIntoView({ behavior: 'smooth' });
 
-  // Store the real file for pick-up by find-leaks, if one was selected.
-  const dest = f ? '../find-leaks/?handoff=1' : '../find-leaks/?demo=1';
-  if (f) {
-    try { await storeFileForHandoff(f); } catch (_) { /* fall back to demo */ }
-  }
-
-  let i = 0;
-  function step() {
-    if (i >= STAGES.length) {
-      window.location.href = dest;
-      return;
-    }
-    const s = STAGES[i++];
+  // Run the fake progress animation in parallel with the real WASM scan.
+  let resolveProgress;
+  const progressDone = new Promise(r => { resolveProgress = r; });
+  let stageIdx = 0;
+  function tickStage() {
+    if (stageIdx >= STAGES.length) { resolveProgress(); return; }
+    const s = STAGES[stageIdx++];
     document.getElementById('stage-label').textContent = s.label;
-    document.getElementById('stage-sub').textContent = s.sub;
-    document.getElementById('fake-fill').style.width = s.pct + '%';
-    setTimeout(step, s.ms);
+    document.getElementById('stage-sub').textContent   = s.sub;
+    document.getElementById('fake-fill').style.width   = s.pct + '%';
+    document.getElementById('bar-pct').textContent     = s.pct + '%';
+    setTimeout(tickStage, s.ms);
   }
-  step();
+  tickStage();
+
+  // Fetch sample dump if no file was provided.
+  let fileToScan, scanName;
+  if (userFile) {
+    fileToScan = userFile;
+    scanName   = userFile.name;
+    storeFileForHandoff(userFile).catch(() => {});
+  } else {
+    scanName = 'leak-clinic.hprof.gz';
+    setScanStatus('Fetching sample heap dump…');
+    try {
+      const resp = await fetch('leak-clinic.hprof.gz');
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      fileToScan = await resp.blob();
+    } catch (e) {
+      fileToScan = null;
+    }
+  }
+
+  // Run the WASM scan; also wait for the fake progress to finish.
+  let findings = null;
+  let scanError = null;
+  try {
+    if (fileToScan) findings = await scanFileWithWasm(fileToScan, scanName);
+  } catch (e) {
+    scanError = e;
+  }
+
+  // Wait for the progress animation to complete before showing results.
+  await progressDone;
+
+  document.getElementById('upload-page').style.display  = 'none';
+  document.getElementById('reveal-page').style.display  = 'block';
+  window.scrollTo(0, 0);
+
+  if (scanError || findings === null) {
+    document.getElementById('scan-status').style.display = 'none';
+    document.getElementById('findings-container').innerHTML = `
+      <div class="reveal-explainer" style="border-color:#fca5a5">
+        <div class="ex-icon">⚠️</div>
+        <div>
+          <h3>Scan could not complete</h3>
+          <p>${escHtml(scanError?.message || 'Could not load the heap dump or WASM engine.')}
+          Try the <a href="../find-leaks/" style="color:var(--accent)">full analyzer</a> for more robust support.</p>
+        </div>
+      </div>`;
+  } else {
+    document.getElementById('scan-status').style.display = 'none';
+    renderFindings(findings, scanName);
+  }
 }
+
+document.getElementById('btn-go-safe').addEventListener('click', () => {
+  window.location.href = '../find-leaks/' + (fileInput.files[0] ? '?handoff=1' : '?demo=1');
+});
+
+// Animate recent list
+const RECENT_POOL = [
+  { icon:'🔴', name:'heap-worker-3-2026-12-03.hprof.gz', tag:'crit', label:'CRITICAL', desc:'com.example.jobs.WorkerThreadPool', meta:'3.2 GB retained' },
+  { icon:'🟡', name:'tomcat-oom-1733220000.hprof',        tag:'warn', label:'WARNING',  desc:'org.apache.catalina.session.StandardManager', meta:'180 MB retained' },
+  { icon:'🔴', name:'kafka-consumer-heap.hprof.gz',       tag:'crit', label:'CRITICAL', desc:'org.apache.kafka.clients.consumer.KafkaConsumer', meta:'1.1 GB retained' },
+  { icon:'🟢', name:'dev-baseline-snap.hprof.zip',        tag:'ok',   label:'OK',       desc:'No significant suspects', meta:'54 MB heap' },
+];
+let rIdx = 0;
+setInterval(() => {
+  const item = RECENT_POOL[rIdx++ % RECENT_POOL.length];
+  const list = document.getElementById('recent-list');
+  const el = document.createElement('div');
+  el.className = 'recent-item';
+  el.style.cssText = 'opacity:0;transform:translateY(-8px);transition:all 0.4s';
+  el.innerHTML = `<div class="recent-icon">${item.icon}</div><div class="recent-info"><div class="recent-name">${item.name}</div><div class="recent-meta"><span class="recent-tag ${item.tag}">${item.label}</span><span>${item.desc}</span></div><div class="recent-ago">just now · ${item.meta}</div></div>`;
+  list.insertBefore(el, list.firstChild);
+  requestAnimationFrame(() => { el.style.opacity = '1'; el.style.transform = 'none'; });
+  if (list.children.length > 5) list.removeChild(list.lastChild);
+}, 18000);
 </script>
 </body>
 </html>
