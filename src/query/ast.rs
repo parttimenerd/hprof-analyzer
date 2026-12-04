@@ -124,6 +124,9 @@ pub enum AggFunc {
     Min,
     Max,
     Avg,
+    /// STDDEV(<arg>): population standard deviation over numeric values.
+    /// Ignores Null and non-numeric values; returns Null when no numeric values.
+    Stddev,
     /// PERCENTILE(<arg>, p): the p-th percentile (nearest-rank) of the numeric
     /// values, p in 1..=100. Collects all values, so it is armed only when used.
     Percentile(u8),

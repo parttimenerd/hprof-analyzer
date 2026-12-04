@@ -336,6 +336,8 @@ pub(crate) enum AggAcc {
     /// AVG: tracks running sum and count of non-null numeric values; finalized
     /// as Float(sum/count). Zero numeric values → Null (matches histogram path).
     Avg { sum: f64, count: i64 },
+    /// STDDEV: collect non-null numeric values for population stddev.
+    Stddev { values: Vec<f64> },
     /// MIN: running minimum over numeric values; Null until first non-Null value.
     Min { best: Option<QueryValue> },
     /// MAX: running maximum over numeric values; Null until first non-Null value.
@@ -366,6 +368,7 @@ pub(crate) fn init_agg_acc(item: &SelectItem) -> AggAcc {
                 any_value: false,
             },
             AggFunc::Avg => AggAcc::Avg { sum: 0.0, count: 0 },
+            AggFunc::Stddev => AggAcc::Stddev { values: Vec::new() },
             AggFunc::Min => AggAcc::Min { best: None },
             AggFunc::Max => AggAcc::Max { best: None },
             AggFunc::Percentile(p) => AggAcc::Percentile {
@@ -432,6 +435,14 @@ pub(crate) fn fold_agg_acc(acc: &mut AggAcc, value: QueryValue) {
                     *sum += v;
                     *count += 1;
                 }
+                _ => {}
+            }
+        }
+        AggAcc::Stddev { values } => {
+            // STDDEV: collect numeric values only; ignore Null/non-numeric.
+            match value {
+                QueryValue::Int(v) => values.push(v as f64),
+                QueryValue::Float(v) => values.push(v),
                 _ => {}
             }
         }
@@ -525,6 +536,23 @@ pub(crate) fn finalize_agg_acc(acc: AggAcc) -> QueryValue {
                 QueryValue::Null
             }
         }
+        AggAcc::Stddev { values } => {
+            if values.is_empty() {
+                QueryValue::Null
+            } else {
+                let n = values.len() as f64;
+                let mean = values.iter().sum::<f64>() / n;
+                let variance = values
+                    .iter()
+                    .map(|v| {
+                        let d = *v - mean;
+                        d * d
+                    })
+                    .sum::<f64>()
+                    / n;
+                QueryValue::Float(variance.sqrt())
+            }
+        }
         AggAcc::Min { best } => best.unwrap_or(QueryValue::Null),
         AggAcc::Max { best } => best.unwrap_or(QueryValue::Null),
         AggAcc::Percentile { p, mut values } => {
@@ -571,6 +599,28 @@ pub(crate) fn eval_agg_arg_shallow_only(item: &SelectItem, shallow: u32) -> Opti
                 let v = eval_expr_shallow(arg, shallow)?;
                 Some(unary(*op, &v))
             }
+            Expr::NullIf { lhs, rhs } => {
+                let lv = eval_expr_shallow(lhs, shallow)?;
+                let rv = eval_expr_shallow(rhs, shallow)?;
+                Some(if qv_value_eq(&lv, &rv) {
+                    QueryValue::Null
+                } else {
+                    lv
+                })
+            }
+            Expr::Coalesce(args) => {
+                for arg in args {
+                    let v = eval_expr_shallow(arg, shallow)?;
+                    if !matches!(v, QueryValue::Null) {
+                        return Some(v);
+                    }
+                }
+                Some(QueryValue::Null)
+            }
+            Expr::Cast { expr, target } => {
+                let v = eval_expr_shallow(expr, shallow)?;
+                Some(cast_query_value(v, *target))
+            }
             // Any other expression (field access, string ops, etc.) is not
             // computable without the blob — signal "unsupported".
             _ => None,
@@ -579,14 +629,16 @@ pub(crate) fn eval_agg_arg_shallow_only(item: &SelectItem, shallow: u32) -> Opti
     match item {
         SelectItem::Aggregate { func, arg, .. } => match func {
             AggFunc::Count => Some(QueryValue::Int(1)), // contributes 1 per object
-            AggFunc::Sum | AggFunc::Avg | AggFunc::Min | AggFunc::Max => match arg.as_ref() {
+            AggFunc::Sum | AggFunc::Avg | AggFunc::Stddev | AggFunc::Min | AggFunc::Max => {
+                match arg.as_ref() {
                 SelectItem::Star => None, // COUNT(*) is handled above; SUM(*) is invalid
                 SelectItem::Attr(crate::query::ast::Attr::UsedHeapSize) => {
                     Some(QueryValue::Int(shallow as i64))
                 }
                 SelectItem::Expr(e) => eval_expr_shallow(e, shallow),
                 _ => None, // field read or complex item — unsupported
-            },
+                }
+            }
             AggFunc::Percentile(_) | AggFunc::Median | AggFunc::CountDistinct => None,
         },
         _ => None, // non-aggregate SELECT item
@@ -4287,6 +4339,7 @@ pub fn expr_name(e: &Expr) -> String {
                 AggFunc::Min => "MIN",
                 AggFunc::Max => "MAX",
                 AggFunc::Avg => "AVG",
+                AggFunc::Stddev => "STDDEV",
                 AggFunc::Percentile(p) => return format!("PERCENTILE(_, {p})"),
                 AggFunc::Median => "MEDIAN",
             };
@@ -4357,6 +4410,7 @@ pub(crate) fn attr_name(a: &Attr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::ast::{AggFunc, Attr, SelectItem};
     use crate::query::model::QueryValue;
     use crate::query::parse::parse;
 
@@ -4368,6 +4422,27 @@ mod tests {
 
     fn pq(q: &crate::query::ast::Query) -> crate::query::plan::QueryPlan {
         crate::query::plan::plan_query(q, crate::query::DEFAULT_PATH_DEPTH_CAP).unwrap()
+    }
+
+    #[test]
+    fn stddev_aggregate_returns_population_stddev() {
+        let item = SelectItem::Aggregate {
+            func: AggFunc::Stddev,
+            arg: Box::new(SelectItem::Attr(Attr::UsedHeapSize)),
+            filter: None,
+        };
+        let mut acc = init_agg_acc(&item);
+        fold_agg_acc(&mut acc, QueryValue::Int(10));
+        fold_agg_acc(&mut acc, QueryValue::Int(20));
+        fold_agg_acc(&mut acc, QueryValue::Int(30));
+
+        match finalize_agg_acc(acc) {
+            QueryValue::Float(v) => {
+                let expected = 8.164_965_809_277_26_f64;
+                assert!((v - expected).abs() < 1e-12, "expected {expected}, got {v}");
+            }
+            other => panic!("expected Float stddev result, got {other:?}"),
+        }
     }
 
     #[test]
@@ -6071,6 +6146,30 @@ mod tests {
             res.rows[0][0],
             QueryValue::Int(120),
             "SUM(@usedHeapSize * 2) = 120"
+        );
+    }
+
+    #[test]
+    fn shallow_eval_supports_nullif_in_aggregate_arg() {
+        use crate::query::ast::{AggFunc, Attr, Expr, SelectItem};
+        let item = SelectItem::Aggregate {
+            func: AggFunc::Sum,
+            arg: Box::new(SelectItem::Expr(Box::new(Expr::NullIf {
+                lhs: Box::new(Expr::Attr(Attr::UsedHeapSize)),
+                rhs: Box::new(Expr::Lit(crate::query::ast::Value::Int(0))),
+            }))),
+            filter: None,
+        };
+
+        assert_eq!(
+            eval_agg_arg_shallow_only(&item, 0),
+            Some(QueryValue::Null),
+            "NULLIF(@usedHeapSize, 0) should evaluate to Null for shallow=0"
+        );
+        assert_eq!(
+            eval_agg_arg_shallow_only(&item, 42),
+            Some(QueryValue::Int(42)),
+            "NULLIF(@usedHeapSize, 0) should keep non-zero shallow sizes"
         );
     }
 

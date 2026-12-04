@@ -1628,6 +1628,31 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
                                     QueryValue::Float(sum / vals.len() as f64)
                                 }
                             }
+                            AggFunc::Stddev => {
+                                let fvals: Vec<f64> = vals
+                                    .iter()
+                                    .filter_map(|v| match v {
+                                        QueryValue::Int(n) => Some(*n as f64),
+                                        QueryValue::Float(f) => Some(*f),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                if fvals.is_empty() {
+                                    QueryValue::Null
+                                } else {
+                                    let n = fvals.len() as f64;
+                                    let mean = fvals.iter().sum::<f64>() / n;
+                                    let variance = fvals
+                                        .iter()
+                                        .map(|v| {
+                                            let d = *v - mean;
+                                            d * d
+                                        })
+                                        .sum::<f64>()
+                                        / n;
+                                    QueryValue::Float(variance.sqrt())
+                                }
+                            }
                             AggFunc::Percentile(_) | AggFunc::Median => {
                                 let p_val: u8 = match func {
                                     AggFunc::Percentile(p) => *p,
@@ -1886,6 +1911,150 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
         viz: None,
         elapsed_ms: None,
     }
+}
+
+/// True when a FROM-subquery outer query can be evaluated directly against the
+/// inner result rows (projected columns only), without a heap rescan.
+fn can_run_from_subquery_projected_rows(q: &Query) -> bool {
+    use crate::query::ast::{Attr, Expr, Predicate, SelectItem};
+
+    fn attr_is_row_attr(a: &Attr) -> bool {
+        match a {
+            Attr::Field(_) => true,
+            Attr::RefPath { hops, tail, .. } => {
+                hops.len() == 1 && matches!(tail.as_ref(), Attr::Field(_))
+            }
+            Attr::ToHex(inner) => expr_is_row_expr(inner),
+            Attr::ArrayIndex { .. } | Attr::ArraySlice { .. } => false,
+            _ => false,
+        }
+    }
+
+    fn expr_is_row_expr(e: &Expr) -> bool {
+        match e {
+            Expr::Attr(a) => attr_is_row_attr(a),
+            Expr::Lit(_) => true,
+            Expr::Binary { lhs, rhs, .. } => expr_is_row_expr(lhs) && expr_is_row_expr(rhs),
+            Expr::Unary { arg, .. } => expr_is_row_expr(arg),
+            Expr::Method { receiver, args, .. } => {
+                expr_is_row_expr(receiver) && args.iter().all(expr_is_row_expr)
+            }
+            Expr::Aggregate { arg, .. } => select_item_is_row_item(arg),
+            Expr::Case { branches, else_ } => {
+                branches
+                    .iter()
+                    .all(|(p, t)| pred_is_row_pred(p) && expr_is_row_expr(t))
+                    && else_.as_ref().map_or(true, |e| expr_is_row_expr(e))
+            }
+            Expr::Coalesce(args) => args.iter().all(expr_is_row_expr),
+            Expr::NullIf { lhs, rhs } => expr_is_row_expr(lhs) && expr_is_row_expr(rhs),
+            Expr::Cast { expr, .. } => expr_is_row_expr(expr),
+        }
+    }
+
+    fn pred_is_row_pred(p: &Predicate) -> bool {
+        match p {
+            Predicate::And(a, b) | Predicate::Or(a, b) => {
+                pred_is_row_pred(a) && pred_is_row_pred(b)
+            }
+            Predicate::Not(a) => pred_is_row_pred(a),
+            Predicate::Compare { lhs, rhs, .. } => expr_is_row_expr(lhs) && expr_is_row_expr(rhs),
+            Predicate::Bool(_) => true,
+            // Subqueries/instanceof are heap-context semantics.
+            Predicate::InSubquery { .. } | Predicate::Exists { .. } | Predicate::InstanceOf(_) => {
+                false
+            }
+        }
+    }
+
+    fn select_item_is_row_item(it: &SelectItem) -> bool {
+        match it {
+            SelectItem::Star => true,
+            SelectItem::Attr(a) => attr_is_row_attr(a),
+            SelectItem::Expr(e) => expr_is_row_expr(e),
+            SelectItem::Aggregate { arg, filter, .. } => {
+                select_item_is_row_item(arg)
+                    && filter.as_ref().map_or(true, pred_is_row_pred)
+            }
+            SelectItem::Window { arg, over, .. } => {
+                arg.as_ref().map_or(true, |e| expr_is_row_expr(e))
+                    && over.partition_by.iter().all(expr_is_row_expr)
+                    && over.order_by.iter().all(|(e, _)| expr_is_row_expr(e))
+            }
+            SelectItem::Path { .. }
+            | SelectItem::ToString(_)
+            | SelectItem::Jsonify { .. } => false,
+        }
+    }
+
+    q.select.iter().all(select_item_is_row_item)
+        && q.where_.as_ref().map_or(true, pred_is_row_pred)
+        && q.group_by.iter().all(expr_is_row_expr)
+        && q.having.as_ref().map_or(true, pred_is_row_pred)
+        && q
+            .order_by
+            .as_ref()
+            .map_or(true, |ob| ob.keys.iter().all(|(e, _)| expr_is_row_expr(e)))
+}
+
+fn query_value_to_value(v: &QueryValue) -> crate::query::ast::Value {
+    match v {
+        QueryValue::Int(n) => crate::query::ast::Value::Int(*n),
+        QueryValue::Float(f) => crate::query::ast::Value::Float(*f),
+        QueryValue::Str(s) => crate::query::ast::Value::Str(s.clone()),
+        QueryValue::Bool(b) => crate::query::ast::Value::Bool(*b),
+        QueryValue::Null => crate::query::ast::Value::Null,
+        // Preserve object identity as a scalar token in row-context execution.
+        QueryValue::ObjRef { index, .. } => crate::query::ast::Value::Int(*index as i64),
+    }
+}
+
+fn run_from_subquery_projected_rows(
+    outer_q: &Query,
+    outer_plan: &QueryPlan,
+    inner_result: &QueryResult,
+) -> QueryResult {
+    use crate::query::ast::FromSource;
+
+    if let Some(err) = &inner_result.error {
+        return QueryResult {
+            name: outer_q
+                .from
+                .class_name()
+                .to_string(),
+            oql: String::new(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            row_count: 0,
+            truncated: false,
+            error: Some(format!("inner subquery failed: {err}")),
+            note: None,
+            viz: None,
+            elapsed_ms: None,
+        };
+    }
+
+    let columns: Vec<String> = inner_result.columns.iter().map(|c| c.name.clone()).collect();
+    let value_rows: Vec<Vec<crate::query::ast::Value>> = inner_result
+        .rows
+        .iter()
+        .map(|r| r.iter().map(query_value_to_value).collect())
+        .collect();
+
+    let mut qv = outer_q.clone();
+    let alias = qv
+        .alias
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "subq".to_string());
+    qv.from = FromSource::Values {
+        rows: value_rows,
+        alias,
+        columns,
+    };
+    qv.alias = None;
+
+    execute_values_query(&qv, outer_plan)
 }
 
 /// Evaluate an `Expr` against a VALUES row. Handles literals, field refs,
@@ -2275,7 +2444,7 @@ fn eval_pred_on_row_with_sets(
             let idx = *in_cursor;
             *in_cursor += 1;
             let Some(set) = in_sets.get(idx) else {
-                return Some(true); // conservative: include row if set missing
+                return None;
             };
             // Resolve the LHS column value.
             let lhs_val = match lhs {
@@ -2293,8 +2462,9 @@ fn eval_pred_on_row_with_sets(
             Some(set.contains(&canonical_key(&lhs_val)))
         }
         Predicate::Bool(b) => Some(*b),
-        // Conservative: include row for unsupported predicate types.
-        _ => Some(true),
+        // Unsupported in VALUES row-mode (e.g. INSTANCEOF/EXISTS) is UNKNOWN,
+        // so WHERE correctly excludes the row instead of silently including it.
+        _ => None,
     }
 }
 
@@ -2333,8 +2503,9 @@ pub(crate) fn eval_pred_on_row(
             compare_values_3vl(&lv, *op, &rv, None)
         }
         Predicate::Bool(b) => Some(*b),
-        // Conservative: include row for unsupported predicate types.
-        _ => Some(true),
+        // Unsupported in VALUES row-mode (e.g. INSTANCEOF/IN-subquery/EXISTS)
+        // is UNKNOWN, so WHERE correctly excludes those rows.
+        _ => None,
     }
 }
 
@@ -2811,73 +2982,141 @@ pub fn run_single_dump(
     }
 
     // ── Inner pass: scan the dump once for all inner subqueries ──────────────
-    let inner_queries: Vec<(Query, QueryPlan)> = inners
-        .iter()
-        .map(|i| (i.inner.clone(), i.plan.clone()))
-        .collect();
-    let source_inner = crate::source::HprofSource::from(path);
-    let p1_inner = crate::pass1::Pass1::run(&source_inner, false)?;
-    let mut empty = std::collections::HashMap::new();
-    let mut empty_exists_inner = std::collections::HashMap::new();
-    // Inner subqueries feed only membership/identity sets via
-    // `resume_without_late_ctx`; a RefPath *inside* an inner subquery producing
-    // membership is an edge case not yet wired, so the inner CSR stays discarded.
-    // We DO bind the inner graph `inner_g` (for the reachability walk) because
-    // reachable-only must prune the inner membership/identity sets too: an
-    // unreachable object in a `... IN (SELECT ... FROM C)` set would let outer
-    // rows match against a MAT-invisible object, breaking parity.
-    let (inner_g, .., mut inner_state, _inner_refwalk_csr, _inner_sv, _inner_sv_trunc) =
-        crate::pass2::Pass2::build(
-            &source_inner,
-            p1_inner,
-            crate::cvec::Codec::Deflate9,
-            &opts,
-            &inner_queries,
-            &mut empty,
-            &mut empty_exists_inner,
-        )?;
-    // Take the per-inner-slot source-index sidecar (armed only under
-    // reachable-only) BEFORE `resume_without_late_ctx` consumes the state, then
-    // compute GC-reachability over the inner scan's forward CSR. `resume_*`
-    // returns results in slot order (1:1 with `inner_queries`/`inners`), so
-    // `inner_results[i]` is inner slot `i` and `inner_src_by_slot[&i]` its src.
-    let inner_src_by_slot = inner_state.take_row_src_by_slot();
-    let inner_dfn: Option<Vec<u32>> = reachable_only.then(|| {
-        crate::rpo_dfs::rpo_dfs(
-            inner_g.n,
-            &inner_g.gc_root_indices,
-            &inner_g.fwd_offsets,
-            &inner_g.fwd_targets,
-        )
-        .dfn
-    });
-    let mut inner_results = crate::query::stage_runner::resume_without_late_ctx(inner_state);
-    // Prune inner results to GC-reachable objects (MAT parity), keyed by the
-    // scan-captured source dense index — same mechanism as the outer/fast paths,
-    // so a projected `@objectAddress` prunes by exact source index, not a lossy
-    // value re-read. Skipped entirely under --all (`inner_dfn` is `None`).
-    if let Some(dfn) = &inner_dfn {
-        for (slot, r) in inner_results.iter_mut().enumerate() {
-            if let Some(src) = inner_src_by_slot.get(&slot) {
-                filter_result_by_src(r, src, dfn);
+    fn plan_needs_full_pipeline(plan: &QueryPlan) -> bool {
+        !plan.late_ops.is_empty()
+            || plan.needs.retained
+            || plan.needs.dominator_children
+            || plan.needs.ref_walk
+            || plan.needs.gc_roots
+    }
+
+    let mut inner_results_by_index: Vec<Option<QueryResult>> = vec![None; inners.len()];
+    let mut simple_inner_indices: Vec<usize> = Vec::new();
+    let mut simple_inner_queries: Vec<(Query, QueryPlan)> = Vec::new();
+
+    for (inner_idx, meta) in inners.iter().enumerate() {
+        if plan_needs_full_pipeline(&meta.plan) {
+            #[cfg(feature = "native")]
+            {
+                let one = vec![(meta.inner.clone(), meta.plan.clone())];
+                let (inner_flat, inner_groups) = expand_union_queries(&one);
+                let mut out = crate::run_oql::run_oql_escalated(
+                    path,
+                    &inner_flat,
+                    &inner_groups,
+                    reachable_only,
+                    &opts,
+                )?;
+                let r = out.pop().unwrap_or_else(|| QueryResult {
+                    name: "q1".into(),
+                    oql: "".into(),
+                    columns: vec![],
+                    rows: vec![],
+                    row_count: 0,
+                    truncated: false,
+                    error: Some("inner subquery produced no result".into()),
+                    note: None,
+                    viz: None,
+                    elapsed_ms: None,
+                });
+                inner_results_by_index[inner_idx] = Some(r);
             }
-            // Re-apply the inner LIMIT after the reachable-only prune: the inner
-            // scan deferred its LIMIT (row_src was armed so early-stop was
-            // disabled), so the inner result may still exceed plan.limit after
-            // pruning. Without this, FROM-subquery identity sets contain ALL
-            // reachable objects instead of the intended LIMIT-N subset.
-            if let Some(lim) = inners.get(slot).and_then(|i| i.plan.limit) {
-                let lim = lim as usize;
-                if r.rows.len() > lim {
-                    r.rows.truncate(lim);
-                    r.row_count = lim as u64;
-                    if lim > 0 {
-                        r.truncated = true;
+            #[cfg(not(feature = "native"))]
+            {
+                return Err(std::io::Error::other(
+                    "inner subquery requires full analysis pipeline; native feature is required",
+                ));
+            }
+        } else {
+            simple_inner_indices.push(inner_idx);
+            simple_inner_queries.push((meta.inner.clone(), meta.plan.clone()));
+        }
+    }
+
+    if !simple_inner_queries.is_empty() {
+        let source_inner = crate::source::HprofSource::from(path);
+        let p1_inner = crate::pass1::Pass1::run(&source_inner, false)?;
+        let mut empty = std::collections::HashMap::new();
+        let mut empty_exists_inner = std::collections::HashMap::new();
+        // Inner subqueries feed only membership/identity sets via
+        // `resume_without_late_ctx`; a RefPath *inside* an inner subquery producing
+        // membership is an edge case not yet wired, so the inner CSR stays discarded.
+        // We DO bind the inner graph `inner_g` (for the reachability walk) because
+        // reachable-only must prune the inner membership/identity sets too: an
+        // unreachable object in a `... IN (SELECT ... FROM C)` set would let outer
+        // rows match against a MAT-invisible object, breaking parity.
+        let (inner_g, .., mut inner_state, _inner_refwalk_csr, _inner_sv, _inner_sv_trunc) =
+            crate::pass2::Pass2::build(
+                &source_inner,
+                p1_inner,
+                crate::cvec::Codec::Deflate9,
+                &opts,
+                &simple_inner_queries,
+                &mut empty,
+                &mut empty_exists_inner,
+            )?;
+        // Take the per-inner-slot source-index sidecar (armed only under
+        // reachable-only) BEFORE `resume_without_late_ctx` consumes the state,
+        // then compute GC-reachability over the inner scan's forward CSR.
+        let inner_src_by_slot = inner_state.take_row_src_by_slot();
+        let inner_dfn: Option<Vec<u32>> = reachable_only.then(|| {
+            crate::rpo_dfs::rpo_dfs(
+                inner_g.n,
+                &inner_g.gc_root_indices,
+                &inner_g.fwd_offsets,
+                &inner_g.fwd_targets,
+            )
+            .dfn
+        });
+        let mut inner_simple_results = crate::query::stage_runner::resume_without_late_ctx(inner_state);
+
+        // Prune inner results to GC-reachable objects (MAT parity), keyed by the
+        // scan-captured source dense index — same mechanism as the outer/fast paths.
+        if let Some(dfn) = &inner_dfn {
+            for (slot, r) in inner_simple_results.iter_mut().enumerate() {
+                if let Some(src) = inner_src_by_slot.get(&slot) {
+                    filter_result_by_src(r, src, dfn);
+                }
+                if let Some(orig_idx) = simple_inner_indices.get(slot).copied() {
+                    // Re-apply the inner LIMIT after reachable-only pruning.
+                    if let Some(lim) = inners.get(orig_idx).and_then(|i| i.plan.limit) {
+                        let lim = lim as usize;
+                        if r.rows.len() > lim {
+                            r.rows.truncate(lim);
+                            r.row_count = lim as u64;
+                            if lim > 0 {
+                                r.truncated = true;
+                            }
+                        }
                     }
                 }
             }
         }
+
+        for (slot, r) in inner_simple_results.into_iter().enumerate() {
+            if let Some(orig_idx) = simple_inner_indices.get(slot).copied() {
+                inner_results_by_index[orig_idx] = Some(r);
+            }
+        }
     }
+
+    let inner_results: Vec<QueryResult> = inner_results_by_index
+        .into_iter()
+        .map(|r| {
+            r.unwrap_or_else(|| QueryResult {
+                name: "q1".into(),
+                oql: "".into(),
+                columns: vec![],
+                rows: vec![],
+                row_count: 0,
+                truncated: false,
+                error: Some("internal error: missing inner subquery result".into()),
+                note: None,
+                viz: None,
+                elapsed_ms: None,
+            })
+        })
+        .collect();
 
     // ── Materialize inner results into injectable sets ───────────────────────
     // IN-subqueries → per-outer-slot address membership sets (injected into the
@@ -2888,6 +3127,9 @@ pub fn run_single_dump(
         std::collections::HashMap::new();
     // outer_slot → (sorted inner dense indices, inner truncated)
     let mut from_index_by_slot: std::collections::HashMap<usize, (Vec<u32>, bool)> =
+        std::collections::HashMap::new();
+    // outer_slot → fully materialized result computed from inner projected rows.
+    let mut from_projected_by_slot: std::collections::HashMap<usize, QueryResult> =
         std::collections::HashMap::new();
     // outer_slot → Vec<bool> (one per ExistsSubplan, in encounter order)
     // outer_slot → error from a failed inner subquery (propagated to the outer result)
@@ -2929,6 +3171,11 @@ pub fn run_single_dump(
                     == Some(true);
                 if outer_is_count {
                     count_from_subquery_by_slot.insert(meta.outer_slot, res.row_count);
+                } else if let Some((outer_q, outer_plan)) = flat.get(meta.outer_slot)
+                    && can_run_from_subquery_projected_rows(outer_q)
+                {
+                    let projected = run_from_subquery_projected_rows(outer_q, outer_plan, res);
+                    from_projected_by_slot.insert(meta.outer_slot, projected);
                 } else {
                     let mut idx: Vec<u32> =
                         res.rows.iter().filter_map(|r| row_dense_index(r)).collect();
@@ -3098,6 +3345,13 @@ pub fn run_single_dump(
         r.row_count = r.rows.len() as u64;
         if *inner_trunc {
             r.truncated = true;
+        }
+    }
+
+    // Slots handled by projected-row execution bypass the semi-join path.
+    for (slot, projected) in from_projected_by_slot {
+        if let Some(r) = flat_results.get_mut(slot) {
+            *r = projected;
         }
     }
 
@@ -4070,6 +4324,7 @@ mod tests {
     use super::*;
     use crate::query::parse::parse;
     use crate::query::plan::plan_query;
+    use crate::query::model::QueryColumn;
 
     /// Parse+plan+optimize an OQL string exactly as the REPL's `run_one` does,
     /// so plans match the scan path bit-for-bit.
@@ -4082,6 +4337,52 @@ mod tests {
             &crate::query::optimize::SchemaStats::default(),
         );
         (q, plan)
+    }
+
+    #[test]
+    fn from_subquery_projected_rows_path_filters_and_orders() {
+        let q = parse(
+            "SELECT idx, ret FROM (SELECT @objectId AS idx, @retainedHeapSize AS ret FROM java.lang.String) x \
+             WHERE ret > 1000 ORDER BY ret DESC LIMIT 2",
+        )
+        .unwrap();
+        let plan = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP).unwrap();
+        assert!(
+            can_run_from_subquery_projected_rows(&q),
+            "query should be row-projectable"
+        );
+
+        let inner = QueryResult {
+            name: "inner".to_string(),
+            oql: String::new(),
+            columns: vec![
+                QueryColumn {
+                    name: "idx".to_string(),
+                },
+                QueryColumn {
+                    name: "ret".to_string(),
+                },
+            ],
+            rows: vec![
+                vec![QueryValue::Int(1), QueryValue::Int(500)],
+                vec![QueryValue::Int(2), QueryValue::Int(3000)],
+                vec![QueryValue::Int(3), QueryValue::Int(1500)],
+                vec![QueryValue::Int(4), QueryValue::Int(2000)],
+            ],
+            row_count: 4,
+            truncated: false,
+            error: None,
+            note: None,
+            viz: None,
+            elapsed_ms: None,
+        };
+
+        let out = run_from_subquery_projected_rows(&q, &plan, &inner);
+        assert!(out.error.is_none(), "unexpected error: {:?}", out.error);
+        assert_eq!(out.row_count, 2);
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.rows[0], vec![QueryValue::Int(2), QueryValue::Int(3000)]);
+        assert_eq!(out.rows[1], vec![QueryValue::Int(4), QueryValue::Int(2000)]);
     }
 
     /// Collect a canonical set of row-identifying values from a set of results:
@@ -4237,6 +4538,128 @@ mod tests {
     }
 
     #[test]
+    fn where_instanceof_supertype_matches_all_strings() {
+        // Regression guard for BUG-12: `WHERE s INSTANCEOF java.lang.Object`
+        // on a String scan must include all String rows.
+        let path = "tests/fixtures/dump_4_philosophers.hprof";
+        let meta = std::fs::metadata(path);
+        match meta {
+            Ok(m) if m.len() >= 1024 => {}
+            _ => return, // fixture absent (CI without LFS)
+        }
+        let cache = ReplCache::build(&crate::source::HprofSource::from(path), true).expect("cache");
+
+        let (q_all, plan_all) = parse_plan_opt("SELECT COUNT(*) FROM java.lang.String");
+        let (q_obj, plan_obj) =
+            parse_plan_opt("SELECT COUNT(*) FROM java.lang.String s WHERE s INSTANCEOF java.lang.Object");
+
+        let all_out = run_resident_only(&cache, &[(q_all, plan_all)], true).expect("all run");
+        let obj_out = run_resident_only(&cache, &[(q_obj, plan_obj)], true).expect("obj run");
+
+        let all_n = match &all_out[0].rows[0][0] {
+            QueryValue::Int(n) => *n as u64,
+            other => panic!("expected Int, got {other:?}"),
+        };
+        let obj_n = match &obj_out[0].rows[0][0] {
+            QueryValue::Int(n) => *n as u64,
+            other => panic!("expected Int, got {other:?}"),
+        };
+
+        assert_eq!(
+            obj_n, all_n,
+            "String rows must satisfy INSTANCEOF java.lang.Object: expected {all_n}, got {obj_n}"
+        );
+    }
+
+    #[test]
+    fn eval_pred_like_filters_null_rows() {
+        use crate::query::ast::{Attr, CompareOp, Expr, Predicate, Value};
+
+        let pred = Predicate::Compare {
+            lhs: Expr::Attr(Attr::Field("s".into())),
+            op: CompareOp::Like,
+            rhs: Expr::Lit(Value::Str("h%".into())),
+        };
+        let cols = vec!["s".to_string()];
+
+        let row_hello = vec![QueryValue::Str("hello".into())];
+        let row_null = vec![QueryValue::Null];
+
+        assert_eq!(
+            eval_pred_on_row(&pred, &cols, &row_hello),
+            Some(true),
+            "LIKE should match the hello row"
+        );
+        assert_eq!(
+            eval_pred_on_row(&pred, &cols, &row_null),
+            None,
+            "LIKE against NULL should be UNKNOWN so WHERE excludes the row"
+        );
+    }
+
+    #[test]
+    fn eval_pred_not_like_filters_null_rows() {
+        use crate::query::ast::{Attr, CompareOp, Expr, Predicate, Value};
+
+        let pred = Predicate::Compare {
+            lhs: Expr::Attr(Attr::Field("s".into())),
+            op: CompareOp::NotLike,
+            rhs: Expr::Lit(Value::Str("h%".into())),
+        };
+        let cols = vec!["s".to_string()];
+
+        let row_hello = vec![QueryValue::Str("hello".into())];
+        let row_null = vec![QueryValue::Null];
+
+        assert_eq!(
+            eval_pred_on_row(&pred, &cols, &row_hello),
+            Some(false),
+            "NOT LIKE should reject the hello row"
+        );
+        assert_eq!(
+            eval_pred_on_row(&pred, &cols, &row_null),
+            None,
+            "NOT LIKE against NULL should be UNKNOWN so WHERE excludes the row"
+        );
+    }
+
+    #[test]
+    fn eval_pred_unsupported_instanceof_is_unknown() {
+        use crate::query::ast::Predicate;
+
+        let pred = Predicate::InstanceOf("java.lang.String".into());
+        let cols = vec!["s".to_string()];
+        let row = vec![QueryValue::Str("hello".into())];
+
+        assert_eq!(
+            eval_pred_on_row(&pred, &cols, &row),
+            None,
+            "unsupported VALUES predicate should evaluate to UNKNOWN"
+        );
+    }
+
+    #[test]
+    fn eval_pred_in_subquery_missing_set_is_unknown() {
+        use crate::query::ast::{Attr, Predicate};
+        use crate::query::parse::parse;
+
+        let inner = parse("SELECT @objectId FROM java.lang.String LIMIT 1").expect("inner parse");
+        let pred = Predicate::InSubquery {
+            lhs: Attr::Field("id".into()),
+            inner: Box::new(inner),
+        };
+        let cols = vec!["id".to_string()];
+        let row = vec![QueryValue::Int(1)];
+        let mut cursor = 0usize;
+
+        assert_eq!(
+            eval_pred_on_row_with_sets(&pred, &cols, &row, &[], &mut cursor),
+            None,
+            "missing IN-subquery materialization should be UNKNOWN"
+        );
+    }
+
+    #[test]
     fn repl_cache_builds_from_fixture() {
         let cache = ReplCache::build(
             &crate::source::HprofSource::from("tests/fixtures/dump_4_philosophers.hprof"),
@@ -4385,6 +4808,147 @@ mod tests {
         for row in &result.rows {
             if let QueryValue::Int(addr) = row[addr_col] {
                 assert!(addr != 0, "@objectAddress must not be 0 in carry mode");
+            }
+        }
+    }
+
+    #[test]
+    fn window_row_number_not_null_in_scan_pipeline() {
+        // Regression guard: window function columns must be materialized after
+        // ORDER BY instead of remaining Null placeholders.
+        let path = "tests/fixtures/dump_4_philosophers.hprof";
+        let meta = std::fs::metadata(path);
+        match meta {
+            Ok(m) if m.len() >= 1024 => {}
+            _ => return, // fixture absent (CI without LFS)
+        }
+
+        let (q, plan) = parse_plan_opt(
+            "SELECT @objectId, ROW_NUMBER() OVER (ORDER BY @objectId) AS rn FROM java.lang.String LIMIT 5",
+        );
+        let out = crate::query::run::run_single_dump(path, &[(q, plan)], false).expect("run");
+        let result = &out[0];
+
+        assert!(
+            result.error.is_none(),
+            "unexpected query error: {:?}",
+            result.error
+        );
+        assert!(result.row_count > 0, "expected at least one row");
+
+        let rn_col = result
+            .columns
+            .iter()
+            .position(|c| c.name == "rn")
+            .expect("rn column");
+
+        for row in &result.rows {
+            match row.get(rn_col) {
+                Some(QueryValue::Int(n)) => {
+                    assert!(*n > 0, "ROW_NUMBER must be positive");
+                }
+                other => panic!("ROW_NUMBER must not be NULL/non-int, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn window_row_number_not_null_with_retained_ordering() {
+        // Reproducer from bug report: ROW_NUMBER over @retainedHeapSize used to
+        // stay NULL on the late (retained) pipeline.
+        let path = "tests/fixtures/dump_4_philosophers.hprof";
+        let meta = std::fs::metadata(path);
+        match meta {
+            Ok(m) if m.len() >= 1024 => {}
+            _ => return, // fixture absent (CI without LFS)
+        }
+
+        let source = crate::source::HprofSource::from(path);
+        let cache = ReplCache::build(&source, true).expect("cache");
+        let (_report, retained) =
+            crate::analyze_to_report_with_retained(&source, &crate::AnalyzeOptions::default())
+                .expect("analyze with retained");
+
+        let (q, plan) = parse_plan_opt(
+            "SELECT @objectId, @retainedHeapSize, ROW_NUMBER() OVER (ORDER BY @retainedHeapSize DESC) AS rn FROM java.lang.String LIMIT 5",
+        );
+        assert!(
+            matches!(q.select.get(2), Some(crate::query::ast::SelectItem::Window { .. })),
+            "expected third SELECT item to be a window function"
+        );
+        assert!(plan.needs.retained, "query must route through retained phase");
+        assert!(
+            !matches!(plan.kind, crate::query::plan::StageKind::GroupBy),
+            "query should not route through GroupBy stage"
+        );
+        let out = run_resident_with_retained(&cache, &[(q, plan)], true, &retained).expect("run");
+        let result = &out[0];
+
+        assert!(
+            result.error.is_none(),
+            "unexpected query error: {:?}",
+            result.error
+        );
+        assert!(result.row_count > 0, "expected at least one row");
+
+        let rn_col = result
+            .columns
+            .iter()
+            .position(|c| c.name == "rn")
+            .expect("rn column");
+
+        for row in &result.rows {
+            match row.get(rn_col) {
+                Some(QueryValue::Int(n)) => {
+                    assert!(*n > 0, "ROW_NUMBER must be positive");
+                }
+                other => panic!("ROW_NUMBER must not be NULL/non-int, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn window_rank_not_null_with_retained_ordering() {
+        // Companion regression: RANK() over retained ordering must also be
+        // materialized in the late retained pipeline.
+        let path = "tests/fixtures/dump_4_philosophers.hprof";
+        let meta = std::fs::metadata(path);
+        match meta {
+            Ok(m) if m.len() >= 1024 => {}
+            _ => return, // fixture absent (CI without LFS)
+        }
+
+        let source = crate::source::HprofSource::from(path);
+        let cache = ReplCache::build(&source, true).expect("cache");
+        let (_report, retained) =
+            crate::analyze_to_report_with_retained(&source, &crate::AnalyzeOptions::default())
+                .expect("analyze with retained");
+
+        let (q, plan) = parse_plan_opt(
+            "SELECT @objectId, @retainedHeapSize, RANK() OVER (ORDER BY @retainedHeapSize DESC) AS rk FROM java.lang.String LIMIT 5",
+        );
+        let out = run_resident_with_retained(&cache, &[(q, plan)], true, &retained).expect("run");
+        let result = &out[0];
+
+        assert!(
+            result.error.is_none(),
+            "unexpected query error: {:?}",
+            result.error
+        );
+        assert!(result.row_count > 0, "expected at least one row");
+
+        let rk_col = result
+            .columns
+            .iter()
+            .position(|c| c.name == "rk")
+            .expect("rk column");
+
+        for row in &result.rows {
+            match row.get(rk_col) {
+                Some(QueryValue::Int(n)) => {
+                    assert!(*n > 0, "RANK must be positive");
+                }
+                other => panic!("RANK must not be NULL/non-int, got {other:?}"),
             }
         }
     }

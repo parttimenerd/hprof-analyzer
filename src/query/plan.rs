@@ -1360,6 +1360,18 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
     // --- GROUP BY / HAVING validation ---
     let has_group_by = !q.group_by.is_empty();
 
+    // SQL/OQL aggregate semantics: if any aggregate appears in SELECT and there
+    // is no GROUP BY, every SELECT item must itself be an aggregate.
+    if is_aggregate && !has_group_by {
+        if let Some(item) = q.select.iter().find(|it| !item_is_aggregate(it)) {
+            let col_name = select_item_display_name(item);
+            return Err(QueryError(format!(
+                "non-aggregate column '{col_name}' in SELECT with aggregates requires GROUP BY \
+                 (add it to GROUP BY or remove aggregate functions)"
+            )));
+        }
+    }
+
     // HAVING without GROUP BY is invalid.
     if q.having.is_some() && !has_group_by {
         return Err(QueryError(
@@ -1371,7 +1383,7 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
 
     // Validate: every non-aggregate SELECT item must appear in GROUP BY.
     if has_group_by {
-        for item in q.select.iter() {
+        for (i, item) in q.select.iter().enumerate() {
             if item_is_aggregate(item) {
                 continue;
             }
@@ -1390,7 +1402,17 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
             };
             if let Some(item_expr) = item_as_expr {
                 let in_group_by = q.group_by.iter().any(|ge| ge == &item_expr);
-                if !in_group_by {
+                let grouped_by_alias = q
+                    .select_aliases
+                    .get(i)
+                    .and_then(|a| a.as_ref())
+                    .map(|alias| {
+                        q.group_by
+                            .iter()
+                            .any(|ge| matches!(ge, Expr::Attr(Attr::Field(name)) if name == alias))
+                    })
+                    .unwrap_or(false);
+                if !in_group_by && !grouped_by_alias {
                     let col_name = select_item_display_name(item);
                     return Err(QueryError(format!(
                         "non-aggregate column '{col_name}' must appear in GROUP BY \
@@ -1715,7 +1737,7 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
                 "PERCENTILE/MEDIAN cannot be combined with @retainedHeapSize without \
                  GROUP BY; retained size is computed in a later phase where per-value \
                  collection is unavailable. Add a GROUP BY clause, or compute the \
-                 percentile over a scan-time attribute (e.g. @usedHeapSize) instead"
+                 percentile over a scan-time attribute (e.g. @shallowHeapSize) instead"
                     .into(),
             ));
         }
@@ -2102,34 +2124,13 @@ fn plan_joins(q: &Query) -> Result<Vec<JoinPlan>, QueryError> {
     Ok(plans)
 }
 
-/// Enforce that a `FROM (<subquery>)` inner query projects whole-object
-/// identity: a single `SELECT *`, `@objectId`, or `@objectAddress` column. The
-/// outer query semi-joins by dense object index, so a scalar/field projection
-/// (which loses object identity) is rejected with an actionable message.
+/// FROM-subqueries no longer require a whole-object projection.
+///
+/// BUG-8 lifted: projected CTE/FROM-subquery columns are allowed so outer
+/// queries can consume scalar columns from the inner result.
 fn enforce_from_subquery_projection(inner: &Query) -> Result<(), QueryError> {
-    // @objectAddress projects a raw heap address (Int), not a dense index; the
-    // FROM semi-join uses row_dense_index which reads ObjRef.index or a small Int.
-    // An address interpreted as a dense index finds no match → silently empty result.
-    // Reject it explicitly so the user gets an actionable error instead.
-    if inner.select.len() == 1 && matches!(inner.select[0], SelectItem::Attr(Attr::ObjectAddress)) {
-        return Err(QueryError(
-            "FROM-subquery cannot SELECT @objectAddress: addresses are not dense indices \
-             and the semi-join would return no rows. Use SELECT * or SELECT @objectId instead."
-                .into(),
-        ));
-    }
-    let ok = inner.select.len() == 1
-        && matches!(
-            inner.select[0],
-            SelectItem::Star | SelectItem::Attr(Attr::ObjectId)
-        );
-    if ok {
-        Ok(())
-    } else {
-        Err(QueryError(
-            "FROM-subquery must select whole objects (use SELECT * or SELECT @objectId)".into(),
-        ))
-    }
+    let _ = inner;
+    Ok(())
 }
 
 /// Walk a WHERE tree, plan each `IN (<subquery>)` inner, and collect the results
@@ -2689,6 +2690,16 @@ pub fn validate_fields(q: &Query, schema: &dyn FieldSchema) -> Result<(), QueryE
             continue;
         }
         if !known.iter().any(|f| f == bare) {
+            let is_select_alias = q
+                .select_aliases
+                .iter()
+                .any(|a| a.as_deref() == Some(bare));
+            if is_select_alias {
+                return Err(QueryError(format!(
+                    "`{bare}` is a SELECT alias, not a heap field on {class}; \
+                     SELECT aliases are only visible to ORDER BY"
+                )));
+            }
             let bare_lower = bare.to_ascii_lowercase();
             let dist_threshold = if bare_lower.len() <= 4 { 1 } else { 2 };
             fn edit_dist(a: &str, b: &str) -> usize {
@@ -3297,8 +3308,10 @@ impl QueryPlan {
         // ── Summary line ────────────────────────────────────────────────────────
         let stage_label = match self.kind {
             StageKind::HistogramOnly => "class histogram scan (fast)",
-            StageKind::SingleScan => "full heap scan",
-            StageKind::GroupBy => "full heap scan + GROUP BY",
+            StageKind::SingleScan => "object scan (class-filtered unless FROM INSTANCEOF)",
+            StageKind::GroupBy => {
+                "object scan (class-filtered unless FROM INSTANCEOF) + GROUP BY"
+            }
             StageKind::CountFromSubquery => "COUNT(*) over inner subquery (no outer scan)",
             StageKind::VirtualTable => "virtual table materialization (no heap scan)",
         };
@@ -3949,10 +3962,18 @@ mod tests {
     fn plan_percentile_over_retained_rejected() {
         let err =
             pq(&parse("SELECT PERCENTILE(@retainedHeapSize, 95) FROM C").unwrap()).unwrap_err();
+        let msg = err.to_string();
         assert!(
-            err.to_string()
-                .contains("PERCENTILE/MEDIAN cannot be combined with @retainedHeapSize"),
-            "got: {err}"
+            msg.contains("PERCENTILE/MEDIAN cannot be combined with @retainedHeapSize"),
+            "got: {msg}"
+        );
+        assert!(
+            msg.contains("@shallowHeapSize"),
+            "hint should mention @shallowHeapSize, got: {msg}"
+        );
+        assert!(
+            !msg.contains("@usedHeapSize"),
+            "hint should not mention @usedHeapSize, got: {msg}"
         );
     }
 
@@ -4477,6 +4498,19 @@ mod tests {
     }
 
     #[test]
+    fn validate_accepts_same_select_alias_expression() {
+        let schema = FakeSchema {
+            class: "java.lang.String",
+            fields: vec!["count", "hash"],
+        };
+        let q = parse("SELECT count AS c, c + 1 FROM java.lang.String").unwrap();
+        assert!(
+            validate_fields(&q, &schema).is_ok(),
+            "same-SELECT alias expression should be accepted"
+        );
+    }
+
+    #[test]
     fn validate_skips_glob_from() {
         // Glob FROM classes vary per instance; field validation is skipped.
         let schema = FakeSchema {
@@ -4601,15 +4635,13 @@ mod tests {
     // ---------- subquery plan wiring (Task 23, Steps 5-6) ----------
 
     #[test]
-    fn from_subquery_scalar_projection_rejected() {
-        // A FROM-subquery projecting a scalar/field loses object identity, so the
-        // outer semi-join can't run; reject with the whole-objects message.
+    fn from_subquery_scalar_projection_accepted() {
+        // BUG-8: scalar projection in FROM-subqueries is now accepted.
         let q = parse("SELECT * FROM (SELECT n FROM java.lang.String s) x").unwrap();
-        let err = pq(&q).unwrap_err();
+        let plan = pq(&q).unwrap();
         assert!(
-            err.0.contains("FROM-subquery must select whole objects"),
-            "got: {}",
-            err.0
+            plan.from_subplan.is_some(),
+            "FROM-subquery must plan an inner subplan"
         );
     }
 
@@ -4632,20 +4664,12 @@ mod tests {
     }
 
     #[test]
-    fn from_subquery_address_projection_rejected() {
-        // @objectAddress produces a raw heap address (Int), not a dense index.
-        // row_dense_index would misinterpret it and the semi-join returns no rows.
-        // Planning must reject this with an actionable error.
+    fn from_subquery_address_projection_accepted() {
+        // BUG-8: projected FROM-subquery columns are allowed, including
+        // @objectAddress, so outer query layers can consume projected scalars.
         let q = parse("SELECT * FROM (SELECT @objectAddress FROM java.lang.String s) x").unwrap();
-        let err = pq(&q).unwrap_err();
-        assert!(
-            err.0.contains("@objectAddress"),
-            "error must name @objectAddress: {err:?}"
-        );
-        assert!(
-            err.0.contains("@objectId"),
-            "error must suggest @objectId: {err:?}"
-        );
+        let plan = pq(&q).unwrap();
+        assert!(plan.from_subplan.is_some());
     }
 
     #[test]
@@ -5602,6 +5626,42 @@ mod tests {
                 || err.0.to_lowercase().contains("non-aggregate"),
             "error must name the offending column, got: {}",
             err.0
+        );
+    }
+
+    #[test]
+    fn aggregate_with_non_aggregate_without_group_by_errors() {
+        let q = parse("SELECT @displayName, COUNT(*) FROM java.lang.Thread").unwrap();
+        let err = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP)
+            .expect_err("mixed aggregate/non-aggregate SELECT without GROUP BY must error");
+        assert!(
+            err.0.to_lowercase().contains("group by") || err.0.to_lowercase().contains("non-aggregate"),
+            "error should explain GROUP BY requirement, got: {}",
+            err.0
+        );
+    }
+
+    #[test]
+    fn group_by_accepts_select_alias_for_display_name_macro() {
+        // `@class` lowers to @displayName; grouping by the SELECT alias should
+        // still be accepted and treated as grouping by the same expression.
+        let q = parse(
+            "SELECT @class AS cn, COUNT(*) AS n FROM INSTANCEOF java.lang.Object GROUP BY cn ORDER BY n DESC LIMIT 10",
+        )
+        .unwrap();
+        let plan = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP)
+            .expect("GROUP BY select alias should be accepted");
+        assert_eq!(plan.kind, StageKind::GroupBy);
+    }
+
+    #[test]
+    fn explain_summary_mentions_class_filtering_for_single_scan() {
+        let q = parse("SELECT @objectId FROM java.lang.Object").unwrap();
+        let plan = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP).unwrap();
+        let text = plan.explain();
+        assert!(
+            text.contains("class-filtered unless FROM INSTANCEOF"),
+            "explain summary should clarify class-filtered single scans, got: {text}"
         );
     }
 

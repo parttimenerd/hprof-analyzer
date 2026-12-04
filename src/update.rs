@@ -247,7 +247,13 @@ fn format_release_summary(r: &Result<ReleaseInfo, String>) -> String {
                 .body
                 .lines()
                 .map(str::trim)
-                .find(|l| !l.is_empty() && !l.starts_with('#'))
+                .find(|l| {
+                    !l.is_empty()
+                        && !l.starts_with('#')
+                        && !l.starts_with("```")
+                        && !l.starts_with('`')
+                        && !l.starts_with("---")
+                })
                 .unwrap_or("");
             let preview_str = if preview.is_empty() {
                 String::new()
@@ -597,6 +603,26 @@ fn extract_from_zip(data: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_summary_skips_markdown_fence_lines() {
+        let rel = ReleaseInfo {
+            tag: "v0.3.5".to_string(),
+            name: "v0.3.5".to_string(),
+            body: "```sh\n./install.sh\n```\nLatest stable release.".to_string(),
+            published_at: "2026-11-18".to_string(),
+        };
+
+        let s = format_release_summary(&Ok(rel));
+        assert!(
+            s.contains("Latest stable release."),
+            "summary should skip markdown fence markers, got: {s}"
+        );
+        assert!(
+            !s.contains("```"),
+            "summary must not include raw code-fence tokens, got: {s}"
+        );
+    }
 
     #[test]
     fn version_gt_basic() {

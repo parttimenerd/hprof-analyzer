@@ -361,6 +361,9 @@ where
                     tail: Box::new(Attr::ToString("name".to_string())),
                     role: crate::query::ast::RefRole::ProjectionOnly,
                 },
+                // Compatibility aliases used by MAT examples/docs.
+                // Equivalent to decoding the display text of the current object.
+                "valueString" | "displayString" => Attr::ToString(String::new()),
                 "length" => Attr::Length,
                 "inbounds" => Attr::Inbounds,
                 "outbounds" => Attr::Outbounds,
@@ -416,6 +419,11 @@ where
         });
     let attr = at_attr
         .or(ident_ci("classof")
+            .ignore_then(just(Token::LParen))
+            .ignore_then(any_ident())
+            .then_ignore(just(Token::RParen))
+            .map(|_| Attr::ClassOf))
+        .or(ident_ci("class_name")
             .ignore_then(just(Token::LParen))
             .ignore_then(any_ident())
             .then_ignore(just(Token::RParen))
@@ -2002,6 +2010,9 @@ where
                     // Now the alias is known, rewrite dotted `Field`s into N-hop
                     // `RefPath`s (a single segment after alias-strip stays a Field).
                     normalize_query_ref_paths(&mut q);
+                    // BUG-4: allow same-SELECT alias reuse in later expression columns,
+                    // e.g. `SELECT @retainedHeapSize AS ret, ret / 1024 AS kb ...`.
+                    rewrite_same_select_alias_exprs(&mut q);
                     q
                 },
             )
@@ -2173,6 +2184,160 @@ fn normalize_query_ref_paths(q: &mut Query) {
     }
     if let Some(pred) = &mut q.having {
         normalize_predicate(pred, alias.as_deref());
+    }
+}
+
+/// Rewrite same-SELECT alias references inside later expression columns.
+///
+/// Example:
+/// `SELECT @retainedHeapSize AS ret, ret - @usedHeapSize AS overhead ...`
+/// becomes
+/// `SELECT @retainedHeapSize AS ret, @retainedHeapSize - @usedHeapSize AS overhead ...`
+///
+/// Resolution is left-to-right: only aliases defined by earlier SELECT items are
+/// visible. This keeps behavior deterministic and avoids forward-reference cycles.
+fn rewrite_same_select_alias_exprs(q: &mut Query) {
+    let mut alias_exprs: std::collections::HashMap<String, Expr> =
+        std::collections::HashMap::new();
+    for (i, item) in q.select.iter_mut().enumerate() {
+        rewrite_alias_refs_in_select_item(item, &alias_exprs);
+        if let Some(alias) = q.select_aliases.get(i).and_then(|a| a.as_ref()) {
+            if let Some(e) = select_item_as_alias_expr(item) {
+                alias_exprs.insert(alias.clone(), e);
+            }
+        }
+    }
+}
+
+fn select_item_as_alias_expr(item: &SelectItem) -> Option<Expr> {
+    match item {
+        SelectItem::Attr(a) => Some(Expr::Attr(a.clone())),
+        SelectItem::Expr(e) => Some((**e).clone()),
+        SelectItem::ToString(alias) => Some(Expr::Attr(Attr::ToString(alias.clone()))),
+        _ => None,
+    }
+}
+
+fn rewrite_alias_refs_in_select_item(
+    item: &mut SelectItem,
+    alias_exprs: &std::collections::HashMap<String, Expr>,
+) {
+    match item {
+        SelectItem::Expr(e) => rewrite_alias_refs_in_expr(e, alias_exprs),
+        SelectItem::Aggregate { arg, filter, .. } => {
+            rewrite_alias_refs_in_select_item(arg, alias_exprs);
+            if let Some(pred) = filter {
+                rewrite_alias_refs_in_predicate(pred, alias_exprs);
+            }
+        }
+        SelectItem::Window { arg, over, .. } => {
+            if let Some(e) = arg {
+                rewrite_alias_refs_in_expr(e, alias_exprs);
+            }
+            for e in &mut over.partition_by {
+                rewrite_alias_refs_in_expr(e, alias_exprs);
+            }
+            for (e, _) in &mut over.order_by {
+                rewrite_alias_refs_in_expr(e, alias_exprs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_alias_refs_in_predicate(
+    pred: &mut Predicate,
+    alias_exprs: &std::collections::HashMap<String, Expr>,
+) {
+    match pred {
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            rewrite_alias_refs_in_predicate(a, alias_exprs);
+            rewrite_alias_refs_in_predicate(b, alias_exprs);
+        }
+        Predicate::Not(a) => rewrite_alias_refs_in_predicate(a, alias_exprs),
+        Predicate::Compare { lhs, rhs, .. } => {
+            rewrite_alias_refs_in_expr(lhs, alias_exprs);
+            rewrite_alias_refs_in_expr(rhs, alias_exprs);
+        }
+        Predicate::InSubquery { lhs, .. } => rewrite_alias_refs_in_attr(lhs, alias_exprs),
+        Predicate::Exists { .. } | Predicate::InstanceOf(_) | Predicate::Bool(_) => {}
+    }
+}
+
+fn rewrite_alias_refs_in_expr(
+    expr: &mut Expr,
+    alias_exprs: &std::collections::HashMap<String, Expr>,
+) {
+    match expr {
+        Expr::Attr(Attr::Field(name)) => {
+            if let Some(repl) = alias_exprs.get(name) {
+                *expr = repl.clone();
+            }
+        }
+        Expr::Attr(a) => rewrite_alias_refs_in_attr(a, alias_exprs),
+        Expr::Lit(_) => {}
+        Expr::Binary { lhs, rhs, .. } => {
+            rewrite_alias_refs_in_expr(lhs, alias_exprs);
+            rewrite_alias_refs_in_expr(rhs, alias_exprs);
+        }
+        Expr::Unary { arg, .. } => rewrite_alias_refs_in_expr(arg, alias_exprs),
+        Expr::Method { receiver, args, .. } => {
+            rewrite_alias_refs_in_expr(receiver, alias_exprs);
+            for a in args {
+                rewrite_alias_refs_in_expr(a, alias_exprs);
+            }
+        }
+        Expr::Aggregate { arg, .. } => rewrite_alias_refs_in_select_item(arg, alias_exprs),
+        Expr::Case { branches, else_ } => {
+            for (pred, then_e) in branches {
+                rewrite_alias_refs_in_predicate(pred, alias_exprs);
+                rewrite_alias_refs_in_expr(then_e, alias_exprs);
+            }
+            if let Some(e) = else_ {
+                rewrite_alias_refs_in_expr(e, alias_exprs);
+            }
+        }
+        Expr::Coalesce(args) => {
+            for a in args {
+                rewrite_alias_refs_in_expr(a, alias_exprs);
+            }
+        }
+        Expr::NullIf { lhs, rhs } => {
+            rewrite_alias_refs_in_expr(lhs, alias_exprs);
+            rewrite_alias_refs_in_expr(rhs, alias_exprs);
+        }
+        Expr::Cast { expr, .. } => rewrite_alias_refs_in_expr(expr, alias_exprs),
+    }
+}
+
+fn rewrite_alias_refs_in_attr(
+    attr: &mut Attr,
+    alias_exprs: &std::collections::HashMap<String, Expr>,
+) {
+    match attr {
+        Attr::ToHex(inner) => rewrite_alias_refs_in_expr(inner, alias_exprs),
+        Attr::RefPath { tail, .. } => rewrite_alias_refs_in_attr(tail, alias_exprs),
+        Attr::ArrayIndex { base, index } => {
+            rewrite_alias_refs_in_attr(base, alias_exprs);
+            rewrite_alias_refs_in_expr(index, alias_exprs);
+        }
+        Attr::ArraySlice { base, start, end } => {
+            rewrite_alias_refs_in_attr(base, alias_exprs);
+            if let Some(s) = start {
+                rewrite_alias_refs_in_expr(s, alias_exprs);
+            }
+            if let Some(e) = end {
+                rewrite_alias_refs_in_expr(e, alias_exprs);
+            }
+        }
+        Attr::Field(name) => {
+            if let Some(repl) = alias_exprs.get(name) {
+                if let Expr::Attr(a) = repl {
+                    *attr = a.clone();
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2492,13 +2657,23 @@ pub const RESERVED: &[&str] = &[
 ];
 
 /// Aggregate function names (`agg_func`'s source set), upper-cased.
-pub const AGG_FUNCS: &[&str] = &["COUNT", "SUM", "MIN", "MAX", "AVG", "PERCENTILE", "MEDIAN"];
+pub const AGG_FUNCS: &[&str] = &[
+    "COUNT",
+    "SUM",
+    "MIN",
+    "MAX",
+    "AVG",
+    "STDDEV",
+    "PERCENTILE",
+    "MEDIAN",
+];
 
 /// Built-in scalar/graph function names used in SELECT/predicate position.
 /// Source of truth for REPL completion; matches the `dom_fn` / `path` / `classof`
 /// parser arms so completions can never drift from the grammar.
 pub const FUNCS: &[&str] = &[
     "classof",
+    "CLASS_NAME",
     "toString",
     "jsonify",
     "toHex",
@@ -2571,6 +2746,8 @@ pub const ATTRIBUTES: &[&str] = &[
     "@displayName",
     "@class",
     "@name",
+    "@valueString",
+    "@displayString",
     "@length",
     "@inbounds",
     "@outbounds",
@@ -2611,6 +2788,7 @@ fn agg_func(s: &str) -> Option<AggFunc> {
         _ if s.eq_ignore_ascii_case("MIN") => Some(AggFunc::Min),
         _ if s.eq_ignore_ascii_case("MAX") => Some(AggFunc::Max),
         _ if s.eq_ignore_ascii_case("AVG") => Some(AggFunc::Avg),
+        _ if s.eq_ignore_ascii_case("STDDEV") => Some(AggFunc::Stddev),
         _ if s.eq_ignore_ascii_case("MEDIAN") => Some(AggFunc::Median),
         _ => None,
     }
@@ -2710,16 +2888,7 @@ fn found_ident_or_empty(found: Option<&Token>) -> &str {
 /// the intended name. Only known callables are candidates, so a valid call like
 /// `COUNT(` never triggers it.
 fn unknown_call_hint(src: &str, lparen: usize) -> Option<String> {
-    let before = &src[..lparen];
-    let trimmed = before.trim_end();
-    let start = trimmed
-        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    let callee = &trimmed[start..];
-    if callee.is_empty() {
-        return None;
-    }
+    let callee = call_name_before_lparen(src, lparen)?;
     // Don't suggest for a name that is already a valid callable.
     let is_known = |name: &str| {
         AGG_FUNCS
@@ -2732,6 +2901,25 @@ fn unknown_call_hint(src: &str, lparen: usize) -> Option<String> {
         return None;
     }
     did_you_mean(callee, AGG_FUNCS.iter().chain(FUNCS.iter()).copied())
+}
+
+fn call_name_before_lparen(src: &str, lparen: usize) -> Option<&str> {
+    let before = &src[..lparen];
+    let trimmed = before.trim_end();
+    let start = trimmed
+        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let callee = &trimmed[start..];
+    if callee.is_empty() {
+        None
+    } else {
+        Some(callee)
+    }
+}
+
+fn unsupported_call_hint(_src: &str, _lparen: usize) -> Option<String> {
+    None
 }
 
 /// An actionable message for an empty or whitespace-only query, replacing the
@@ -3003,6 +3191,13 @@ fn build_error_detail(src: &str, e: &Rich<'_, Token>, ctx: &ParseContext<'_>) ->
     // 6. Unexpected `(` — unknown function call or ORDER BY aggregate.
     if matches!(e.found(), Some(Token::LParen)) {
         if let Some(hint) = order_by_aggregate_hint(src, span.start) {
+            return ErrorDetail {
+                message: format!("unexpected {found} — {hint}"),
+                note: None,
+                help: None,
+            };
+        }
+        if let Some(hint) = unsupported_call_hint(src, span.start) {
             return ErrorDetail {
                 message: format!("unexpected {found} — {hint}"),
                 note: None,
@@ -5557,6 +5752,21 @@ mod tests {
     }
 
     #[test]
+    fn parse_stddev_aggregate() {
+        let q = parse("SELECT STDDEV(@usedHeapSize) FROM C").expect("STDDEV should parse");
+        assert_eq!(
+            q.select,
+            vec![agg(AggFunc::Stddev, attr_sel(Attr::UsedHeapSize))]
+        );
+    }
+
+    #[test]
+    fn parse_class_name_function() {
+        let q = parse("SELECT CLASS_NAME(x) FROM C x").expect("CLASS_NAME should parse");
+        assert_eq!(q.select, vec![attr_sel(Attr::ClassOf)]);
+    }
+
+    #[test]
     fn parse_prefixed_at_attr_in_where() {
         let q =
             parse("SELECT * FROM java.lang.String s WHERE s.@objectId = 0").expect("should parse");
@@ -7103,6 +7313,27 @@ mod tests {
     }
 
     #[test]
+    fn same_select_alias_is_rewritten_in_later_expr() {
+        use crate::query::ast::{Attr, Expr, SelectItem};
+        let q = super::parse(
+            "SELECT @retainedHeapSize AS ret, ret - @usedHeapSize AS overhead FROM java.lang.String",
+        )
+        .unwrap();
+        assert_eq!(q.select_aliases[0].as_deref(), Some("ret"));
+        assert_eq!(q.select_aliases[1].as_deref(), Some("overhead"));
+        let SelectItem::Expr(e) = &q.select[1] else {
+            panic!("expected expression in second select item, got: {:?}", q.select[1]);
+        };
+        let Expr::Binary { lhs, .. } = e.as_ref() else {
+            panic!("expected binary expression, got: {e:?}");
+        };
+        assert!(
+            matches!(lhs.as_ref(), Expr::Attr(Attr::RetainedHeapSize)),
+            "expected alias `ret` to rewrite to @retainedHeapSize, got: {lhs:?}"
+        );
+    }
+
+    #[test]
     fn parse_between() {
         let q =
             super::parse("SELECT * FROM java.lang.String WHERE @usedHeapSize BETWEEN 10 AND 100")
@@ -7433,6 +7664,32 @@ mod tests {
                 crate::query::ast::SelectItem::Attr(crate::query::ast::Attr::FillRatio)
             ),
             "expected FillRatio attr, got: {:?}",
+            q.select[0]
+        );
+    }
+
+    #[test]
+    fn parse_value_string_alias_attr() {
+        let q = parse("SELECT @valueString FROM java.lang.String").unwrap();
+        assert!(
+            matches!(
+                &q.select[0],
+                crate::query::ast::SelectItem::Attr(crate::query::ast::Attr::ToString(s)) if s.is_empty()
+            ),
+            "expected @valueString to map to ToString(\"\"), got: {:?}",
+            q.select[0]
+        );
+    }
+
+    #[test]
+    fn parse_display_string_alias_attr() {
+        let q = parse("SELECT @displayString FROM java.lang.String").unwrap();
+        assert!(
+            matches!(
+                &q.select[0],
+                crate::query::ast::SelectItem::Attr(crate::query::ast::Attr::ToString(s)) if s.is_empty()
+            ),
+            "expected @displayString to map to ToString(\"\"), got: {:?}",
             q.select[0]
         );
     }

@@ -228,6 +228,29 @@ impl LateCtx<'_> {
         self.class_names.get(row).map(String::as_str)
     }
 
+    /// True when the object at `dense` is an instance of `class_name`, using
+    /// late-window class hierarchy data when available.
+    pub fn is_instance_of_dense(&self, dense: u32, class_name: &str) -> bool {
+        let Some(mut row) = self.class_idx.get(dense as usize).copied() else {
+            return false;
+        };
+        loop {
+            let Some(name) = self.class_names.get(row as usize) else {
+                return false;
+            };
+            if crate::query::execute::class_name_matches(name, class_name) {
+                return true;
+            }
+            let Some(next) = self.class_super_idx.get(row as usize).copied() else {
+                return false;
+            };
+            if next == u32::MAX {
+                return false;
+            }
+            row = next;
+        }
+    }
+
     /// The immediate dominator's dense index, or `None` when the object has no
     /// dominator: either it is a GC root (its idom is the virtual super-root at
     /// index `n`, stored as `idom.len() - 1`) or it is unreachable/undefined
@@ -672,7 +695,9 @@ fn dominator_rows(
     if let Some(limit) = stage_limit(q) {
         if indices.len() as u64 > limit {
             indices.truncate(limit as usize);
-            truncated = true;
+            if limit > 0 {
+                truncated = true;
+            }
         }
     }
     let col = q
@@ -724,7 +749,9 @@ fn retained_set_rows(
     if let Some(limit) = stage_limit(q) {
         if pairs.len() as u64 > limit {
             pairs.truncate(limit as usize);
-            truncated = true;
+            if limit > 0 {
+                truncated = true;
+            }
         }
     }
     let source_col = q.alias.clone().unwrap_or_else(|| "source".to_string());
@@ -945,7 +972,9 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
     if let Some(limit) = stage_limit(q) {
         if rows.len() as u64 > limit {
             rows.truncate(limit as usize);
-            truncated = true;
+            if limit > 0 {
+                truncated = true;
+            }
         }
     }
     // OFFSET is applied by collapse_union_results after stage_limit over-collects.
@@ -1084,7 +1113,9 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
             if let Some(limit) = stage_limit(q) {
                 if out_rows.len() as u64 > limit {
                     out_rows.truncate(limit as usize);
-                    truncated = true;
+                    if limit > 0 {
+                        truncated = true;
+                    }
                 }
             }
             return QueryResult {
@@ -1161,7 +1192,9 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
     if let Some(limit) = stage_limit(q) {
         if out_rows.len() as u64 > limit {
             out_rows.truncate(limit as usize);
-            truncated = true;
+            if limit > 0 {
+                truncated = true;
+            }
         }
     }
     // OFFSET is applied by collapse_union_results after stage_limit over-collects.
@@ -1619,9 +1652,9 @@ fn eval_late_string_method(
                     .get(1)
                     .map(|a| eval_late_expr_multi(a, idx, ret, ctx, like_regexes));
                 let start_char = match start_val {
-                    // S-10: negative or zero start is invalid per MAT spec → NULL.
-                    Some(QueryValue::Int(n)) if n >= 1 => (n - 1) as usize,
-                    Some(QueryValue::Int(_)) => return QueryValue::Null,
+                    // Keep late-phase semantics aligned with scan/runtime paths:
+                    // SQL SUBSTR is 1-based, so start<=1 maps to first char.
+                    Some(QueryValue::Int(n)) => (n.max(1) - 1) as usize,
                     _ => return QueryValue::Null,
                 };
                 let chars: Vec<char> = s.chars().collect();
@@ -1777,14 +1810,9 @@ fn eval_late_pred_impl(
             let rv = eval_late_expr_multi(rhs, idx, ret, ctx, like_regexes);
             cmp_late_qv(&lv, *op, &rv, like_regexes)
         }
-        // InstanceOf: the late window has class names but no hierarchy data, so
-        // only exact class-name matching is possible (no subclass walk). This is
-        // a best-effort check — it correctly rejects objects whose class name
-        // doesn't match, but may miss true instanceof matches via subclassing.
-        // The alternative (returning `true`) would silently pass all rows.
-        Predicate::InstanceOf(cname) => ctx
-            .class_name_of(idx)
-            .is_some_and(|name| crate::query::execute::class_name_matches(name, cname)),
+        // InstanceOf: honor Java semantics (class and superclasses) using the
+        // late context's class table + superclass chain.
+        Predicate::InstanceOf(cname) => ctx.is_instance_of_dense(idx, cname),
         // S-08: InSubquery/Exists cannot be evaluated in the late phase (no
         // subquery re-execution). Separate from `_ => true` for clarity — these
         // are intentional pass-throughs, not missing cases.
@@ -2232,7 +2260,9 @@ fn array_index_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryR
     if let Some(limit) = stage_limit(q) {
         if rows.len() as u64 > limit {
             rows.truncate(limit as usize);
-            truncated = true;
+            if limit > 0 {
+                truncated = true;
+            }
         }
     }
     // OFFSET is applied by collapse_union_results after stage_limit over-collects.
@@ -2490,13 +2520,13 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
             }
         )
     });
-    // Parallel value lists for MEDIAN/PERCENTILE per group per select item (OQL-54).
+    // Parallel value lists for MEDIAN/PERCENTILE/STDDEV per group per select item.
     let mut percentile_vals: HashMap<String, Vec<Vec<f64>>> = HashMap::new();
     let has_percentile = q.select.iter().any(|it| {
         matches!(
             it,
             SelectItem::Aggregate {
-                func: AggFunc::Percentile(_) | AggFunc::Median,
+                func: AggFunc::Percentile(_) | AggFunc::Median | AggFunc::Stddev,
                 ..
             }
         )
@@ -2531,7 +2561,10 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
                             AggFunc::Sum => QueryValue::Int(0),
                             AggFunc::Min => QueryValue::Null,
                             AggFunc::Max => QueryValue::Null,
-                            AggFunc::Avg | AggFunc::Percentile(_) | AggFunc::Median => {
+                            AggFunc::Avg
+                            | AggFunc::Percentile(_)
+                            | AggFunc::Median
+                            | AggFunc::Stddev => {
                                 QueryValue::Int(0)
                             }
                         };
@@ -2688,8 +2721,8 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
                         }
                     }
                 }
-                AggFunc::Percentile(_) | AggFunc::Median => {
-                    // Collect numeric values for late-phase percentile computation (OQL-54).
+                AggFunc::Percentile(_) | AggFunc::Median | AggFunc::Stddev => {
+                    // Collect numeric values for percentile/median/stddev finalization.
                     let numeric = match &val {
                         QueryValue::Int(v) => Some(*v as f64),
                         QueryValue::Float(v) => Some(*v),
@@ -2750,6 +2783,24 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
                                         let idx = rank.saturating_sub(1).min(n - 1);
                                         QueryValue::Float(vals[idx])
                                     }
+                                }
+                            }
+                            AggFunc::Stddev => {
+                                let vals: Vec<f64> = pct_cols.get(i).cloned().unwrap_or_default();
+                                if vals.is_empty() {
+                                    QueryValue::Null
+                                } else {
+                                    let n = vals.len() as f64;
+                                    let mean = vals.iter().sum::<f64>() / n;
+                                    let variance = vals
+                                        .iter()
+                                        .map(|v| {
+                                            let d = *v - mean;
+                                            d * d
+                                        })
+                                        .sum::<f64>()
+                                        / n;
+                                    QueryValue::Float(variance.sqrt())
                                 }
                             }
                             _ => acc.clone(),
@@ -2818,7 +2869,9 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
     if let Some(limit) = stage_limit(q) {
         if rows.len() as u64 > limit {
             rows.truncate(limit as usize);
-            truncated = true;
+            if limit > 0 {
+                truncated = true;
+            }
         }
     }
 
@@ -3071,9 +3124,9 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
                         AggFunc::Sum => QueryValue::Int(0),
                         AggFunc::Min | AggFunc::Max => QueryValue::Null,
                         AggFunc::Avg => QueryValue::Int(0),
-                        // S-05: MEDIAN/PERCENTILE are unsupported in this path;
-                        // start Null so the finalize `_ => acc.clone()` returns Null.
-                        AggFunc::Percentile(_) | AggFunc::Median => QueryValue::Null,
+                        AggFunc::Percentile(_) | AggFunc::Median | AggFunc::Stddev => {
+                            QueryValue::Null
+                        }
                     };
                     (start, 0u64)
                 }
@@ -3098,6 +3151,8 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
                 }
             })
             .collect();
+        // Per-select-item numeric values for percentile/median/stddev finalization.
+        let mut spread_vals: Vec<Vec<f64>> = vec![Vec::new(); q.select.len()];
 
         for idx in entry.carry.indices() {
             let ret = *ctx.retained.get(idx as usize).unwrap_or(&0);
@@ -3218,7 +3273,16 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
                             }
                         }
                     }
-                    AggFunc::Percentile(_) | AggFunc::Median => {} // unsupported in late phase
+                    AggFunc::Percentile(_) | AggFunc::Median | AggFunc::Stddev => {
+                        let numeric = match &val {
+                            QueryValue::Int(v) => Some(*v as f64),
+                            QueryValue::Float(v) => Some(*v),
+                            _ => None,
+                        };
+                        if let Some(v) = numeric {
+                            spread_vals[i].push(v);
+                        }
+                    }
                 }
             }
         }
@@ -3237,6 +3301,45 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
                             QueryValue::Float(s) => QueryValue::Float(*s / *count as f64),
                             _ => QueryValue::Null,
                         },
+                        AggFunc::Percentile(_) | AggFunc::Median => {
+                            let p_val: u8 = match func {
+                                AggFunc::Percentile(p) => *p,
+                                _ => 50,
+                            };
+                            let mut vals = spread_vals[i].clone();
+                            if vals.is_empty() {
+                                QueryValue::Null
+                            } else {
+                                vals.sort_by(|a, b| a.total_cmp(b));
+                                let n = vals.len();
+                                if p_val == 50 && n % 2 == 0 {
+                                    let mid = n / 2;
+                                    QueryValue::Float((vals[mid - 1] + vals[mid]) / 2.0)
+                                } else {
+                                    let rank = ((p_val as f64 / 100.0) * n as f64).ceil() as usize;
+                                    let idx = rank.saturating_sub(1).min(n - 1);
+                                    QueryValue::Float(vals[idx])
+                                }
+                            }
+                        }
+                        AggFunc::Stddev => {
+                            let vals = &spread_vals[i];
+                            if vals.is_empty() {
+                                QueryValue::Null
+                            } else {
+                                let n = vals.len() as f64;
+                                let mean = vals.iter().sum::<f64>() / n;
+                                let variance = vals
+                                    .iter()
+                                    .map(|v| {
+                                        let d = *v - mean;
+                                        d * d
+                                    })
+                                    .sum::<f64>()
+                                    / n;
+                                QueryValue::Float(variance.sqrt())
+                            }
+                        }
                         _ => acc.clone(),
                     }
                 }
@@ -3299,17 +3402,20 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
             rows.reverse();
         }
         let mut truncated = entry.carry.truncated();
-        if let Some(limit) = stage_limit(q) {
-            if rows.len() as u64 > limit {
-                rows.truncate(limit as usize);
-                truncated = true;
-            }
-        }
         let columns: Vec<QueryColumn> = crate::query::execute::query_columns(q);
-        let out_rows: Vec<Vec<QueryValue>> = rows
+        let mut out_rows: Vec<Vec<QueryValue>> = rows
             .iter()
             .map(|(idx, ret)| project_late_row(q, *idx, *ret, ctx, &like_regexes))
             .collect();
+        apply_windows_after_sort(q, &columns, &mut out_rows);
+        if let Some(limit) = stage_limit(q) {
+            if out_rows.len() as u64 > limit {
+                out_rows.truncate(limit as usize);
+                if limit > 0 {
+                    truncated = true;
+                }
+            }
+        }
         return QueryResult {
             name: entry.name.clone(),
             oql: String::new(),
@@ -3344,10 +3450,13 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
             );
         }
     }
+    apply_windows_after_sort(q, &columns, &mut out_rows);
     if let Some(limit) = stage_limit(q) {
         if out_rows.len() as u64 > limit {
             out_rows.truncate(limit as usize);
-            truncated = true;
+            if limit > 0 {
+                truncated = true;
+            }
         }
     }
     // OFFSET is applied by collapse_union_results after stage_limit over-collects.
@@ -3632,7 +3741,10 @@ pub(crate) fn run_retained_set_per_seed(
     for &s in seeds {
         let remaining = cap.saturating_sub(out.len());
         if remaining == 0 {
-            truncated = true;
+            // OQL-4: LIMIT 0 is an explicit empty request, not truncation.
+            if cap > 0 {
+                truncated = true;
+            }
             break;
         }
         let (members, trunc) = run_retained_set(&[s], remaining, ctx);
@@ -4578,6 +4690,45 @@ mod dom_run_tests {
         let (mut set, _t) = run_retained_set(&[1u32, 0u32], usize::MAX, &ctx);
         set.sort_unstable();
         assert_eq!(set, vec![0u32, 1, 2, 3]);
+    }
+
+    #[test]
+    fn retained_set_per_seed_limit_zero_not_truncated() {
+        let (idom, dc_off, dc_tgt, retained, shallow) = ctx_parts();
+        let id_map = IdMap::identity(4);
+        let ctx = LateCtx {
+            retained: &retained,
+            idom: &idom,
+            dc_off: &dc_off,
+            dc_tgt: &dc_tgt,
+            shallow: &shallow,
+            id_map: &id_map,
+            fwd_off: &[],
+            fwd_tgt: &[],
+            fwd_field: &[],
+            field_names: &[],
+            refwalk_tails: &EMPTY_REFWALK_TAILS,
+            refwalk_truncated: false,
+            in_off: &[],
+            in_tgt: &[],
+            retained_edges: None,
+            string_values: &EMPTY_STRING_VALUES,
+            string_values_truncated: false,
+            gc_root_tags: &EMPTY_GC_ROOT_TAGS,
+            class_idx: &[],
+            class_names: &[],
+            class_categories: &[],
+            class_super_idx: &[],
+            coll_size_per_dense: &[],
+            coll_descs: &[],
+            dump_path: None,
+            offsets: &[],
+            id_size: 8,
+        };
+
+        let (pairs, truncated) = run_retained_set_per_seed(&[0u32], 0, &ctx);
+        assert!(pairs.is_empty(), "LIMIT 0 should produce no retained pairs");
+        assert!(!truncated, "LIMIT 0 must not set truncated (OQL-4)");
     }
 
     #[test]
@@ -5544,6 +5695,46 @@ mod tostring_tests {
     }
 
     #[test]
+    fn string_values_substring_start_zero_is_clamped() {
+        let mut sv = std::collections::HashMap::new();
+        sv.insert(0u32, "hello".to_string());
+        let ctx = string_ctx(&sv);
+
+        let (st, q) = string_state(
+            "SELECT SUBSTRING(toString(s), 0, 3) FROM java.lang.String s",
+            &[0],
+        );
+        let out = resume(st, &[q.clone(), q], &ctx);
+        let r = &out[0];
+        assert!(r.error.is_none(), "unexpected error: {:?}", r.error);
+        assert_eq!(r.row_count, 1);
+        assert_eq!(
+            r.rows[0][0],
+            crate::query::model::QueryValue::Str("hel".to_string())
+        );
+    }
+
+    #[test]
+    fn string_values_substring_negative_start_is_clamped() {
+        let mut sv = std::collections::HashMap::new();
+        sv.insert(0u32, "hello".to_string());
+        let ctx = string_ctx(&sv);
+
+        let (st, q) = string_state(
+            "SELECT SUBSTRING(toString(s), -1, 3) FROM java.lang.String s",
+            &[0],
+        );
+        let out = resume(st, &[q.clone(), q], &ctx);
+        let r = &out[0];
+        assert!(r.error.is_none(), "unexpected error: {:?}", r.error);
+        assert_eq!(r.row_count, 1);
+        assert_eq!(
+            r.rows[0][0],
+            crate::query::model::QueryValue::Str("hel".to_string())
+        );
+    }
+
+    #[test]
     fn string_values_capture_truncated_sets_result_truncated() {
         // When the string-capture table overflowed during the scan,
         // ctx.string_values_truncated is true. The result must surface this
@@ -5883,8 +6074,8 @@ mod arith_late_tests {
         assert_eq!(r.rows[0][0], QueryValue::Int(1));
     }
 
-    /// `eval_late_pred_multi` handles `InstanceOf` in the late window by exact
-    /// class-name matching (no hierarchy walk). An OR mixing InstanceOf with
+    /// `eval_late_pred_multi` handles `InstanceOf` in the late window with
+    /// hierarchy-aware matching. An OR mixing InstanceOf with
     /// @retainedHeapSize must correctly reject objects whose class doesn't match
     /// rather than passing everything via the old `_ => true` catch-all.
     #[test]
@@ -5931,6 +6122,54 @@ mod arith_late_tests {
             eval_late_pred_multi(&p, 0, 500, &ctx2, &no_re),
             "HashMap object should pass instanceof arm even with low retained"
         );
+    }
+
+    #[test]
+    fn eval_late_pred_multi_instanceof_matches_superclass_chain() {
+        let p = Predicate::InstanceOf("java.lang.Object".to_string());
+        // class row 0: Object (root), row 1: String (super=Object)
+        let class_names = vec!["java.lang.Object".to_string(), "java.lang.String".to_string()];
+        let class_super_idx = vec![u32::MAX, 0u32];
+        let class_idx = vec![1u32]; // object 0 is String
+        let retained = [0u64];
+        let no_re = std::collections::HashMap::new();
+        let ctx = LateCtx {
+            retained: &retained,
+            class_idx: &class_idx,
+            class_names: &class_names,
+            class_super_idx: &class_super_idx,
+            ..ctx_for(&retained)
+        };
+
+        assert!(
+            eval_late_pred_multi(&p, 0, 0, &ctx, &no_re),
+            "String must satisfy INSTANCEOF java.lang.Object via superclass chain"
+        );
+    }
+
+    #[test]
+    fn string_values_limit_zero_is_not_truncated() {
+        let q = crate::query::parse::parse("SELECT toString(s) FROM C s LIMIT 0").unwrap();
+        let plan = pq(&q);
+        let mut carry = crate::query::carry::Carry::index_only(10);
+        carry.push_index(1);
+        let mut st = crate::query::execute::QueryExecState::new();
+        st.push_cross_phase(0, "q_lim0".to_string(), plan, carry);
+
+        let retained = vec![0u64; 4];
+        let mut sv = std::collections::HashMap::new();
+        sv.insert(1u32, "hello".to_string());
+        let ctx = LateCtx {
+            retained: &retained,
+            string_values: &sv,
+            ..ctx_for(&retained)
+        };
+
+        let out = resume(st, &[q.clone(), q], &ctx);
+        let r = &out[0];
+        assert_eq!(r.row_count, 0, "LIMIT 0 must return zero rows");
+        assert!(r.rows.is_empty(), "LIMIT 0 must produce an empty row set");
+        assert!(!r.truncated, "LIMIT 0 must not set truncated (OQL-4)");
     }
 
     /// When `dump_path` is None (no context), ArrayIndex/ArraySlice project Null

@@ -13,6 +13,28 @@ use tiny_http::{Response, Server};
 use crate::query::model::QueryResult;
 use crate::query::run::ReplCache;
 
+fn plan_needs_full_pipeline(plan: &crate::query::plan::QueryPlan) -> bool {
+    !plan.late_ops.is_empty()
+        || plan.needs.retained
+        || plan.needs.dominator_children
+        || plan.needs.ref_walk
+        || plan.needs.gc_roots
+}
+
+fn inner_subquery_needs_full_pipeline(plan: &crate::query::plan::QueryPlan) -> bool {
+    plan.from_subplan
+        .as_deref()
+        .is_some_and(|p| plan_needs_full_pipeline(p) || inner_subquery_needs_full_pipeline(p))
+        || plan
+            .in_subplans
+            .iter()
+            .any(|p| plan_needs_full_pipeline(&p.plan) || inner_subquery_needs_full_pipeline(&p.plan))
+        || plan
+            .exists_subplans
+            .iter()
+            .any(|p| plan_needs_full_pipeline(&p.plan) || inner_subquery_needs_full_pipeline(&p.plan))
+}
+
 /// Server-side parse→plan→optimize→run. Returns a serde_json::Value that is
 /// EITHER {"ok":true,"result":<QueryResult>} on success OR
 /// {"ok":false,"error":{"kind":<parse|plan|internal>,"message":..,"report":..?}}.
@@ -82,11 +104,7 @@ pub fn run_query_json(
     // refwalk), escalate to run_oql_escalated which builds the dominator tree and
     // retained-size arrays on-the-fly. This makes @retainedHeapSize, dominators(),
     // @inbounds, etc. work after the server's full analysis completes.
-    let needs_full = !plan.late_ops.is_empty()
-        || plan.needs.retained
-        || plan.needs.dominator_children
-        || plan.needs.ref_walk
-        || plan.needs.gc_roots;
+    let needs_full = plan_needs_full_pipeline(&plan) || inner_subquery_needs_full_pipeline(&plan);
 
     let run_res: io::Result<Vec<QueryResult>> = if !reachable_only && needs_full {
         // Check if we can serve from the retained-size fast path: the query only
@@ -104,7 +122,10 @@ pub fn run_query_json(
             });
         let used_fast_path = needs_only_retained
             && retained.is_some()
-            && crate::query::repl::cache_eligible(&q, &plan);
+            && crate::query::repl::cache_eligible(&q, &plan)
+            // Inner subqueries that need retained data must run in the full
+            // pipeline so they execute with the same retained context.
+            && !inner_subquery_needs_full_pipeline(&plan);
 
         if used_fast_path {
             let ret = retained.unwrap();
@@ -1508,6 +1529,85 @@ mod tests {
             fast_rows.as_u64().unwrap_or(0),
             direct_row_count as u64,
             "fast path and direct call must agree on row_count"
+        );
+    }
+
+    #[test]
+    fn in_subquery_with_retained_uses_full_pipeline() {
+        // BUG-11 regression: retained usage inside an IN-subquery must not run
+        // through a query-only/fast path that lacks retained context.
+        use crate::query::run::ReplCache;
+
+        let cache = ReplCache::build(&crate::source::HprofSource::from(FIXTURE), false)
+            .expect("ReplCache::build");
+        let retained_arc = std::sync::Arc::new(vec![1u64; cache.n]);
+        let mut cache_slot: Option<ReplCache> = Some(cache);
+
+        let oql = "SELECT @objectAddress FROM java.lang.String s \
+                   WHERE @objectAddress IN ( \
+                     SELECT @objectAddress FROM java.lang.String \
+                     ORDER BY @retainedHeapSize DESC LIMIT 5 \
+                   )";
+        let v = run_query_json(
+            FIXTURE,
+            oql,
+            5,
+            false,
+            &mut cache_slot,
+            None,
+            Some(&retained_arc),
+            None,
+        );
+
+        assert_eq!(v["ok"], serde_json::json!(true), "query failed: {v}");
+        assert!(
+            v["result"]["error"].is_null(),
+            "inner subquery must not fail: {v}"
+        );
+        let row_count = v["result"]["row_count"].as_u64().unwrap_or(0);
+        assert!(
+            row_count <= 5,
+            "inner LIMIT 5 should cap IN-membership set, got row_count={row_count}: {v}"
+        );
+    }
+
+    #[test]
+    fn exists_subquery_with_retained_uses_full_pipeline() {
+        // Regression guard for inner-subquery routing: EXISTS with retained-only
+        // inner ordering must escalate to full pipeline, not query-only/fast path.
+        use crate::query::run::ReplCache;
+
+        let cache = ReplCache::build(&crate::source::HprofSource::from(FIXTURE), false)
+            .expect("ReplCache::build");
+        let retained_arc = std::sync::Arc::new(vec![1u64; cache.n]);
+        let mut cache_slot: Option<ReplCache> = Some(cache);
+
+        let oql = "SELECT @objectAddress FROM java.lang.String s \
+                   WHERE EXISTS ( \
+                     SELECT @objectAddress FROM java.lang.String \
+                     ORDER BY @retainedHeapSize DESC LIMIT 1 \
+                   ) \
+                   LIMIT 3";
+        let v = run_query_json(
+            FIXTURE,
+            oql,
+            5,
+            false,
+            &mut cache_slot,
+            None,
+            Some(&retained_arc),
+            None,
+        );
+
+        assert_eq!(v["ok"], serde_json::json!(true), "query failed: {v}");
+        assert!(
+            v["result"]["error"].is_null(),
+            "inner subquery must not fail: {v}"
+        );
+        assert_eq!(
+            v["result"]["row_count"].as_u64().unwrap_or(0),
+            3,
+            "outer LIMIT 3 should be honored: {v}"
         );
     }
 

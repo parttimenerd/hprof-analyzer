@@ -24,6 +24,29 @@ pub const DEFAULT_PORT: u16 = 30044;
 /// `(http_status, body_string, content_type)`
 type JsonResponse = (u16, String, &'static str);
 
+fn strip_ansi(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 2;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if (b as char).is_ascii_alphabetic() {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
 fn json_ok(val: serde_json::Value) -> JsonResponse {
     (
         200,
@@ -34,9 +57,10 @@ fn json_ok(val: serde_json::Value) -> JsonResponse {
 }
 
 fn json_err(status: u16, msg: &str) -> JsonResponse {
+    let clean = strip_ansi(msg);
     (
         status,
-        serde_json::json!({"ok": false, "error": msg}).to_string(),
+        serde_json::json!({"ok": false, "error": clean}).to_string(),
         "application/json",
     )
 }
@@ -442,4 +466,24 @@ pub fn run_heap_server(state: HeapServerState, port: u16) -> io::Result<()> {
     eprintln!("(loopback only; Ctrl-C to stop)");
 
     serve_loop(Arc::new(state), server)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_ansi_removes_color_sequences() {
+        let raw = "internal: \u{1b}[31mError:\u{1b}[0m bad query";
+        let clean = strip_ansi(raw);
+        assert_eq!(clean, "internal: Error: bad query");
+    }
+
+    #[test]
+    fn json_err_serializes_clean_error_text() {
+        let (_status, body, _ct) = json_err(400, "\u{1b}[31mboom\u{1b}[0m");
+        let v: serde_json::Value = serde_json::from_str(&body).expect("valid json error");
+        assert_eq!(v["ok"], serde_json::json!(false));
+        assert_eq!(v["error"], serde_json::json!("boom"));
+    }
 }

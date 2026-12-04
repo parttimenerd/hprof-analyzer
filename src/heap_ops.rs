@@ -709,7 +709,40 @@ pub fn run_oql(
             obj
         })
         .collect();
-    Ok(serde_json::json!(out))
+
+    let mut out_json = serde_json::json!(out);
+    if let Some(first) = out_json.as_array_mut().and_then(|a| a.get_mut(0)) {
+        let is_empty_ok = first
+            .get("row_count")
+            .and_then(|v| v.as_u64())
+            .is_some_and(|n| n == 0)
+            && first.get("error").is_none();
+        if is_empty_ok {
+            if let Some(missing) = missing_exact_from_class_name(&resolved, &sess.class_names) {
+                first["error"] =
+                    serde_json::json!(format!("class `{missing}` not present in dump"));
+            }
+        }
+    }
+
+    Ok(out_json)
+}
+
+fn missing_exact_from_class_name(oql: &str, class_names: &[String]) -> Option<String> {
+    use crate::query::ast::FromSource;
+
+    let q = crate::query::parse::parse_or_report(oql).ok()?;
+    let FromSource::Class(spec) = q.from else {
+        return None;
+    };
+    if spec.is_regex || spec.class_name.contains('*') {
+        return None;
+    }
+    if class_names.iter().any(|c| c == &spec.class_name) {
+        None
+    } else {
+        Some(spec.class_name)
+    }
 }
 
 /// Return the optimized query plan for an OQL string *without executing it*
@@ -831,8 +864,15 @@ pub fn inspect(sess: &CachedSession, index: u64) -> Result<serde_json::Value, He
     });
 
     // ── Field values (requires offsets.bin) ──────────────────────────────
-    if let Ok(Some(offsets)) = sess.cache.read_hprof_offsets() {
-        if let Some(&offset) = offsets.get(idx).filter(|&&o| o != 0) {
+    let offset_opt = sess
+        .cache
+        .read_hprof_offsets()
+        .ok()
+        .flatten()
+        .and_then(|offsets| offsets.get(idx).copied())
+        .filter(|&o| o != 0);
+
+    if let Some(offset) = offset_opt {
             let path = &sess.dump_path;
             let id_size = sess.pass1.id_size as usize;
             let cm = &sess.pass1.class_map;
@@ -863,7 +903,6 @@ pub fn inspect(sess: &CachedSession, index: u64) -> Result<serde_json::Value, He
                     .collect();
                 obj["fields"] = serde_json::json!(fj);
             }
-        }
     }
 
     // ── Inbound references (requires graph cache) ────────────────────────
@@ -1730,6 +1769,27 @@ pub fn compare_dumps(
     let baseline_str = baseline.display().to_string();
     let current_str = current.display().to_string();
 
+    let same_path = {
+        let b = std::fs::canonicalize(baseline).ok();
+        let c = std::fs::canonicalize(current).ok();
+        match (b, c) {
+            (Some(bc), Some(cc)) => bc == cc,
+            _ => baseline == current,
+        }
+    };
+    if same_path {
+        return Ok(serde_json::json!({
+            "baseline": baseline_str,
+            "current": current_str,
+            "net_delta_retained": 0,
+            "gross_growth_retained": 0,
+            "delta_total_objects": 0,
+            "growth_leaders": [],
+            "new_classes": [],
+            "grown_suspects": [],
+        }));
+    }
+
     let load = |p: &std::path::Path| {
         crate::analyze_with_cache(
             p,
@@ -2187,6 +2247,39 @@ mod tests {
         assert!(
             v["_note"].as_str().unwrap().contains("--field-stats"),
             "absent field_stats must carry an explanatory note, got {v}"
+        );
+    }
+
+    #[test]
+    fn compare_same_path_returns_zero_delta_without_loading() {
+        let p = std::path::Path::new("/definitely/nonexistent/same-dump.hprof");
+        let out = compare_dumps(p, p, 20).expect("same path compare must succeed");
+        assert_eq!(out["net_delta_retained"], serde_json::json!(0));
+        assert_eq!(out["gross_growth_retained"], serde_json::json!(0));
+        assert_eq!(out["delta_total_objects"], serde_json::json!(0));
+        assert_eq!(
+            out["growth_leaders"].as_array().unwrap().len(),
+            0,
+            "same dump compare must not report growth leaders"
+        );
+    }
+
+    #[test]
+    fn missing_exact_from_class_name_reports_unknown_exact_class() {
+        let known = vec!["java.lang.String".to_string(), "java.lang.Object".to_string()];
+        let miss = super::missing_exact_from_class_name("SELECT * FROM com.nope.Missing", &known);
+        assert_eq!(miss, Some("com.nope.Missing".to_string()));
+
+        let present = super::missing_exact_from_class_name("SELECT * FROM java.lang.String", &known);
+        assert!(present.is_none(), "known exact class must not be reported missing");
+
+        let instanceof = super::missing_exact_from_class_name(
+            "SELECT * FROM INSTANCEOF com.nope.Missing",
+            &known,
+        );
+        assert!(
+            instanceof.is_none(),
+            "INSTANCEOF query should not be treated as exact-class lookup"
         );
     }
 }
