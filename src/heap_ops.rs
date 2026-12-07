@@ -735,7 +735,7 @@ fn missing_exact_from_class_name(oql: &str, class_names: &[String]) -> Option<St
     let FromSource::Class(spec) = q.from else {
         return None;
     };
-    if spec.is_regex || spec.class_name.contains('*') {
+    if spec.is_regex || spec.instanceof || spec.class_name.contains('*') {
         return None;
     }
     if class_names.iter().any(|c| c == &spec.class_name) {
