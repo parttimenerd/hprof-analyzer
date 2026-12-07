@@ -6213,8 +6213,8 @@ fn limit_offset_paginates_correctly() {
         .arg(&hprof)
         .args([
             "--query",
-            "SELECT classof(x) AS class FROM INSTANCEOF java.lang.Object x \
-             ORDER BY class ASC LIMIT 3",
+            "SELECT classof(x) AS class, @objectId AS id FROM INSTANCEOF java.lang.Object x \
+             ORDER BY class ASC, id ASC LIMIT 3",
         ])
         .output()
         .unwrap();
@@ -6229,8 +6229,8 @@ fn limit_offset_paginates_correctly() {
         .arg(&hprof)
         .args([
             "--query",
-            "SELECT classof(x) AS class FROM INSTANCEOF java.lang.Object x \
-             ORDER BY class ASC LIMIT 3 OFFSET 3",
+            "SELECT classof(x) AS class, @objectId AS id FROM INSTANCEOF java.lang.Object x \
+             ORDER BY class ASC, id ASC LIMIT 3 OFFSET 3",
         ])
         .output()
         .unwrap();
@@ -6252,6 +6252,7 @@ fn limit_offset_paginates_correctly() {
                     && !l.starts_with('(')
                     && !l.is_empty()
                     && !l.contains("class")
+                    && !l.contains(" id ")
                     && !l.starts_with('-')
             })
             .map(|l| l.trim().to_string())
