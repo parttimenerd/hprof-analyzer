@@ -499,6 +499,12 @@ pub fn complete(
             candidates.extend(FUNCS.iter().map(|f| func(f)));
             candidates.extend(ATTRIBUTES.iter().map(|a| attr(a)));
         }
+        // After `AS RETAINED`, chumsky treats RETAINED as an alias and
+        // suggests clause keywords — inject SET to form `AS RETAINED SET`.
+        let n = toks.len();
+        if n >= 2 && toks[n - 1] == "RETAINED" && toks[n - 2] == "AS" {
+            candidates.push(kw("SET"));
+        }
         return dedup(candidates);
     }
 
@@ -1190,6 +1196,9 @@ fn empty_context_completions(
             res.extend(ATTRIBUTES.iter().map(|a| attr(a)));
             res
         }
+
+        // After AS RETAINED — offer SET (to form AS RETAINED SET)
+        "RETAINED" if n >= 2 && toks[n - 2] == "AS" => vec![kw("SET")],
 
         // After AS <alias> — clause keywords
         _ if n >= 2 && toks[n - 2] == "AS" => clause_starters(),
