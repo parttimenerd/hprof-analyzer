@@ -503,8 +503,8 @@ enum Cmd {
     ///
     ///   - JVM internal metadata: class loader hierarchy, GC roots
     ///
-    ///   - In LEAN mode also: scalar instance fields (int/long/boolean on objects),
-    ///     static field values, and STRING_IN_UTF8 symbol table entries —
+    ///   - In LEAN mode also: scalar instance fields (int/long/boolean on objects)
+    ///     and STRING_IN_UTF8 symbol table entries —
     ///     annotation literals like @Value("${spring.datasource.url}") survive
     ///
     /// The redacted file can still reveal the application's architecture,
@@ -516,7 +516,8 @@ enum Cmd {
     /// TWO MODES:
     ///
     /// Lean (default, single-pass): zeros all primitive array element bytes
-    /// (byte[], char[], int[], long[], float[], double[], short[], boolean[]).
+    /// (byte[], char[], int[], long[], float[], double[], short[], boolean[])
+    /// and static primitive field values in CLASS_DUMP records.
     /// This covers String values — their char[]/byte[] backing arrays are zeroed.
     /// Scalar instance fields (int/long/etc. directly on objects) are left in place.
     /// The JVM symbol table (STRING_IN_UTF8 records) is also left in place, so

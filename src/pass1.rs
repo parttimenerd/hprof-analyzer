@@ -17,7 +17,7 @@ use crate::{
     id_map::IdMap,
     pass2::sub_remaining,
     reader::{HEAP_DUMP_END_KIND, HprofReader},
-    types::{HprofType, REDACTED_SENTINEL_PREFIX, heap, tags},
+    types::{HprofType, REDACTED_SENTINEL_PREFIX, heap, sentinel_id_value, tags},
 };
 
 /// A thread-local GC-root edge: `(threadSerial, frameNumber, localAddr)`.
@@ -234,8 +234,12 @@ impl Pass1 {
                     let bytes = r.read_bytes(payload_len as usize)?;
                     // Redaction sentinel (appended after HPROF_HEAP_DUMP_END by
                     // the redactor; for single-0x0C dumps the trailing scan
-                    // never runs, so detect it here too).
-                    if bytes.as_slice().starts_with(REDACTED_SENTINEL_PREFIX) {
+                    // never runs, so detect it here too). Check both prefix AND
+                    // the reserved sentinel ID to avoid falsely flagging app
+                    // strings that coincidentally start with the prefix.
+                    if bytes.as_slice().starts_with(REDACTED_SENTINEL_PREFIX)
+                        && str_id == sentinel_id_value(id_size)
+                    {
                         plain_redacted = true;
                     }
                     strings.insert(str_id, String::from_utf8_lossy(&bytes).into_owned());
@@ -370,18 +374,22 @@ impl Pass1 {
                             }
                             tags::STRING_IN_UTF8 => {
                                 let ids = id_size as u64;
-                                let payload_len = length.saturating_sub(ids);
-                                if payload_len >= REDACTED_SENTINEL_PREFIX.len() as u64 {
-                                    let mut head = vec![0u8; REDACTED_SENTINEL_PREFIX.len()];
-                                    let ok = r.id().is_ok() // consume the string ID
-                                        && r.read_into(&mut head).is_ok()
-                                        && head == REDACTED_SENTINEL_PREFIX;
-                                    if ok {
-                                        plain_redacted = true;
-                                    }
-                                    r.skip(length - ids - REDACTED_SENTINEL_PREFIX.len() as u64)
-                                } else {
+                                if length < ids {
                                     r.skip(length)
+                                } else {
+                                    let str_id = r.id()?;
+                                    let payload_len = length - ids;
+                                    if payload_len >= REDACTED_SENTINEL_PREFIX.len() as u64 {
+                                        let head = r.read_bytes(REDACTED_SENTINEL_PREFIX.len())?;
+                                        if head == REDACTED_SENTINEL_PREFIX
+                                            && str_id == sentinel_id_value(id_size)
+                                        {
+                                            plain_redacted = true;
+                                        }
+                                        r.skip(payload_len - REDACTED_SENTINEL_PREFIX.len() as u64)
+                                    } else {
+                                        r.skip(payload_len)
+                                    }
                                 }
                             }
                             _ => r.skip(length),

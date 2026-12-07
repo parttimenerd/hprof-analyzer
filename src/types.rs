@@ -9,6 +9,16 @@
 /// the bin module trees (which each compile pass1) need it.
 pub const REDACTED_SENTINEL_PREFIX: &[u8] = b"hprof-analyzer:redacted:v1:";
 
+/// Returns the sentinel string ID (all-0xFF bytes) masked to `id_size` bytes.
+/// Not a valid heap address on any OS, so it can never clash with a real object ID.
+#[inline]
+pub fn sentinel_id_value(id_size: u8) -> u64 {
+    match id_size {
+        4 => u32::MAX as u64,
+        _ => u64::MAX,
+    }
+}
+
 /// Top-level record tags (HPROF spec §2)
 pub mod tags {
     pub const STRING_IN_UTF8: u8 = 0x01;

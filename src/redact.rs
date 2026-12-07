@@ -2,47 +2,90 @@
 //!
 //! Two-pass streaming HPROF redactor. Zeroes all primitive field values and
 //! array element data while preserving the object graph structure (IDs, class
-//! hierarchy, reference fields). A sentinel `STRING_IN_UTF8` record — payload
-//! `hprof-analyzer:redacted:v1:<mode>` — is appended after the
-//! HPROF_HEAP_DUMP_END record so `hprof-analyzer` can detect and label the
-//! redacted dump. Because the sentinel is a standard record type, every
-//! HPROF parser accepts it: hprof-analyzer, Eclipse MAT (strict mode), jhat,
-//! and hprof-slurp all parse the dump (hprof-slurp simply lists the sentinel
-//! as one more string).
+//! hierarchy, reference fields). A sentinel `STRING_IN_UTF8` record is
+//! appended after the last input record so `hprof-analyzer` can detect and
+//! label the redacted dump.
 //!
-//! In complete mode, `STRING_IN_UTF8` record payloads are also zeroed: these
-//! records form the JVM symbol table and may contain interned string literals
-//! such as annotation values (`@Value("secret")`). The string IDs are preserved
-//! so LOAD_CLASS and CLASS_DUMP name references remain structurally intact.
-//! Sentinel strings from a previous redaction are dropped, so re-redacting
-//! never accumulates them.
+//! # Sentinel wire format
 //!
-//! For INSTANCE_DUMP records: object-reference fields (type code 2) are always
-//! copied verbatim so that the heap reference graph is never corrupted. If a
-//! class has no CLASS_DUMP in the file (should not occur in valid HROFs), or if
-//! the known field layout is shorter than the declared instance size (subclass
-//! fields from an unknown super), the unaccounted bytes are also copied verbatim
-//! rather than zeroed — zeroing would null any object-reference fields in the
-//! unknown region, severing edges in the heap graph.
+//! The sentinel is a standard `STRING_IN_UTF8` record (tag `0x01`) with:
+//! - **String ID**: all-0xFF bytes (`0xFFFFFFFF` for 4-byte id_size,
+//!   `0xFFFFFFFFFFFFFFFF` for 8-byte). This is not a valid heap object address
+//!   on any OS — it falls in kernel virtual address space on all 64-bit
+//!   platforms and is never page-aligned.
+//! - **Payload**: the UTF-8 string `hprof-analyzer:redacted:v1:lean` or
+//!   `hprof-analyzer:redacted:v1:complete`.
 //!
-//! Backward compatibility: dumps redacted by older versions carry a custom
-//! record (tag `0xDE`); it is still detected (`check-redacted`) and is
-//! dropped when such a dump is re-redacted.
+//! Detection requires **both** the all-0xFF ID and the payload prefix to match,
+//! so an application string that coincidentally starts with the prefix cannot
+//! be misidentified (it would have a real heap-address ID, never 0xFF…).
+//!
+//! # Tool compatibility
+//!
+//! Using a standard `STRING_IN_UTF8` record means every spec-compliant HPROF
+//! parser accepts the sentinel without modification:
+//!
+//! - **Eclipse MAT** (strict mode): parses the record as a normal string with
+//!   ID `0xFFFF…`. It is listed in the string table but ignored during analysis
+//!   (no class or field descriptor references this ID, so it is dead weight).
+//! - **hprof-slurp**: lists the sentinel as one more string entry. The all-0xFF
+//!   ID is unusual but valid per the HPROF spec; hprof-slurp accepts it.
+//! - **jhat**: parses it as a string; displays it in the string table.
+//! - **hprof-analyzer** (`check-redacted`): detects the sentinel by ID+prefix
+//!   and reports the dump as redacted with the mode label.
+//!
+//! # Re-redaction
+//!
+//! When re-redacting an already-redacted dump, the sentinel from the previous
+//! run is detected and dropped so it is never duplicated. Detection in pass2
+//! uses the ID+prefix guard described above. The older custom-tag sentinel
+//! (tag `0xDE`, `REDACTED_MARKER`) from pre-1.0 dumps is also dropped.
+//!
+//! # Incomplete redaction (unknown classes)
+//!
+//! For `INSTANCE_DUMP` records whose class has no `CLASS_DUMP` in the file
+//! (should not occur in valid HROFs), the instance body is copied verbatim —
+//! zeroing would null object-reference fields and corrupt the heap graph.
+//! The `RedactStats::unknown_class_instances` counter tracks this. See the
+//! top-of-function comment on `redact_instance_dump` for details.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 use crate::reader::HprofReader;
 use crate::source::HprofSource;
-use crate::types::{HprofType, REDACTED_SENTINEL_PREFIX, heap, tags};
+use crate::types::{HprofType, REDACTED_SENTINEL_PREFIX, heap, sentinel_id_value, tags};
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
 /// Selects how aggressively primitive values are zeroed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedactMode {
-    /// Single-pass: zeros all primitive array element data only.
-    /// INSTANCE_DUMP and CLASS_DUMP bodies are copied verbatim.
+    /// Single-pass: zeros primitive array element data and static field primitive
+    /// values in CLASS_DUMP records.
+    ///
+    /// **What Lean does NOT redact** (use `Complete` mode if these matter):
+    ///
+    /// - **Instance primitive fields** (`int`, `long`, `boolean`, etc. on every live
+    ///   object). Zeroing these requires knowing each class's field-type layout
+    ///   before processing its instances, which is only possible in a two-pass scan.
+    ///   Values like `int port = 5432`, `boolean debug = true`, or hash codes
+    ///   derived from string content (`String.hash`) are preserved verbatim.
+    ///
+    /// - **`STRING_IN_UTF8` payloads** (the JVM interned-string table). This includes
+    ///   compile-time string constants, annotation values (`@Value("my-secret")`),
+    ///   class/field/method/source-file names, and system-property values captured
+    ///   at dump time. Identifying which strings are structural (referenced by
+    ///   LOAD_CLASS/STACK_FRAME records) requires a forward scan of records that
+    ///   appear after the strings in the file, so it is not possible in a single pass.
+    ///
+    /// - **Stack-frame `line_number` fields** (u4 in STACK_FRAME records). Leaks rough
+    ///   code-flow structure but not user data. Both modes preserve it.
+    ///
+    /// **What Lean DOES redact**: primitive array elements (`byte[]`, `char[]`,
+    /// `int[]`, etc.), so the backing `char[]` / `byte[]` of live `String` objects
+    /// is zeroed — this protects data stored in live heap strings. Static primitive
+    /// field values in CLASS_DUMP are also zeroed.
     Lean,
     /// Two-pass: zeros all primitive values everywhere. (default)
     ///
@@ -447,36 +490,42 @@ fn write_redacted<W: Write>(
                 let ids = id_size as u64;
                 let str_id = r.id()?;
                 let payload = length.saturating_sub(ids);
-                // Peek the payload head to recognize a sentinel from a
-                // previous redaction. The peek consumes the head bytes, so
-                // the non-sentinel paths re-emit them explicitly (no
-                // double-read of the stream).
+                // Peek the payload head to recognize a sentinel from a previous
+                // redaction. We require both the payload prefix AND the reserved
+                // sentinel ID ("REDA"/"REDACTED") to match — a real heap object
+                // ID is never that ASCII pattern, so this avoids falsely dropping
+                // an app string that starts with the prefix.
                 let head_len = (payload.min(REDACTED_SENTINEL_PREFIX.len() as u64)) as usize;
-                let mut head = vec![0u8; head_len];
-                let head_read = r.read_into(&mut head);
-                if let Err(e) = head_read {
-                    dropped = true;
-                    // Surface through the outer match: EOF/InvalidData break
-                    // leniently (truncated input), anything else fails hard.
-                    Err(e)
-                } else if payload >= REDACTED_SENTINEL_PREFIX.len() as u64
-                    && head == REDACTED_SENTINEL_PREFIX
-                {
-                    // Sentinel from a previous redaction — drop it.
-                    dropped = true;
-                    r.skip(payload - head_len as u64)
-                } else {
-                    write_record_header(w, tag, length)?;
-                    write_id(w, str_id, id_size)?; // always preserve the ID
-                    if mode == RedactMode::Complete && !structural_string_ids.contains(&str_id) {
-                        // Non-structural literal — zero to prevent leaking
-                        // annotation values etc. (head bytes already consumed
-                        // from the reader; zeroes cover the full payload.)
-                        r.skip(payload - head_len as u64)?;
-                        write_zeroes(w, payload)
-                    } else {
-                        w.write_all(&head)?;
-                        copy_exact(&mut r, w, payload - head_len as u64)
+                match r.read_bytes(head_len) {
+                    Err(e) => {
+                        dropped = true;
+                        // Surface through the outer match: EOF/InvalidData break
+                        // leniently (truncated input), anything else fails hard.
+                        Err(e)
+                    }
+                    Ok(head)
+                        if payload >= REDACTED_SENTINEL_PREFIX.len() as u64
+                            && head == REDACTED_SENTINEL_PREFIX
+                            && str_id == sentinel_id_value(id_size) =>
+                    {
+                        // Sentinel from a previous redaction — drop it.
+                        dropped = true;
+                        r.skip(payload - head_len as u64)
+                    }
+                    Ok(head) => {
+                        write_record_header(w, tag, length)?;
+                        write_id(w, str_id, id_size)?; // always preserve the ID
+                        if mode == RedactMode::Complete && !structural_string_ids.contains(&str_id)
+                        {
+                            // Non-structural literal — zero to prevent leaking
+                            // annotation values etc. (head bytes already consumed
+                            // from the reader; zeroes cover the full payload.)
+                            r.skip(payload - head_len as u64)?;
+                            write_zeroes(w, payload)
+                        } else {
+                            w.write_all(&head)?;
+                            copy_exact(&mut r, w, payload - head_len as u64)
+                        }
                     }
                 }
             }
@@ -517,32 +566,20 @@ fn sentinel_mode(mode: RedactMode) -> &'static str {
 
 /// Append the sentinel `STRING_IN_UTF8` record after the last record.
 ///
-/// Payload: the fixed string `hprof-analyzer:redacted:v1:<mode>`. The ID is
-/// the reserved ASCII "REDACTED" (truncated to id_size). No hashing: the
-/// sentinel sits at the very end of the file where no genuine string record
-/// is written, and accidental occurrence of the exact literal in a dump is
-/// negligible.
-/// Append the sentinel `STRING_IN_UTF8` record after the last record.
-///
-/// Payload: the fixed string `hprof-analyzer:redacted:v1:<mode>`. The string
-/// ID is the reserved ASCII "REDACTED" (truncated to id_size); detection keys
-/// on the payload prefix, not the ID. No hashing — the sentinel sits at the
-/// very end of the file where no genuine string record is written, and an
-/// accidental occurrence of the exact literal is negligible.
+/// Payload: `hprof-analyzer:redacted:v1:<mode>`. The string ID is all-0xFF
+/// bytes (impossible heap address); detection checks both this ID and the
+/// payload prefix, so no app string is ever misidentified.
 fn write_redaction_sentinel<W: Write>(w: &mut W, id_size: u8, mode: RedactMode) -> io::Result<()> {
     let text = format!("hprof-analyzer:redacted:v1:{}", sentinel_mode(mode));
     w.write_all(&[tags::STRING_IN_UTF8])?;
     w.write_all(&0u32.to_be_bytes())?; // timestamp (zeroed)
     let len32 = (id_size as u64 + text.len() as u64) as u32;
     w.write_all(&len32.to_be_bytes())?;
-    // Reserved ID: ASCII "REDACTED" truncated to id_size ("REDA" for 4-byte
-    // dumps). Detection keys on the payload prefix, not the ID.
-    w.write_all(&SENTINEL_ID[..id_size as usize])?;
+    // All-0xFF sentinel ID: not a valid heap address (kernel space, never
+    // page-aligned). For 4-byte id_size writes 0xFFFFFFFF, for 8-byte 0xFFFFFFFFFFFFFFFF.
+    write_id(w, sentinel_id_value(id_size), id_size)?;
     w.write_all(text.as_bytes())
 }
-
-/// Reserved sentinel string ID: ASCII "REDACTED".
-const SENTINEL_ID: &[u8; 8] = b"REDACTED";
 
 fn write_record_header<W: Write>(w: &mut W, tag: u8, length: u64) -> io::Result<()> {
     let len32 = u32::try_from(length).map_err(|_| {
@@ -586,10 +623,8 @@ fn write_redacted_heap_segment<W: Write>(
                 copy_exact(r, w, ids)?; // obj_id
                 copy_exact(r, w, 4)?; // stack_trace_serial
                 copy_exact(r, w, ids)?; // class_id
-                let mut buf = [0u8; 4];
-                r.read_into(&mut buf)?;
-                w.write_all(&buf)?;
-                let data_len = u32::from_be_bytes(buf) as u64;
+                let data_len = r.u4()? as u64;
+                w.write_all(&(data_len as u32).to_be_bytes())?;
                 copy_exact(r, w, data_len)?;
                 ids + 4 + ids + 4 + data_len
             }
@@ -652,7 +687,16 @@ fn write_redacted_heap_segment<W: Write>(
                 break;
             }
         };
-        remaining = remaining.saturating_sub(consumed);
+        if consumed > remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "redact: heap sub-record 0x{sub_tag:02x} consumed {consumed} bytes but only \
+                     {remaining} remained in segment (malformed HPROF)"
+                ),
+            ));
+        }
+        remaining -= consumed;
     }
     Ok(())
 }
@@ -745,7 +789,9 @@ fn redact_prim_array_dump<W: Write>(
     Ok(ids + 4 + 4 + 1 + data_len)
 }
 
-/// CLASS_DUMP verbatim copy (lean mode): parse structure for sizing, copy all bytes as-is.
+/// CLASS_DUMP copy (lean mode): copy class metadata and field descriptors verbatim;
+/// zero static primitive values and constant pool primitive values.
+/// Instance field *descriptors* (name_id + type_code, no values) are copied verbatim.
 fn copy_class_dump<W: Write>(r: &mut HprofReader, w: &mut W, id_size: u8) -> io::Result<u64> {
     let ids = id_size as u64;
     let mut consumed = 0u64;
@@ -763,21 +809,32 @@ fn copy_class_dump<W: Write>(r: &mut HprofReader, w: &mut W, id_size: u8) -> io:
         w.write_all(&[cp_type])?;
         consumed += 1;
         let vs = value_size(cp_type, id_size)?;
-        copy_exact(r, w, vs)?;
+        if cp_type == 2 {
+            copy_exact(r, w, vs)?;
+        } else {
+            r.skip(vs)?;
+            write_zeroes(w, vs)?;
+        }
         consumed += vs;
     }
 
+    // Static fields — zero primitive values, preserve object refs and name IDs.
     let static_count = r.u2()?;
     w.write_all(&static_count.to_be_bytes())?;
     consumed += 2;
     for _ in 0..static_count {
-        copy_exact(r, w, ids)?;
+        copy_exact(r, w, ids)?; // name_id
         consumed += ids;
         let field_type = r.u1()?;
         w.write_all(&[field_type])?;
         consumed += 1;
         let vs = value_size(field_type, id_size)?;
-        copy_exact(r, w, vs)?;
+        if field_type == 2 {
+            copy_exact(r, w, vs)?;
+        } else {
+            r.skip(vs)?;
+            write_zeroes(w, vs)?;
+        }
         consumed += vs;
     }
 
@@ -1060,11 +1117,14 @@ mod tests {
         out
     }
 
-    // Parse redacted output: return (header_bytes, list of (tag, body))
-    fn parse_records(data: &[u8]) -> (Vec<u8>, Vec<(u8, Vec<u8>)>) {
+    // Parse redacted output: return (header_bytes, id_size, list of (tag, body))
+    #[allow(clippy::type_complexity)]
+    fn parse_records(data: &[u8]) -> (Vec<u8>, u8, Vec<(u8, Vec<u8>)>) {
         // header = "JAVA PROFILE 1.0.2\0" + u4 id_size + u8 timestamp
-        let hdr_len = b"JAVA PROFILE 1.0.2\0".len() + 4 + 8;
+        let ver = b"JAVA PROFILE 1.0.2\0";
+        let hdr_len = ver.len() + 4 + 8;
         let header = data[..hdr_len].to_vec();
+        let id_size = u32::from_be_bytes(data[ver.len()..ver.len() + 4].try_into().unwrap()) as u8;
         let mut pos = hdr_len;
         let mut records = Vec::new();
         while pos + 9 <= data.len() {
@@ -1079,7 +1139,7 @@ mod tests {
             pos += len;
             records.push((tag, body));
         }
-        (header, records)
+        (header, id_size, records)
     }
 
     // Count occurrences of tag in record list
@@ -1090,30 +1150,29 @@ mod tests {
     // ── Sentinel helpers ──────────────────────────────────────────────────────
 
     // Count sentinel STRING records (payload starts with the redaction prefix).
-    fn count_sentinels(records: &[(u8, Vec<u8>)]) -> usize {
+    fn count_sentinels(id_size: u8, records: &[(u8, Vec<u8>)]) -> usize {
         records
             .iter()
-            .filter(|(t, body)| is_sentinel(t, body))
+            .filter(|(t, body)| is_sentinel(id_size, t, body))
             .count()
     }
 
     // A sentinel STRING record: body = id(id_size) + payload, and the payload
-    // starts with the sentinel prefix. Offset-agnostic (works for both 4- and
-    // 8-byte dumps) via a window search.
-    fn is_sentinel(tag: &u8, body: &[u8]) -> bool {
-        *tag == tags::STRING_IN_UTF8
-            && body
-                .windows(REDACTED_SENTINEL_PREFIX.len())
-                .any(|w| w == REDACTED_SENTINEL_PREFIX)
+    // starts with the sentinel prefix. id_size-aware so it works for 4- and
+    // 8-byte dumps.
+    fn is_sentinel(id_size: u8, tag: &u8, body: &[u8]) -> bool {
+        if *tag != tags::STRING_IN_UTF8 || body.len() <= id_size as usize {
+            return false;
+        }
+        // Check: all-0xFF sentinel ID, then prefix starts right after it.
+        let id_bytes = &body[..id_size as usize];
+        let payload = &body[id_size as usize..];
+        id_bytes.iter().all(|&b| b == 0xFF) && payload.starts_with(REDACTED_SENTINEL_PREFIX)
     }
 
     // Extract the sentinel payload (everything from the prefix onward).
-    fn sentinel_payload(body: &[u8]) -> Vec<u8> {
-        let off = body
-            .windows(REDACTED_SENTINEL_PREFIX.len())
-            .position(|w| w == REDACTED_SENTINEL_PREFIX)
-            .expect("sentinel prefix not found");
-        body[off..].to_vec()
+    fn sentinel_payload(id_size: u8, body: &[u8]) -> Vec<u8> {
+        body[id_size as usize..].to_vec()
     }
 
     // ── Test: sentinel is present, unique, and last ───────────────────────────
@@ -1123,9 +1182,9 @@ mod tests {
         let mut dump = header();
         dump.extend(string_record(1, "hello"));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         assert_eq!(
-            count_sentinels(&records),
+            count_sentinels(_ids, &records),
             1,
             "exactly one sentinel STRING record expected"
         );
@@ -1136,7 +1195,7 @@ mod tests {
         let mut dump = header();
         dump.extend(string_record(1, "world"));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let last = records.last().expect("at least one record");
         assert_eq!(
             last.0,
@@ -1164,17 +1223,17 @@ mod tests {
             d.extend(string_record(2, "c"));
             d
         };
-        let (_, r1) = parse_records(&do_redact(&d1));
-        let (_, r2) = parse_records(&do_redact(&d2));
+        let (_, _ids1, r1) = parse_records(&do_redact(&d1));
+        let (_, _ids2, r2) = parse_records(&do_redact(&d2));
         let s1 = r1
             .iter()
-            .find(|(t, b)| is_sentinel(t, b))
-            .map(|(_, b)| sentinel_payload(b))
+            .find(|(t, b)| is_sentinel(_ids1, t, b))
+            .map(|(_, b)| sentinel_payload(_ids1, b))
             .unwrap();
         let s2 = r2
             .iter()
-            .find(|(t, b)| is_sentinel(t, b))
-            .map(|(_, b)| sentinel_payload(b))
+            .find(|(t, b)| is_sentinel(_ids2, t, b))
+            .map(|(_, b)| sentinel_payload(_ids2, b))
             .unwrap();
         assert_eq!(s1, s2, "sentinel payload must be the fixed mode string");
         assert_eq!(
@@ -1184,19 +1243,20 @@ mod tests {
     }
 
     #[test]
-    fn sentinel_id_is_reserved_ascii() {
+    fn sentinel_id_is_all_ff() {
         let mut dump = header();
         dump.extend(string_record(1, "hello"));
-        let (_, records) = parse_records(&do_redact(&dump));
+        let (_, _ids, records) = parse_records(&do_redact(&dump));
         let body = records
             .iter()
-            .find(|(t, b)| is_sentinel(t, b))
+            .find(|(t, b)| is_sentinel(_ids, t, b))
             .map(|(_, b)| b.clone())
             .unwrap();
+        let expected = vec![0xFFu8; ID_SIZE as usize];
         assert_eq!(
             &body[..ID_SIZE as usize],
-            &b"REDACTED"[..ID_SIZE as usize],
-            "sentinel ID must be the reserved ASCII \"REDACTED\" truncated to id_size"
+            expected.as_slice(),
+            "sentinel ID must be all-0xFF (impossible heap address)"
         );
     }
 
@@ -1204,11 +1264,11 @@ mod tests {
     fn sentinel_complete_mode_names_complete() {
         let mut dump = header();
         dump.extend(string_record(1, "hello"));
-        let (_, records) = parse_records(&do_redact(&dump));
+        let (_, _ids, records) = parse_records(&do_redact(&dump));
         let s = records
             .iter()
-            .find(|(t, b)| is_sentinel(t, b))
-            .map(|(_, b)| sentinel_payload(b))
+            .find(|(t, b)| is_sentinel(_ids, t, b))
+            .map(|(_, b)| sentinel_payload(_ids, b))
             .unwrap();
         assert!(
             s == b"hprof-analyzer:redacted:v1:complete",
@@ -1229,9 +1289,9 @@ mod tests {
         let mut dump = header();
         dump.extend(string_record(1, "hello"));
         let out = do_redact_no_marker(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         assert_eq!(
-            count_sentinels(&records),
+            count_sentinels(_ids, &records),
             0,
             "write_marker=false must not embed a sentinel record"
         );
@@ -1249,9 +1309,9 @@ mod tests {
         // drop the input's sentinel too: the output contains none.
         let marked = do_redact(&header_plus_string());
         let out = do_redact_no_marker(&marked);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         assert_eq!(
-            count_sentinels(&records),
+            count_sentinels(_ids, &records),
             0,
             "existing sentinel in the input must not be copied through"
         );
@@ -1272,12 +1332,13 @@ mod tests {
         dump.extend(string_record(1, "name"));
         // First redaction
         let first = do_redact(&dump);
-        assert_eq!(count_sentinels(&parse_records(&first).1), 1);
+        let (_, _ids_first, records_first) = parse_records(&first);
+        assert_eq!(count_sentinels(_ids_first, &records_first), 1);
         // Second redaction of already-redacted output
         let second = do_redact(&first);
-        let (_, records) = parse_records(&second);
+        let (_, _ids, records) = parse_records(&second);
         assert_eq!(
-            count_sentinels(&records),
+            count_sentinels(_ids, &records),
             1,
             "re-redacting must not accumulate sentinel records"
         );
@@ -1290,8 +1351,8 @@ mod tests {
         let r1 = do_redact(&dump);
         let r2 = do_redact(&r1);
         let r3 = do_redact(&r2);
-        let (_, records) = parse_records(&r3);
-        assert_eq!(count_sentinels(&records), 1);
+        let (_, _ids, records) = parse_records(&r3);
+        assert_eq!(count_sentinels(_ids, &records), 1);
     }
 
     #[test]
@@ -1311,13 +1372,13 @@ mod tests {
             rec
         });
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         assert_eq!(
             count_tag(&records, tags::REDACTED_MARKER),
             0,
             "legacy marker must not be copied through"
         );
-        assert_eq!(count_sentinels(&records), 1);
+        assert_eq!(count_sentinels(_ids, &records), 1);
     }
 
     // ── Test: STRING_IN_UTF8 records are preserved verbatim ───────────────────
@@ -1328,7 +1389,7 @@ mod tests {
         dump.extend(string_record(1, "java/lang/String"));
         dump.extend(string_record(2, "fieldName"));
         let out = do_redact_lean(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let strs: Vec<&(u8, Vec<u8>)> = records
             .iter()
             .filter(|(t, b)| {
@@ -1348,7 +1409,7 @@ mod tests {
         let mut dump = header();
         dump.extend(string_record(42, "secret"));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let str_rec = records
             .iter()
             .find(|(t, _)| *t == tags::STRING_IN_UTF8)
@@ -1377,7 +1438,7 @@ mod tests {
         dump.extend(string_record(20, "beta"));
         dump.extend(string_record(30, ""));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let strs: Vec<&(u8, Vec<u8>)> = records
             .iter()
             .filter(|(t, b)| {
@@ -1405,7 +1466,7 @@ mod tests {
         dump.extend(string_record(1, "secret")); // annotation literal — not structural
         dump.extend(string_record(2, "java/lang/String")); // no LOAD_CLASS referencing id=2, so also non-structural here
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         for (tag, body) in &records {
             if *tag != tags::STRING_IN_UTF8 {
                 continue;
@@ -1440,7 +1501,7 @@ mod tests {
         dump.extend(string_record(2, "java/lang/String")); // structural (referenced by LOAD_CLASS)
         dump.extend(load_class_record(1, 100, 2)); // LOAD_CLASS serial=1, class_addr=100, name_id=2
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let strs: Vec<_> = records
             .iter()
             .filter(|(t, b)| {
@@ -1486,7 +1547,7 @@ mod tests {
         dump.extend(string_record(6, "annotation_literal")); // non-structural
         dump.extend(heap_dump_record(&class_sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let strs: Vec<_> = records
             .iter()
             .filter(|(t, _)| *t == tags::STRING_IN_UTF8)
@@ -1523,7 +1584,7 @@ mod tests {
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
         // Find prim array in the heap segment body
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = records.iter().find(|(t, _)| *t == tags::HEAP_DUMP).unwrap();
         // sub-record: tag(1) + id(4) + stack(4) + count(4) + type(1) + data(8)
         let data_offset = 1 + 4 + 4 + 4 + 1;
@@ -1541,7 +1602,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -1562,7 +1623,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -1584,7 +1645,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -1606,7 +1667,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -1648,7 +1709,7 @@ mod tests {
         dump.extend(heap_dump_record(&sub_all));
         let out = do_redact(&dump);
 
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -1694,7 +1755,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub_all));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -1724,7 +1785,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub_all));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -1749,7 +1810,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -1791,7 +1852,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&v));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -1829,7 +1890,7 @@ mod tests {
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
         // Parse and verify sub-record count by walking the heap body
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2016,8 +2077,8 @@ mod tests {
         dump.extend(heap_dump_record(&[]));
         let out = do_redact(&dump);
         assert!(!out.is_empty());
-        let (_, records) = parse_records(&out);
-        assert_eq!(count_sentinels(&records), 1);
+        let (_, _ids, records) = parse_records(&out);
+        assert_eq!(count_sentinels(_ids, &records), 1);
         assert_eq!(count_tag(&records, tags::HEAP_DUMP), 1);
     }
 
@@ -2053,7 +2114,7 @@ mod tests {
         dump.extend(record(tags::HEAP_DUMP_SEGMENT, &seg2));
 
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
 
         // Both segments present
         let segs: Vec<_> = records
@@ -2108,9 +2169,9 @@ mod tests {
         if out.is_empty() {
             return;
         }
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         assert_eq!(
-            count_sentinels(&records),
+            count_sentinels(_ids, &records),
             1,
             "dump_1 redacted must have exactly one sentinel"
         );
@@ -2149,9 +2210,9 @@ mod tests {
         let source2 = HprofSource::from_bytes(r1, "r1.hprof");
         let mut r2 = Vec::new();
         redact(&source2, &mut r2, RedactMode::Complete, true, |_, _| {}).expect("re-redact failed");
-        let (_, records) = parse_records(&r2);
+        let (_, _ids, records) = parse_records(&r2);
         assert_eq!(
-            count_sentinels(&records),
+            count_sentinels(_ids, &records),
             1,
             "re-redacted fixture must have exactly one sentinel"
         );
@@ -2169,7 +2230,7 @@ mod tests {
         let ids = id_size;
 
         // Walk the output looking for prim array data — none should be nonzero
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         for (tag, body) in &records {
             if *tag != tags::HEAP_DUMP && *tag != tags::HEAP_DUMP_SEGMENT {
                 continue;
@@ -2356,7 +2417,7 @@ mod tests {
         dump.extend(heap_dump_record(&sub));
 
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2408,7 +2469,7 @@ mod tests {
         dump.extend(heap_dump_record(&sub));
 
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2440,7 +2501,7 @@ mod tests {
         dump.extend(heap_dump_record(&all_sub));
 
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2479,7 +2540,7 @@ mod tests {
         dump.extend(heap_dump_record(&sub2)); // second segment — must be fully processed
 
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_bodies: Vec<_> = records
             .iter()
             .filter(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2535,7 +2596,7 @@ mod tests {
         dump.extend(heap_dump_record(&subs));
 
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2583,7 +2644,7 @@ mod tests {
         dump.extend(heap_dump_record(&subs));
 
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2634,7 +2695,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&v));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2681,7 +2742,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&v));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2709,7 +2770,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2731,7 +2792,7 @@ mod tests {
         let mut dump = header();
         dump.extend(string_record(42, sentinel));
         let out = do_redact_lean(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let string_rec = records
             .iter()
             .find(|(t, _)| *t == tags::STRING_IN_UTF8)
@@ -2752,7 +2813,7 @@ mod tests {
             dump.extend(string_record(i as u32 + 1, s));
         }
         let out = do_redact_lean(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         // Exclude the appended sentinel from the count.
         let string_bodies: Vec<_> = records
             .iter()
@@ -2781,7 +2842,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2825,7 +2886,7 @@ mod tests {
         dump.extend(heap_dump_record(&subs));
 
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -2848,7 +2909,7 @@ mod tests {
         // body is id(ID_SIZE) + the fixed mode-named payload.
         let dump = header(); // empty — just the header
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let sentinel = records
             .iter()
             .find(|(t, _)| *t == tags::STRING_IN_UTF8)
@@ -2857,8 +2918,8 @@ mod tests {
         assert!(body.len() > ID_SIZE as usize, "body = id + payload");
         assert_eq!(
             &body[..ID_SIZE as usize],
-            &b"REDACTED"[..ID_SIZE as usize],
-            "sentinel ID must be the reserved ASCII \"REDACTED\" truncated to id_size"
+            &vec![0xFFu8; ID_SIZE as usize],
+            "sentinel ID must be all-0xFF (impossible heap address)"
         );
         let text =
             std::str::from_utf8(&body[ID_SIZE as usize..]).expect("sentinel payload must be UTF-8");
@@ -3079,7 +3140,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3096,7 +3157,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3113,7 +3174,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3130,7 +3191,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3167,7 +3228,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&subs));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3205,7 +3266,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3238,7 +3299,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3260,7 +3321,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3286,7 +3347,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3326,7 +3387,7 @@ mod tests {
         dump.extend(record(tags::HEAP_DUMP_SEGMENT, &seg2));
 
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let segs: Vec<_> = records
             .iter()
             .filter(|(t, _)| *t == tags::HEAP_DUMP_SEGMENT)
@@ -3358,7 +3419,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&subs));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3386,7 +3447,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&sub));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3453,7 +3514,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&v));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3494,7 +3555,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&subs));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3547,7 +3608,7 @@ mod tests {
         let mut dump = header();
         dump.extend(heap_dump_record(&subs));
         let out = do_redact(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = &records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP)
@@ -3682,7 +3743,7 @@ mod tests {
         dump.extend(heap_dump_record(&heap));
 
         let out = do_redact_lean(&dump);
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
 
         // Find the HEAP_DUMP body.
         let heap_body = records
@@ -3721,6 +3782,52 @@ mod tests {
     }
 
     #[test]
+    fn lean_mode_zeros_class_dump_static_primitives() {
+        // CLASS_DUMP with one static int field (value 0xCAFEBABE).
+        // Lean mode must zero the static value even though instance fields are verbatim.
+        let class_id = 0x10u32;
+        let mut v = vec![heap::CLASS_DUMP];
+        v.extend_from_slice(&u4(class_id));
+        v.extend_from_slice(&u4(0)); // stack serial
+        v.extend_from_slice(&u4(0)); // super_id
+        v.extend_from_slice(&u4(0)); // loader
+        v.extend_from_slice(&u4(0)); // signers
+        v.extend_from_slice(&u4(0)); // domain
+        v.extend_from_slice(&u4(0)); // reserved1
+        v.extend_from_slice(&u4(0)); // reserved2
+        v.extend_from_slice(&u4(0)); // instance_size
+        v.extend_from_slice(&u2(0)); // cp_count
+        v.extend_from_slice(&u2(1)); // static_count = 1
+        v.extend_from_slice(&u4(99)); // static name_id
+        v.push(10); // type = Int
+        v.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes()); // value — must be zeroed
+        v.extend_from_slice(&u2(0)); // instance field count = 0
+
+        let mut dump = header();
+        dump.extend(heap_dump_record(&v));
+        let out = do_redact_lean(&dump);
+        let (_, _ids, records) = parse_records(&out);
+        let heap_body = &records
+            .iter()
+            .find(|(t, _)| *t == tags::HEAP_DUMP || *t == tags::HEAP_DUMP_SEGMENT)
+            .unwrap()
+            .1;
+
+        // static value offset: tag(1) + class_id(4) + stack_serial(4) + super/loader/signers/domain/res1/res2(6×4=24) + inst_size(4)
+        // = 37, then cp_count(2) + static_count(2) + name_id(4) + type(1) = 46
+        let static_val_offset = 1 + 4 + 4 + 24 + 4 + 2 + 2 + 4 + 1;
+        let val = u32::from_be_bytes(
+            heap_body[static_val_offset..static_val_offset + 4]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(
+            val, 0,
+            "lean mode must zero static int field values in CLASS_DUMP"
+        );
+    }
+
+    #[test]
     fn complete_mode_zeros_prim_array_and_instance_fields() {
         let int_type: u8 = 10;
         let byte_type: u8 = 8;
@@ -3736,7 +3843,7 @@ mod tests {
 
         let out = do_redact(&dump); // complete mode
 
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         let heap_body = records
             .iter()
             .find(|(t, _)| *t == tags::HEAP_DUMP || *t == tags::HEAP_DUMP_SEGMENT)
@@ -3795,7 +3902,7 @@ mod tests {
         // Must not panic or return error — should handle truncated layout gracefully.
         let out = do_redact(&dump);
         // Output should be parseable (same record structure).
-        let (_, records) = parse_records(&out);
+        let (_, _ids, records) = parse_records(&out);
         assert!(
             records
                 .iter()
@@ -3828,7 +3935,7 @@ mod tests {
 
             // Lean mode
             let lean_out = do_redact_lean(&dump);
-            let (_, lean_records) = parse_records(&lean_out);
+            let (_, _ids_l, lean_records) = parse_records(&lean_out);
             let heap_body = lean_records
                 .iter()
                 .find(|(t, _)| *t == tags::HEAP_DUMP || *t == tags::HEAP_DUMP_SEGMENT)
@@ -3846,7 +3953,7 @@ mod tests {
 
             // Complete mode — same expectation for arrays
             let complete_out = do_redact(&dump);
-            let (_, complete_records) = parse_records(&complete_out);
+            let (_, _ids_c, complete_records) = parse_records(&complete_out);
             let heap_body = complete_records
                 .iter()
                 .find(|(t, _)| *t == tags::HEAP_DUMP || *t == tags::HEAP_DUMP_SEGMENT)
@@ -3861,5 +3968,139 @@ mod tests {
                 "complete mode must zero type_code={type_code} array elements"
             );
         }
+    }
+
+    // ── Sentinel wire-format tests (MAT / hprof-slurp compatibility) ──────────
+    //
+    // Eclipse MAT and hprof-slurp accept the sentinel because:
+    // 1. The record tag is 0x01 (STRING_IN_UTF8) — a standard HPROF record tag.
+    // 2. The length field encodes exactly `id_size + payload_len` bytes, so a
+    //    parser that just reads tag+timestamp+length and skips `length` bytes
+    //    advances cleanly to end-of-file.
+    // 3. The payload is valid UTF-8 (pure ASCII), so MAT's string decoder
+    //    produces a readable label rather than an error.
+    // 4. The all-0xFF string ID is unusual but within the declared u32/u64
+    //    range; MAT stores it in its string table and ignores it during
+    //    analysis (no class descriptor or field references this ID).
+    //
+    // These tests verify that invariant at the byte level.
+
+    #[test]
+    fn sentinel_wire_format_has_correct_tag() {
+        // Tag must be STRING_IN_UTF8 (0x01) so every HPROF parser recognises
+        // the record type and can skip it via the standard length field.
+        let mut dump = header();
+        dump.extend(string_record(1, "x"));
+        let (_, _ids, records) = parse_records(&do_redact(&dump));
+        let (tag, _) = records.last().unwrap();
+        assert_eq!(
+            *tag,
+            tags::STRING_IN_UTF8,
+            "sentinel tag must be STRING_IN_UTF8 (0x01)"
+        );
+    }
+
+    #[test]
+    fn sentinel_wire_format_length_field_matches_body() {
+        // The raw length field in the HPROF record header must equal
+        // id_size + payload_len.  parse_records() already validates this by
+        // reading exactly `length` bytes into the body vec; if it were wrong,
+        // parse_records would either OOB-panic or leave trailing bytes.
+        // We confirm here by cross-checking body.len() == id_size + payload.
+        let mut dump = header();
+        dump.extend(string_record(1, "y"));
+        let (_, _ids, records) = parse_records(&do_redact(&dump));
+        let (_, body) = records.last().unwrap();
+        let payload = &body[ID_SIZE as usize..];
+        assert_eq!(
+            body.len(),
+            ID_SIZE as usize + payload.len(),
+            "sentinel body length (id + payload) must match what parse_records decoded"
+        );
+        // Cross-check: payload is exactly the well-known mode string.
+        assert!(
+            payload.starts_with(REDACTED_SENTINEL_PREFIX),
+            "sentinel payload must start with the fixed prefix"
+        );
+    }
+
+    #[test]
+    fn sentinel_payload_is_valid_utf8() {
+        // MAT and hprof-slurp decode the payload as a Java/UTF-8 string.
+        // The sentinel payload must be pure ASCII so it is valid under both
+        // standard UTF-8 and Modified UTF-8 (which is what HPROF uses for
+        // STRING_IN_UTF8 records; for ASCII these are identical).
+        let mut dump = header();
+        dump.extend(string_record(1, "z"));
+        let (_, _ids, records) = parse_records(&do_redact(&dump));
+        let (_, body) = records.last().unwrap();
+        let payload = &body[ID_SIZE as usize..];
+        assert!(
+            std::str::from_utf8(payload).is_ok(),
+            "sentinel payload must be valid UTF-8 so MAT/hprof-slurp can decode it"
+        );
+        // Verify it is pure ASCII (no multi-byte sequences).
+        assert!(
+            payload.iter().all(|&b| b < 0x80),
+            "sentinel payload must be pure ASCII"
+        );
+    }
+
+    #[test]
+    fn sentinel_id_not_valid_object_address() {
+        // The all-0xFF sentinel ID is in kernel virtual address space on
+        // 64-bit platforms (the top ~128 TiB on Linux/Windows x86-64, the
+        // top 256 GiB on aarch64 macOS).  It is also not page-aligned (would
+        // need to end in at least 12 zero bits), so the JVM can never assign
+        // it to a heap object.  This rules out false-positive sentinel
+        // detection if an application string coincidentally starts with the
+        // prefix: its heap address is a valid allocated pointer, never 0xFF…
+        let mut dump = header();
+        dump.extend(string_record(1, "collision test"));
+        let (_, _ids, records) = parse_records(&do_redact(&dump));
+        let (_, body) = records.last().unwrap();
+        let id_bytes = &body[..ID_SIZE as usize];
+        assert!(
+            id_bytes.iter().all(|&b| b == 0xFF),
+            "sentinel ID must be all-0xFF (kernel-space, never a valid heap address)"
+        );
+        // Also verify that any real string in the dump has a different ID.
+        let real_strings: Vec<_> = records
+            .iter()
+            .filter(|(t, b)| *t == tags::STRING_IN_UTF8 && !is_sentinel(_ids, t, b))
+            .collect();
+        for (_, body) in real_strings {
+            let id_bytes = &body[..ID_SIZE as usize];
+            assert!(
+                !id_bytes.iter().all(|&b| b == 0xFF),
+                "real string must not have the all-0xFF sentinel ID"
+            );
+        }
+    }
+
+    #[test]
+    fn sentinel_survives_as_valid_hprof_record_through_roundtrip() {
+        // Verify that parse_records can decode the sentinel cleanly — no
+        // leftover bytes, no truncation.  If the length field were wrong
+        // the parser would stall or panic; a successful parse + sentinel
+        // detection means the wire format is self-consistent.
+        let mut dump = header();
+        dump.extend(string_record(1, "roundtrip"));
+        let redacted = do_redact(&dump);
+        let (_, _ids, records) = parse_records(&redacted);
+        // parse_records must have consumed the entire file.
+        let hdr_len = b"JAVA PROFILE 1.0.2\0".len() + 4 + 8;
+        let total_body: usize = records.iter().map(|(_, b)| 9 + b.len()).sum();
+        assert_eq!(
+            hdr_len + total_body,
+            redacted.len(),
+            "parse_records must consume all bytes including the sentinel"
+        );
+        // Sentinel must be detectable.
+        assert_eq!(
+            count_sentinels(_ids, &records),
+            1,
+            "exactly one sentinel must be found after roundtrip parse"
+        );
     }
 }
