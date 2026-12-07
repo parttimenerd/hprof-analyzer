@@ -975,6 +975,31 @@ fn elem_byte_size(type_code: u8, id_size: u8) -> io::Result<u64> {
     }
 }
 
+/// Scan `source` for the redaction sentinel STRING record.
+/// Returns `Ok(true)` if found, `Ok(false)` if not, `Err` on I/O failure.
+/// Much cheaper than a full `Pass1` run — only reads STRING records.
+pub fn check_redacted(source: &crate::source::HprofSource) -> std::io::Result<bool> {
+    let mut r = source.open()?;
+    let id_size = r.id_size as u64;
+    while let Some((tag, length)) = r.next_record()? {
+        if tag == tags::STRING_IN_UTF8 {
+            if length >= id_size + REDACTED_SENTINEL_PREFIX.len() as u64 {
+                let _id = r.id()?;
+                let head = r.read_bytes(REDACTED_SENTINEL_PREFIX.len())?;
+                if head == REDACTED_SENTINEL_PREFIX {
+                    return Ok(true);
+                }
+                r.skip(length - id_size - REDACTED_SENTINEL_PREFIX.len() as u64)?;
+            } else {
+                r.skip(length)?;
+            }
+        } else {
+            r.skip(length)?;
+        }
+    }
+    Ok(false)
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -4101,6 +4126,23 @@ mod tests {
             count_sentinels(_ids, &records),
             1,
             "exactly one sentinel must be found after roundtrip parse"
+        );
+    }
+
+    #[test]
+    fn check_redacted_detects_sentinel() {
+        let mut dump = header();
+        dump.extend(string_record(1, "not the sentinel"));
+        let raw = HprofSource::from_bytes(dump.clone(), "raw.hprof");
+        assert!(
+            !check_redacted(&raw).unwrap(),
+            "unredacted dump must return false"
+        );
+        let redacted_bytes = do_redact(&dump);
+        let redacted = HprofSource::from_bytes(redacted_bytes, "redacted.hprof");
+        assert!(
+            check_redacted(&redacted).unwrap(),
+            "redacted dump must return true"
         );
     }
 }

@@ -11,8 +11,20 @@ repository = "https://github.com/parttimenerd/hprof-analyzer"
 name = "hprof-redact"
 path = "src/main.rs"
 
+# Source files (reader.rs, source.rs, types.rs, redact.rs) are copied from
+# ../../src/ by build.rs at compile time and included via stub files in src/.
+# No dependency on the hprof-analyzer crate is needed.
+
+[features]
+# Enable zip+tar archive reading (not needed for the common .hprof/.hprof.gz case).
+archives = ["dep:zip", "dep:tar"]
+# Declared to suppress cfg warning from types.rs; not used by hprof-redact itself.
+serde = []
+
 [dependencies]
-hprof-analyzer = { path = "../..", default-features = false, features = ["redact-bin"] }
-clap = { version = "4", features = ["derive"] }
 flate2 = "1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+tar = { version = "0.4", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
