@@ -6,147 +6,29 @@ All notable changes to hprof-analyzer are documented here.
 
 ### Added
 
-- **`load_dump` front-loads the verdict** — the MCP `load_dump` response now
-  inlines the strongest triage signals (Critical/Warning, severity-ordered) in
-  addition to the top suspects and classes it already returned, so a
-  well-targeted leak/OOM question is frequently answerable with ZERO follow-up
-  tool calls. The full signal list (including info-level signals and section
-  links) is still one `get_report({"section":"triage"})` away. The inlined
-  headline also names the static-field owner inline (e.g. "held by static field
-  `Service.CACHE`") for every static-held leak — so the common case no longer
-  needs a second `get_report({"section":"leaks"})` call just to recover the
-  owner. (Measured with naive Haiku agents across the `leak-demos/` scenarios:
-  static-cache/unbounded-collection/healthy-cache dumps drop from 2 tool calls
-  to 1.) For the headline suspect it also inlines a compact accumulation chain —
-  the accumulation point (class, retained, object_index), what piles up there
-  (class × instance count), and a short holder→…→accumulation path with
-  field-edge names — so indirect/listener/deep-chain leaks are also actionable
-  without a follow-up `leaks` call.
-- **Smaller MCP tool/schema descriptions** — the per-session tool descriptions,
-  parameter doc-comments, and server instructions were trimmed (~13.9k → ~10.5k
-  tokens): the OQL `query` param no longer inlines the full view list and OQL
-  tutorial (call `list_views` / `get_oql_docs({topic:"examples"})` for those),
-  the `get_report` section menu is a flat list (all 29 sections retained), and
-  the server instructions keep only the non-obvious cues (1-call workflow, the
-  0-based vs 1-based index rule, the static-cache caveat, avoid `top`/`all`).
-  No capability removed — only duplication of the dedicated discovery tools.
-- **Leak suspects name the static-field GC-root owner** — a static cache or
-  collection (the most common real Java leak) is held by a static field, but
-  the dominator is often a transient `Thread` stack local, so the leak used to
-  be reported as `java.lang.Thread` with no hint of the real culprit. Suspects
-  now carry `owner_static_class` (and, with field-name capture, `owner_static_field`)
-  naming the class whose static field holds the leaking container — surfaced
-  across every transport: the Markdown leaks section ("Reachable from static
-  field `Class.field`"), `heap report --json`, the HTTP `/report` endpoint, and
-  the MCP `get_report` tool. Computed in pass2 (where the reference graph is
-  live) with no peak-RSS regression. Graph-mode analysis (`heap load
-  --with-graph`, MCP `with_graph:true`) now also captures per-edge field names.
-- **Eval harness for MCP/heap diagnostic quality (`eval-loop/`)** — a
-  blind-diagnosis loop that drives the MCP tools with an external model (no
-  ground truth) and compares the result to the `leak-demos/` scenarios, to find
-  cases where the tools fail to guide an analyst to the real culprit.
-- **REPL: user-defined views (`!define` / `!undefine`)** — save an OQL query as a
-  named view with `!define big-strings SELECT * FROM java.lang.String s WHERE
-  s.value.length > 1000 LIMIT 50`, then run it by name (`big-strings`, `!run
-  big-strings`, `/run big-strings`) in any future session.  Views are persisted
-  to `~/.config/hprof-analyzer/config.toml` (respects `$XDG_CONFIG_HOME`).  User
-  views shadow built-ins with the same name; `!undefine <name>` removes them.
-  Tab-completion covers view names in `!run`, `/run`, and `!undefine`.
-- **REPL: comprehensive topic-based help (`!help <topic>`)** — `!help` shows a
-  compact command overview; `!help <topic>` deep-dives into a specific area with
-  syntax, examples, and workflow tips.  Twelve topics: `oql`, `views`, `explore`,
-  `inspect`, `shape`, `filter`, `sort`, `export`, `set`, `history`, `keys`,
-  `tips`.  Aliases are generous (`!help grep` → filter, `!help cols` → inspect).
-  `!help <Tab>` completes topic names with descriptions.  Unknown topics print the
-  full topic list.
-- **REPL: custom prompt** — the prompt now shows the dump filename (e.g.
-  `heap.hprof〉`) instead of the default reedline prompt, so you always know which
-  dump you're querying.
-- **`heap export-db` — export any heap dump to SQLite** — `hprof-analyzer heap
-  export-db dump.hprof dump.sqlite` writes a fully-normalized relational
-  database with 7 tables and 21 views so the entire heap can be queried with
-  standard SQL. Includes all objects, classes, field metadata, string values,
-  GC roots, dominator depths, retained sizes, and 8 pre-built views
-  (`v_class_histogram`, `v_strings`, `v_largest_objects`, `v_collections`,
-  `v_empty_arrays`, `v_class_loaders`, `v_unreachable`, `v_retained_by_class`).
-  SQL queries are **12–55× faster** than OQL across 45 benchmark queries on
-  five real-world dumps. See `docs/sqlite-export.md` for schema documentation,
-  OQL→SQL translation examples, and benchmark numbers.
-- **`oql_vs_sql.py` benchmark — 45-query OQL vs SQL comparison tool** — a
-  Python script (`tools/oql_vs_sql.py`) that runs 45 representative
-  heap-analysis queries in both OQL and SQL on the same dump, compares row
-  counts and timings, and prints a Markdown report. Supports `--plots DIR`
-  (requires matplotlib) to generate three PNG charts: a timing scatter (log-log
-  OQL vs SQL), a per-query speedup bar chart, and a coverage doughnut. Also
-  supports `--markdown FILE` to write the full report with embedded plot
-  references.
+- **`load_dump` front-loads the verdict** — inlines the strongest triage signals, accumulation chain, and static-field owner so most leak/OOM questions need zero follow-up tool calls.
+- **Smaller MCP tool/schema descriptions** — trimmed ~13.9k → ~10.5k tokens; no capability removed.
+- **Leak suspects name the static-field GC-root owner** — `owner_static_class`/`owner_static_field` on every suspect across all transports (MCP, JSON, Markdown).
+- **Eval harness (`eval-loop/`)** — blind MCP diagnosis loop for measuring tool quality against `leak-demos/` scenarios.
+- **REPL: user-defined views (`!define` / `!undefine`)** — persist named OQL queries to `~/.config/hprof-analyzer/config.toml`; tab-completed.
+- **REPL: topic-based help (`!help <topic>`)** — twelve topics with examples; `!help <Tab>` completes names.
+- **REPL: custom prompt** — shows dump filename instead of the default reedline prompt.
+- **`heap export-db`** — exports a heap dump to SQLite (7 tables, 21 views); SQL queries run 12–55× faster than OQL. See `docs/sqlite-export.md`.
+- **`oql_vs_sql.py`** — 45-query OQL vs SQL benchmark script with optional matplotlib plots (`tools/oql_vs_sql.py`).
+- **betterleaks v1.10.1** — updated pattern library; `skipReport = true` component-identifier rules are now skipped to eliminate false positives on JVM class names.
 
 ### Fixed
 
-- **OQL: `WHERE @root` now correctly filters to GC-root objects only** — the
-  bare `@root` predicate was desugared to `@root IS NOT NULL`, which always
-  passed because `@root` returns `Bool(true/false)` (never `Null`). Fixed to
-  desugar to `@root = true` so only GC-root-tagged objects pass the filter.
-  Removes the `gc_roots` and `gc_root_types` rows from the OQL–SQL mismatch
-  table; matching-query counts improve by 2 per dump.
-- **OQL: `WHERE @root` / `WHERE @GCRoots` now run correctly in `heap query`
-  mode** — GC-root tags are populated in the full analysis pipeline, not at
-  scan time. A `WHERE @root` query in carry mode now correctly defers the
-  filter to the late phase (where `gc_root_tags` is populated) instead of
-  evaluating it at scan time where every object returned `Null`.
-- **OQL: `GROUP BY` deferred WHERE no longer re-evaluates `@length`** —
-  `@length` is captured at scan time (arrays only) and the slot is unavailable
-  in the late-phase carry. A deferred WHERE predicate referencing `@length`
-  now reads the already-captured value instead of calling the late evaluator
-  and silently returning `Null`.
-- **`export-db`: JVM array class names normalized** — the binary JVM encoding
-  for array types (e.g. `[B`, `[[Ljava.lang.String;`) is now mapped to the
-  Java source name (`byte[]`, `java.lang.String[][]`) in the exported `class`
-  table, matching the display names shown in OQL and HTML reports.
-- **Thread-local leaks now name their holder** — leak suspects held through a
-  Java `ThreadLocal` (the value stored in a `ThreadLocalMap$Entry`) now carry
-  `owner_thread_local_class` — the class of the thread-local value — the
-  parallel of `owner_static_class` for pooled-thread / ThreadLocal leaks where
-  there is no static-field owner and the dominator is a `Thread`. Surfaced inline
-  in the headline triage signal and the Markdown leaks section, so a pooled
-  `ThreadLocal` leak is actionable without hand-tracing the `ThreadLocalMap`
-  chain. (Genuine `ThreadLocal` values only; scoped-value / lambda-closure
-  retention is not decoded as a `ThreadLocal` and is intentionally not labelled.)
-- **Off-heap signal excludes the JVM boot-image buffer** — the "off-heap
-  (DirectByteBuffer)" triage warning summed the ~130 MB boot-image mapped buffer
-  owned by `jdk.internal.jimage.ImageReader$SharedImageReader` — a fixed JDK cost
-  present in nearly every dump — which tripped the warning on healthy heaps and
-  repeatedly lured agents into calling it "the leak". That buffer is now
-  subtracted before the floor check (detected via the buffer's dominator
-  `root_path`), and when present it is annotated as a known-benign fixed cost;
-  the reported figure is app-attributable off-heap only.
-- **MCP server no longer bleeds sessions across concurrent clients** — the
-  server held a single global session slot, so when several clients shared one
-  MCP server process (e.g. a multi-agent harness), a `load_dump` of a different
-  dump replaced the slot a client was still reasoning about between its own
-  calls — every subsequent read then resolved against the wrong dump. Loaded
-  dumps are now kept in a path-keyed registry that never evicts another dump's
-  entry; a `current` pointer tracks the most recently loaded dump (unchanged
-  single-dump workflow). A read carrying an `expected_epoch` for a dump that is
-  no longer `current` now fails with an explicit stale-session error (naming the
-  fix: re-select your dump via `load_dump`, instant from the registry) instead
-  of silently returning the wrong dump. `get_session_info` lists all loaded
-  dumps when more than one is held.
-- **Triage no longer cries "leak" on a healthy static cache** — a single domain
-  object or map reachable from a static field that legitimately crosses the
-  dominance floor (an intentional cache/index) used to fire Critical
-  `headline-retainer`/`concentration`/`big-drop` signals, reading as a confirmed
-  leak. A bounded cache and an unbounded leak are indistinguishable in a single
-  snapshot, so when the dominant retainer is static-field-held AND
-  collection/map/array-shaped, those signals are now Warning (not Critical),
-  name the static owner, and advise verifying unbounded growth — rather than
-  asserting a leak the data cannot prove.
-
-- **HTML report: flame graph no longer crashes on cyclic class-level dominator
-  pairs** — class-level aggregation can produce A→B and B→A pairs simultaneously
-  (different object instances), causing `buildNode` to recurse infinitely and
-  trigger a JavaScript stack overflow. The dominator tree builder now tracks
-  visited classes per path and breaks cycles by emitting a leaf stub.
+- **OQL: `WHERE @root`** — was desugared to `IS NOT NULL` (always true); now correctly desugars to `= true`.
+- **OQL: `WHERE @root` / `@GCRoots` in `heap query` mode** — deferred to the late phase where GC-root tags are populated.
+- **OQL: `GROUP BY` deferred WHERE with `@length`** — reads the scan-time-captured value instead of re-evaluating (which returned `Null`).
+- **`export-db`: JVM array class names normalized** — `[B` → `byte[]`, `[[Ljava.lang.String;` → `java.lang.String[][]` in the exported `class` table.
+- **Thread-local leak suspects** — carry `owner_thread_local_class` (parallel to `owner_static_class`) for `ThreadLocal`-held leaks.
+- **Off-heap signal** — excludes the ~130 MB JVM boot-image `DirectByteBuffer` (always present, not app-attributable) to avoid false warnings on healthy heaps.
+- **MCP: no session bleed across concurrent clients** — loaded dumps are kept in a path-keyed registry; `expected_epoch` checks fail fast with an actionable stale-session error.
+- **Triage: healthy static cache no longer fires Critical** — static-field-held collection suspects are downgraded to Warning with a "verify unbounded growth" note.
+- **HTML report: flame graph stack overflow on cyclic dominator pairs** — cycle-breaking added to the class-level dominator tree builder.
+- **Redact: sentinel detection corrected** — `hprof-analyzer:redacted:` prefix detection fixed; lean-mode gaps documented; wire tests added.
 
 ## [0.3.5] — 2026-11-18
 
