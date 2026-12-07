@@ -2,8 +2,10 @@
 //!
 //! Pattern sources:
 //! - **betterleaks** (MIT License, <https://github.com/betterleaks/betterleaks>):
-//!   463 service-specific rules compiled from `config/betterleaks.toml` at build time.
-//!   Standalone rules (258) match the full string value; context-dependent rules (205)
+//!   467 rules (v1.10.1) compiled from `config/betterleaks.toml` at build time.
+//!   Low-confidence rules and `skipReport = true` component-identifier rules are skipped.
+//!   Active rules: ~233 standalone + ~186 context-dependent = ~419 total.
+//!   Standalone rules match the full string value; context-dependent rules (186)
 //!   also require the holding field's name to match a service keyword.
 //! - **EXTRA_PATTERN_SPECS**: heap-dump-specific patterns added here — database connection
 //!   URLs (JDBC, PostgreSQL, MySQL, MongoDB, Redis, AMQP), JWT tokens, HTTP Basic auth,

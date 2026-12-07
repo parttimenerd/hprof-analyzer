@@ -226,6 +226,12 @@ struct BetterleaksRule {
     // heap strings. We skip them for standalone matching.
     #[serde(default)]
     confidence: Option<String>,
+    // skipReport = true marks "component" rules (account IDs, client IDs etc.)
+    // that are only useful as inputs to composite multi-rule validators. They
+    // are too generic to report as standalone secrets and cause false positives
+    // on JVM class names and other heap strings.
+    #[serde(rename = "skipReport", default)]
+    skip_report: bool,
 }
 
 /// Returns true for patterns that require surrounding variable-name context
@@ -520,6 +526,12 @@ fn codegen_secret_patterns() {
         // standalone: their betterleaks filter (entropy checks, thousands-word blocklist)
         // is not implemented here, so they produce mass false positives on JVM heap strings.
         if rule.confidence.as_deref() == Some("low") {
+            continue;
+        }
+        // Skip skipReport=true rules: these are "component" identifier rules (account IDs,
+        // client IDs, etc.) used only as inputs to composite multi-rule validators. They
+        // are too generic to report as standalone secrets and cause false positives.
+        if rule.skip_report {
             continue;
         }
         if is_context_dependent(regex_raw) {

@@ -494,6 +494,42 @@ footer { background: #0a0f1e; color: #94a3b8; padding: 3.5rem 1.5rem 2rem; borde
 .btn-safe { background: #10b981; color: #fff; border: none; border-radius: 9px; font-size: 0.95rem; font-weight: 800; padding: 0.8rem 1.75rem; cursor: pointer; }
 .btn-safe:hover { background: #059669; }
 .btn-share { background: transparent; color: #6ee7b7; border: 1px solid #34d399; border-radius: 9px; font-size: 0.95rem; font-weight: 600; padding: 0.8rem 1.75rem; cursor: default; }
+
+/* ── Inline secret scan ── */
+#scan-status {
+  background: #1e293b; border-radius: 12px; padding: 1.1rem 1.5rem;
+  color: #cbd5e1; font-size: 0.85rem; margin-bottom: 1.5rem;
+  display: flex; align-items: center; gap: 0.75rem;
+}
+#scan-status.done  { background: #1c2434; }
+#scan-status.error { background: #3b1a1a; color: #fca5a5; }
+.scan-spinner {
+  width: 18px; height: 18px; border: 2px solid #334155; border-top-color: #60a5fa;
+  border-radius: 50%; animation: spin 0.8s linear infinite; flex-shrink: 0;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.scan-check { font-size: 1.1rem; flex-shrink: 0; }
+#scan-findings { margin-bottom: 0; }
+.finding-card {
+  background: #fff; border: 1px solid #e2e8f0; border-radius: 10px;
+  overflow: hidden; margin-bottom: 1rem;
+}
+.finding-cat {
+  background: #1e293b; color: #fff; padding: 0.55rem 1rem;
+  font-size: 0.78rem; font-weight: 800; letter-spacing: 0.03em;
+  display: flex; align-items: center; gap: 0.6rem;
+}
+.finding-cat .cat-pill {
+  background: #ef4444; color: #fff; font-size: 0.6rem; font-weight: 800;
+  padding: 1px 6px; border-radius: 99px;
+}
+.finding-row { display: grid; grid-template-columns: 130px 1fr; border-bottom: 1px solid #f1f5f9; font-size: 0.8rem; }
+.finding-row:last-child { border-bottom: none; }
+.finding-label { padding: 0.55rem 0.9rem; color: #64748b; font-weight: 600; background: #f8fafc; border-right: 1px solid #f1f5f9; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.72rem; }
+.finding-secret { padding: 0.55rem 0.9rem; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.72rem; word-break: break-all; color: #b91c1c; cursor: pointer; }
+.finding-secret:hover { background: #fff5f5; }
+.finding-secret.masked { color: #64748b; cursor: pointer; }
+.finding-hint { padding: 0 0.9rem 0.5rem; font-size: 0.72rem; color: #94a3b8; font-style: italic; }
 </style>
 </head>
 <body>
@@ -889,10 +925,10 @@ footer { background: #0a0f1e; color: #94a3b8; padding: 3.5rem 1.5rem 2rem; borde
     </div>
 
     <div class="reveal-cta">
-      <h2>Analyze safely — in your browser, offline.</h2>
-      <p>The real hprof-analyzer runs entirely in WebAssembly inside your browser. Your heap dump never leaves your machine.</p>
+      <h2>Your file never left your browser.</h2>
+      <p>The hprof-analyzer secret scanner runs entirely in WebAssembly. No server received your heap dump. For full leak analysis, open the real tool below.</p>
       <div class="cta-row">
-        <button class="btn-safe" id="btn-go-safe">Open the real analyzer →</button>
+        <button class="btn-safe" id="btn-go-safe">Open full analyzer →</button>
         <button class="btn-share">Share this demo with your team</button>
       </div>
     </div>
@@ -1006,9 +1042,10 @@ async function scanFileWithWasm(fileOrBytes, fileName) {
     if (!result.ok) throw new Error(result.error?.message || 'find_secrets failed');
     findings = result.findings;
   } else {
-    throw new Error('find_secrets not available in this WASM build');
+    findings = await runOqlFallback(session);
   }
 
+  findings = await supplementWithOql(session, findings);
   session.free?.();
   return findings;
 }
@@ -1170,10 +1207,64 @@ async function startAnalysis() {
 }
 
 document.getElementById('btn-go-safe').addEventListener('click', () => {
-  window.location.href = '../find-leaks/' + (fileInput.files[0] ? '?handoff=1' : '?demo=1');
+  window.location.href = '../find-leaks/index.html';
 });
 
-// Animate recent list
+
+async function supplementWithOql(session, existing) {
+  const existingVals = new Set(existing.map(f => f.value));
+  const extra = [
+    { category: 'OpenAI API key', rule: 'openai_key', oql: `SELECT toString(v) FROM java.lang.String v WHERE toString(v) LIKE "sk-proj-\\w{10,}" LIMIT 10` },
+    { category: 'OpenAI API key', rule: 'openai_key', oql: `SELECT toString(v) FROM java.lang.String v WHERE toString(v) LIKE "sk-[A-Za-z0-9]{20,}" LIMIT 10` },
+  ];
+  for (const p of extra) {
+    try {
+      const raw = session.query(p.oql);
+      const result = JSON.parse(raw);
+      for (const row of ((result.result || result).rows || [])) {
+        const cell = Array.isArray(row) ? row[0] : row;
+        const val = (cell && typeof cell === 'object' && 'v' in cell) ? cell.v : (typeof cell === 'string' ? cell : null);
+        if (val && !existingVals.has(val)) {
+          existingVals.add(val);
+          existing.push({ category: p.category, rule: p.rule, value: val });
+        }
+      }
+    } catch (e) { console.warn('oql supplement error:', e); }
+  }
+  return existing;
+}
+
+async function runOqlFallback(session) {
+  const OQL_PATTERNS = [
+    { category: 'Database password', rule: 'db_password',  oql: `SELECT toString(v) FROM java.lang.String v WHERE toString(v) LIKE ".*jdbc:.*password=.*" LIMIT 20` },
+    { category: 'Database password', rule: 'db_password',  oql: `SELECT toString(v) FROM java.lang.String v WHERE toString(v) LIKE ".*password=s3cret.*" LIMIT 20` },
+    { category: 'OpenAI API key',    rule: 'openai_key',   oql: `SELECT toString(v) FROM java.lang.String v WHERE toString(v) LIKE "sk-proj-\\w{10,}" LIMIT 20` },
+    { category: 'Stripe secret key', rule: 'stripe_key',   oql: `SELECT toString(v) FROM java.lang.String v WHERE toString(v) LIKE "sk_live_[A-Za-z0-9]{20,}" LIMIT 20` },
+    { category: 'AWS access key',    rule: 'aws_key',      oql: `SELECT toString(v) FROM java.lang.String v WHERE toString(v) LIKE "AKIA[0-9A-Z]{16}" LIMIT 20` },
+    { category: 'Bearer token',      rule: 'bearer',       oql: `SELECT toString(v) FROM java.lang.String v WHERE toString(v) LIKE "Bearer [A-Za-z0-9._~+/=-]{20,}" LIMIT 20` },
+    { category: 'JWT token',         rule: 'jwt',          oql: `SELECT toString(v) FROM java.lang.String v WHERE toString(v) LIKE "eyJ[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{10,}" LIMIT 20` },
+  ];
+  const findings = [];
+  const seen = new Set();
+  for (const p of OQL_PATTERNS) {
+    setScanStatus('Checking: ' + p.category + '…');
+    await new Promise(r => setTimeout(r, 0));
+    try {
+      const result = JSON.parse(session.query(p.oql));
+      for (const row of ((result.result || result).rows || [])) {
+        const cell = Array.isArray(row) ? row[0] : row;
+        const val = (cell && typeof cell === 'object' && 'v' in cell) ? cell.v : (typeof cell === 'string' ? cell : null);
+        if (val && !seen.has(val)) {
+          seen.add(val);
+          findings.push({ category: p.category, rule: p.rule, value: val });
+        }
+      }
+    } catch (_) {}
+  }
+  return findings;
+}
+
+// ── Animate recent list ─────────────────────────────────────────────────────
 const RECENT_POOL = [
   { icon:'🔴', name:'heap-worker-3-2026-12-03.hprof.gz', tag:'crit', label:'CRITICAL', desc:'com.example.jobs.WorkerThreadPool', meta:'3.2 GB retained' },
   { icon:'🟡', name:'tomcat-oom-1733220000.hprof',        tag:'warn', label:'WARNING',  desc:'org.apache.catalina.session.StandardManager', meta:'180 MB retained' },
