@@ -242,15 +242,22 @@ fn version_gt(tag: &str, current: &str) -> bool {
 fn format_release_summary(r: &Result<ReleaseInfo, String>) -> String {
     match r {
         Ok(info) => {
-            // Show first non-empty content line from the body (skip headers/blanks).
+            // Show first non-empty content line from the body (skip headers/blanks/fences).
+            let mut in_fence = false;
             let preview = info
                 .body
                 .lines()
                 .map(str::trim)
                 .find(|l| {
+                    if l.starts_with("```") {
+                        in_fence = !in_fence;
+                        return false;
+                    }
+                    if in_fence {
+                        return false;
+                    }
                     !l.is_empty()
                         && !l.starts_with('#')
-                        && !l.starts_with("```")
                         && !l.starts_with('`')
                         && !l.starts_with("---")
                 })
