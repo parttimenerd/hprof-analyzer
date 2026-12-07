@@ -1944,7 +1944,7 @@ fn can_run_from_subquery_projected_rows(q: &Query) -> bool {
                 branches
                     .iter()
                     .all(|(p, t)| pred_is_row_pred(p) && expr_is_row_expr(t))
-                    && else_.as_ref().map_or(true, |e| expr_is_row_expr(e))
+                    && else_.as_ref().is_none_or(|e| expr_is_row_expr(e))
             }
             Expr::Coalesce(args) => args.iter().all(expr_is_row_expr),
             Expr::NullIf { lhs, rhs } => expr_is_row_expr(lhs) && expr_is_row_expr(rhs),
@@ -1973,28 +1973,24 @@ fn can_run_from_subquery_projected_rows(q: &Query) -> bool {
             SelectItem::Attr(a) => attr_is_row_attr(a),
             SelectItem::Expr(e) => expr_is_row_expr(e),
             SelectItem::Aggregate { arg, filter, .. } => {
-                select_item_is_row_item(arg)
-                    && filter.as_ref().map_or(true, pred_is_row_pred)
+                select_item_is_row_item(arg) && filter.as_ref().is_none_or(pred_is_row_pred)
             }
             SelectItem::Window { arg, over, .. } => {
-                arg.as_ref().map_or(true, |e| expr_is_row_expr(e))
+                arg.as_ref().is_none_or(|e| expr_is_row_expr(e))
                     && over.partition_by.iter().all(expr_is_row_expr)
                     && over.order_by.iter().all(|(e, _)| expr_is_row_expr(e))
             }
-            SelectItem::Path { .. }
-            | SelectItem::ToString(_)
-            | SelectItem::Jsonify { .. } => false,
+            SelectItem::Path { .. } | SelectItem::ToString(_) | SelectItem::Jsonify { .. } => false,
         }
     }
 
     q.select.iter().all(select_item_is_row_item)
-        && q.where_.as_ref().map_or(true, pred_is_row_pred)
+        && q.where_.as_ref().is_none_or(pred_is_row_pred)
         && q.group_by.iter().all(expr_is_row_expr)
-        && q.having.as_ref().map_or(true, pred_is_row_pred)
-        && q
-            .order_by
+        && q.having.as_ref().is_none_or(pred_is_row_pred)
+        && q.order_by
             .as_ref()
-            .map_or(true, |ob| ob.keys.iter().all(|(e, _)| expr_is_row_expr(e)))
+            .is_none_or(|ob| ob.keys.iter().all(|(e, _)| expr_is_row_expr(e)))
 }
 
 fn query_value_to_value(v: &QueryValue) -> crate::query::ast::Value {
@@ -2018,10 +2014,7 @@ fn run_from_subquery_projected_rows(
 
     if let Some(err) = &inner_result.error {
         return QueryResult {
-            name: outer_q
-                .from
-                .class_name()
-                .to_string(),
+            name: outer_q.from.class_name().to_string(),
             oql: String::new(),
             columns: Vec::new(),
             rows: Vec::new(),
@@ -2034,7 +2027,11 @@ fn run_from_subquery_projected_rows(
         };
     }
 
-    let columns: Vec<String> = inner_result.columns.iter().map(|c| c.name.clone()).collect();
+    let columns: Vec<String> = inner_result
+        .columns
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
     let value_rows: Vec<Vec<crate::query::ast::Value>> = inner_result
         .rows
         .iter()
@@ -2443,9 +2440,7 @@ fn eval_pred_on_row_with_sets(
         Predicate::InSubquery { lhs, .. } => {
             let idx = *in_cursor;
             *in_cursor += 1;
-            let Some(set) = in_sets.get(idx) else {
-                return None;
-            };
+            let set = in_sets.get(idx)?;
             // Resolve the LHS column value.
             let lhs_val = match lhs {
                 Attr::Field(f) => {
@@ -3068,7 +3063,8 @@ pub fn run_single_dump(
             )
             .dfn
         });
-        let mut inner_simple_results = crate::query::stage_runner::resume_without_late_ctx(inner_state);
+        let mut inner_simple_results =
+            crate::query::stage_runner::resume_without_late_ctx(inner_state);
 
         // Prune inner results to GC-reachable objects (MAT parity), keyed by the
         // scan-captured source dense index — same mechanism as the outer/fast paths.
@@ -4322,9 +4318,9 @@ impl ReplCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::model::QueryColumn;
     use crate::query::parse::parse;
     use crate::query::plan::plan_query;
-    use crate::query::model::QueryColumn;
 
     /// Parse+plan+optimize an OQL string exactly as the REPL's `run_one` does,
     /// so plans match the scan path bit-for-bit.
@@ -4550,8 +4546,9 @@ mod tests {
         let cache = ReplCache::build(&crate::source::HprofSource::from(path), true).expect("cache");
 
         let (q_all, plan_all) = parse_plan_opt("SELECT COUNT(*) FROM java.lang.String");
-        let (q_obj, plan_obj) =
-            parse_plan_opt("SELECT COUNT(*) FROM java.lang.String s WHERE s INSTANCEOF java.lang.Object");
+        let (q_obj, plan_obj) = parse_plan_opt(
+            "SELECT COUNT(*) FROM java.lang.String s WHERE s INSTANCEOF java.lang.Object",
+        );
 
         let all_out = run_resident_only(&cache, &[(q_all, plan_all)], true).expect("all run");
         let obj_out = run_resident_only(&cache, &[(q_obj, plan_obj)], true).expect("obj run");
@@ -4873,10 +4870,16 @@ mod tests {
             "SELECT @objectId, @retainedHeapSize, ROW_NUMBER() OVER (ORDER BY @retainedHeapSize DESC) AS rn FROM java.lang.String LIMIT 5",
         );
         assert!(
-            matches!(q.select.get(2), Some(crate::query::ast::SelectItem::Window { .. })),
+            matches!(
+                q.select.get(2),
+                Some(crate::query::ast::SelectItem::Window { .. })
+            ),
             "expected third SELECT item to be a window function"
         );
-        assert!(plan.needs.retained, "query must route through retained phase");
+        assert!(
+            plan.needs.retained,
+            "query must route through retained phase"
+        );
         assert!(
             !matches!(plan.kind, crate::query::plan::StageKind::GroupBy),
             "query should not route through GroupBy stage"

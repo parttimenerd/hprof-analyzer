@@ -25,14 +25,12 @@ fn inner_subquery_needs_full_pipeline(plan: &crate::query::plan::QueryPlan) -> b
     plan.from_subplan
         .as_deref()
         .is_some_and(|p| plan_needs_full_pipeline(p) || inner_subquery_needs_full_pipeline(p))
-        || plan
-            .in_subplans
-            .iter()
-            .any(|p| plan_needs_full_pipeline(&p.plan) || inner_subquery_needs_full_pipeline(&p.plan))
-        || plan
-            .exists_subplans
-            .iter()
-            .any(|p| plan_needs_full_pipeline(&p.plan) || inner_subquery_needs_full_pipeline(&p.plan))
+        || plan.in_subplans.iter().any(|p| {
+            plan_needs_full_pipeline(&p.plan) || inner_subquery_needs_full_pipeline(&p.plan)
+        })
+        || plan.exists_subplans.iter().any(|p| {
+            plan_needs_full_pipeline(&p.plan) || inner_subquery_needs_full_pipeline(&p.plan)
+        })
 }
 
 /// Server-side parse→plan→optimize→run. Returns a serde_json::Value that is

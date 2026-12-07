@@ -2690,10 +2690,7 @@ pub fn validate_fields(q: &Query, schema: &dyn FieldSchema) -> Result<(), QueryE
             continue;
         }
         if !known.iter().any(|f| f == bare) {
-            let is_select_alias = q
-                .select_aliases
-                .iter()
-                .any(|a| a.as_deref() == Some(bare));
+            let is_select_alias = q.select_aliases.iter().any(|a| a.as_deref() == Some(bare));
             if is_select_alias {
                 return Err(QueryError(format!(
                     "`{bare}` is a SELECT alias, not a heap field on {class}; \
@@ -3309,9 +3306,7 @@ impl QueryPlan {
         let stage_label = match self.kind {
             StageKind::HistogramOnly => "class histogram scan (fast)",
             StageKind::SingleScan => "object scan (class-filtered unless FROM INSTANCEOF)",
-            StageKind::GroupBy => {
-                "object scan (class-filtered unless FROM INSTANCEOF) + GROUP BY"
-            }
+            StageKind::GroupBy => "object scan (class-filtered unless FROM INSTANCEOF) + GROUP BY",
             StageKind::CountFromSubquery => "COUNT(*) over inner subquery (no outer scan)",
             StageKind::VirtualTable => "virtual table materialization (no heap scan)",
         };
@@ -5635,7 +5630,8 @@ mod tests {
         let err = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP)
             .expect_err("mixed aggregate/non-aggregate SELECT without GROUP BY must error");
         assert!(
-            err.0.to_lowercase().contains("group by") || err.0.to_lowercase().contains("non-aggregate"),
+            err.0.to_lowercase().contains("group by")
+                || err.0.to_lowercase().contains("non-aggregate"),
             "error should explain GROUP BY requirement, got: {}",
             err.0
         );

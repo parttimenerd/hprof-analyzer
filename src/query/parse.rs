@@ -2197,8 +2197,7 @@ fn normalize_query_ref_paths(q: &mut Query) {
 /// Resolution is left-to-right: only aliases defined by earlier SELECT items are
 /// visible. This keeps behavior deterministic and avoids forward-reference cycles.
 fn rewrite_same_select_alias_exprs(q: &mut Query) {
-    let mut alias_exprs: std::collections::HashMap<String, Expr> =
-        std::collections::HashMap::new();
+    let mut alias_exprs: std::collections::HashMap<String, Expr> = std::collections::HashMap::new();
     for (i, item) in q.select.iter_mut().enumerate() {
         rewrite_alias_refs_in_select_item(item, &alias_exprs);
         if let Some(alias) = q.select_aliases.get(i).and_then(|a| a.as_ref()) {
@@ -2331,10 +2330,8 @@ fn rewrite_alias_refs_in_attr(
             }
         }
         Attr::Field(name) => {
-            if let Some(repl) = alias_exprs.get(name) {
-                if let Expr::Attr(a) = repl {
-                    *attr = a.clone();
-                }
+            if let Some(Expr::Attr(a)) = alias_exprs.get(name) {
+                *attr = a.clone();
             }
         }
         _ => {}
@@ -7322,7 +7319,10 @@ mod tests {
         assert_eq!(q.select_aliases[0].as_deref(), Some("ret"));
         assert_eq!(q.select_aliases[1].as_deref(), Some("overhead"));
         let SelectItem::Expr(e) = &q.select[1] else {
-            panic!("expected expression in second select item, got: {:?}", q.select[1]);
+            panic!(
+                "expected expression in second select item, got: {:?}",
+                q.select[1]
+            );
         };
         let Expr::Binary { lhs, .. } = e.as_ref() else {
             panic!("expected binary expression, got: {e:?}");

@@ -2564,9 +2564,7 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
                             AggFunc::Avg
                             | AggFunc::Percentile(_)
                             | AggFunc::Median
-                            | AggFunc::Stddev => {
-                                QueryValue::Int(0)
-                            }
+                            | AggFunc::Stddev => QueryValue::Int(0),
                         };
                         (start, 0u64)
                     }
@@ -6128,7 +6126,10 @@ mod arith_late_tests {
     fn eval_late_pred_multi_instanceof_matches_superclass_chain() {
         let p = Predicate::InstanceOf("java.lang.Object".to_string());
         // class row 0: Object (root), row 1: String (super=Object)
-        let class_names = vec!["java.lang.Object".to_string(), "java.lang.String".to_string()];
+        let class_names = vec![
+            "java.lang.Object".to_string(),
+            "java.lang.String".to_string(),
+        ];
         let class_super_idx = vec![u32::MAX, 0u32];
         let class_idx = vec![1u32]; // object 0 is String
         let retained = [0u64];

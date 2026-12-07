@@ -631,12 +631,12 @@ pub(crate) fn eval_agg_arg_shallow_only(item: &SelectItem, shallow: u32) -> Opti
             AggFunc::Count => Some(QueryValue::Int(1)), // contributes 1 per object
             AggFunc::Sum | AggFunc::Avg | AggFunc::Stddev | AggFunc::Min | AggFunc::Max => {
                 match arg.as_ref() {
-                SelectItem::Star => None, // COUNT(*) is handled above; SUM(*) is invalid
-                SelectItem::Attr(crate::query::ast::Attr::UsedHeapSize) => {
-                    Some(QueryValue::Int(shallow as i64))
-                }
-                SelectItem::Expr(e) => eval_expr_shallow(e, shallow),
-                _ => None, // field read or complex item — unsupported
+                    SelectItem::Star => None, // COUNT(*) is handled above; SUM(*) is invalid
+                    SelectItem::Attr(crate::query::ast::Attr::UsedHeapSize) => {
+                        Some(QueryValue::Int(shallow as i64))
+                    }
+                    SelectItem::Expr(e) => eval_expr_shallow(e, shallow),
+                    _ => None, // field read or complex item — unsupported
                 }
             }
             AggFunc::Percentile(_) | AggFunc::Median | AggFunc::CountDistinct => None,

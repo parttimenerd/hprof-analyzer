@@ -873,36 +873,36 @@ pub fn inspect(sess: &CachedSession, index: u64) -> Result<serde_json::Value, He
         .filter(|&o| o != 0);
 
     if let Some(offset) = offset_opt {
-            let path = &sess.dump_path;
-            let id_size = sess.pass1.id_size as usize;
-            let cm = &sess.pass1.class_map;
-            let st = &sess.pass1.strings;
-            let fields_result = if crate::objread::is_gz_path(path) && sess.cache.has_gz_index() {
-                crate::objread::open_for_offset(path, &sess.cache, offset)
-                    .ok()
-                    .and_then(|mut r| {
-                        crate::objread::read_instance_via(r.as_mut(), offset, cm, st, id_size)
-                            .ok()
-                            .flatten()
+        let path = &sess.dump_path;
+        let id_size = sess.pass1.id_size as usize;
+        let cm = &sess.pass1.class_map;
+        let st = &sess.pass1.strings;
+        let fields_result = if crate::objread::is_gz_path(path) && sess.cache.has_gz_index() {
+            crate::objread::open_for_offset(path, &sess.cache, offset)
+                .ok()
+                .and_then(|mut r| {
+                    crate::objread::read_instance_via(r.as_mut(), offset, cm, st, id_size)
+                        .ok()
+                        .flatten()
+                })
+        } else {
+            crate::objread::read_instance_at(path, offset, cm, st, id_size)
+                .ok()
+                .flatten()
+        };
+        if let Some((_, _, fields)) = fields_result {
+            let fj: Vec<serde_json::Value> = fields
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "class": f.owner,
+                        "name": f.name,
+                        "value": field_value_to_json(&f.value),
                     })
-            } else {
-                crate::objread::read_instance_at(path, offset, cm, st, id_size)
-                    .ok()
-                    .flatten()
-            };
-            if let Some((_, _, fields)) = fields_result {
-                let fj: Vec<serde_json::Value> = fields
-                    .iter()
-                    .map(|f| {
-                        serde_json::json!({
-                            "class": f.owner,
-                            "name": f.name,
-                            "value": field_value_to_json(&f.value),
-                        })
-                    })
-                    .collect();
-                obj["fields"] = serde_json::json!(fj);
-            }
+                })
+                .collect();
+            obj["fields"] = serde_json::json!(fj);
+        }
     }
 
     // ── Inbound references (requires graph cache) ────────────────────────
@@ -2266,12 +2266,19 @@ mod tests {
 
     #[test]
     fn missing_exact_from_class_name_reports_unknown_exact_class() {
-        let known = vec!["java.lang.String".to_string(), "java.lang.Object".to_string()];
+        let known = vec![
+            "java.lang.String".to_string(),
+            "java.lang.Object".to_string(),
+        ];
         let miss = super::missing_exact_from_class_name("SELECT * FROM com.nope.Missing", &known);
         assert_eq!(miss, Some("com.nope.Missing".to_string()));
 
-        let present = super::missing_exact_from_class_name("SELECT * FROM java.lang.String", &known);
-        assert!(present.is_none(), "known exact class must not be reported missing");
+        let present =
+            super::missing_exact_from_class_name("SELECT * FROM java.lang.String", &known);
+        assert!(
+            present.is_none(),
+            "known exact class must not be reported missing"
+        );
 
         let instanceof = super::missing_exact_from_class_name(
             "SELECT * FROM INSTANCEOF com.nope.Missing",
