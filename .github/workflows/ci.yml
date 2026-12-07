@@ -67,6 +67,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Install mold linker
+        run: sudo apt-get install -y mold
+
       - name: Format check
         run: cargo fmt --all -- --check
 
@@ -282,6 +285,9 @@ jobs:
         with:
           key: x86_64-unknown-linux-gnu
 
+      - name: Install mold linker
+        run: sudo apt-get install -y mold
+
       - name: Download hprof-analyzer binary
         uses: actions/download-artifact@v8
         with:
@@ -360,6 +366,10 @@ jobs:
           done
           echo "apt-get failed after 3 attempts" >&2
           exit 1
+
+      - name: Install mold linker (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y mold
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
