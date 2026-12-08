@@ -21,6 +21,12 @@
 //!   BUG-4  biggest_classes only counted top-level dominator instances
 //!   BUG-5  Holder breakdown broken for non-top-level classes (cascades from BUG-4)
 //!   BUG-6  Golden JSON fixture stale (biggest_classes empty)
+//!   BUG-26 LOAD_CLASS with extra trailing bytes desyncs the stream
+//!   BUG-27 STACK_FRAME with extra trailing bytes desyncs the stream
+//!   BUG-28 STACK_TRACE with extra trailing bytes desyncs the stream
+//!   BUG-4  biggest_classes only counted top-level dominator instances
+//!   BUG-5  Holder breakdown broken for non-top-level classes (cascades from BUG-4)
+//!   BUG-6  Golden JSON fixture stale (biggest_classes empty)
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -1327,4 +1333,99 @@ fn bug25_no_heap_dump_end_marker_no_panic() {
     // File ends here — no HEAP_DUMP_END (0x2C) record.
 
     assert_no_panic(bytes, "bug25_no_heap_dump_end");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-26: LOAD_CLASS record with extra trailing bytes desyncs the stream
+// ---------------------------------------------------------------------------
+// A future format version or a corrupt writer might emit a LOAD_CLASS record
+// whose declared `length` is larger than the fixed 8+2*id_size payload.
+// Without skipping the surplus bytes the next record's tag is read from
+// mid-payload, causing silent mis-parsing.
+#[test]
+fn bug26_load_class_extra_bytes_no_desync() {
+    let cls: u64 = 0x2001;
+    let obj_a: u64 = 0x1001;
+
+    // Build a valid LOAD_CLASS body, then append 4 extra bytes.
+    let mut lc_body = Vec::new();
+    lc_body.extend_from_slice(&1u32.to_be_bytes()); // serial
+    lc_body.extend_from_slice(&cls.to_be_bytes()); // class_id (8-byte id)
+    lc_body.extend_from_slice(&0u32.to_be_bytes()); // stack_serial
+    lc_body.extend_from_slice(&0x9002u64.to_be_bytes()); // name_id
+    lc_body.extend_from_slice(&0xDEAD_BEEFu32.to_be_bytes()); // 4 extra bytes
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, 0));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_record(0x02, &lc_body)); // LOAD_CLASS with surplus
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug26_load_class_extra_bytes");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-27: STACK_FRAME record with extra trailing bytes desyncs the stream
+// ---------------------------------------------------------------------------
+#[test]
+fn bug27_stack_frame_extra_bytes_no_desync() {
+    let cls: u64 = 0x2001;
+    let obj_a: u64 = 0x1001;
+
+    // Build a STACK_FRAME body: 4*id + 2*u4, then append extra bytes.
+    let mut sf_body = Vec::new();
+    sf_body.extend_from_slice(&0x0F01u64.to_be_bytes()); // frame_id
+    sf_body.extend_from_slice(&0x9100u64.to_be_bytes()); // method_name_id
+    sf_body.extend_from_slice(&0x9101u64.to_be_bytes()); // method_sig_id
+    sf_body.extend_from_slice(&0x9102u64.to_be_bytes()); // source_file_id
+    sf_body.extend_from_slice(&1u32.to_be_bytes()); // class_serial
+    sf_body.extend_from_slice(&42u32.to_be_bytes()); // line_number
+    sf_body.extend_from_slice(&0xCAFEu32.to_be_bytes()); // 4 extra bytes
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, 0));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_record(0x04, &sf_body)); // STACK_FRAME with surplus
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug27_stack_frame_extra_bytes");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-28: STACK_TRACE record with extra trailing bytes desyncs the stream
+// ---------------------------------------------------------------------------
+#[test]
+fn bug28_stack_trace_extra_bytes_no_desync() {
+    let cls: u64 = 0x2001;
+    let obj_a: u64 = 0x1001;
+
+    // Build a STACK_TRACE with 1 frame, then append extra bytes.
+    let mut st_body = Vec::new();
+    st_body.extend_from_slice(&7u32.to_be_bytes()); // stack_serial
+    st_body.extend_from_slice(&1u32.to_be_bytes()); // thread_serial
+    st_body.extend_from_slice(&1u32.to_be_bytes()); // num_frames = 1
+    st_body.extend_from_slice(&0x0F01u64.to_be_bytes()); // frame_id[0]
+    st_body.extend_from_slice(&0xABCDu32.to_be_bytes()); // 4 extra bytes
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, 0));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_record(0x05, &st_body)); // STACK_TRACE with surplus
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug28_stack_trace_extra_bytes");
 }

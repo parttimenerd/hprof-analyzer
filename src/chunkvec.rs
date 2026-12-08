@@ -62,32 +62,63 @@ impl ChunkU32 {
     }
 
     /// Store `val` at `idx` (shift/mask chunk lookup; hot scatter-fill path).
+    ///
+    /// # Panics
+    /// Panics with a descriptive message if `idx >= self.len()`.
     #[inline(always)]
     pub fn set(&mut self, idx: usize, val: u32) {
+        if idx >= self.total_len {
+            self.oob_panic("set", idx);
+        }
         let c = idx >> CHUNK_LOG;
         let o = idx & CHUNK_MASK;
         self.chunks[c][o] = val;
     }
 
-    /// Store `val` at `idx`, returning `false` if `idx` is out of bounds.
+    /// Store `val` at `idx`, returning `false` (without panicking) when
+    /// `idx` is out of bounds.  Callers that deal with potentially corrupt
+    /// heap dumps should prefer this over [`set`] so they can emit a
+    /// warning and continue instead of aborting.
     #[inline(always)]
     pub fn try_set(&mut self, idx: usize, val: u32) -> bool {
+        if idx >= self.total_len {
+            return false;
+        }
         let c = idx >> CHUNK_LOG;
         let o = idx & CHUNK_MASK;
-        if c < self.chunks.len() && o < self.chunks[c].len() {
-            self.chunks[c][o] = val;
-            true
-        } else {
-            false
-        }
+        self.chunks[c][o] = val;
+        true
     }
 
     /// Get the value at `idx`.
+    ///
+    /// # Panics
+    /// Panics with a descriptive message if `idx >= self.len()`.
     #[inline(always)]
     pub fn get(&self, idx: usize) -> u32 {
+        if idx >= self.total_len {
+            self.oob_panic("get", idx);
+        }
         let c = idx >> CHUNK_LOG;
         let o = idx & CHUNK_MASK;
         self.chunks[c][o]
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn oob_panic(&self, op: &str, idx: usize) -> ! {
+        panic!(
+            "ChunkU32::{op}: index {idx} out of bounds \
+             (total_len = {total}, chunks = {nc}, chunk_size = {cs}). \
+             This usually indicates a corrupt or truncated HPROF file \
+             where the edge count in pass-2b exceeds the count from \
+             pass-2a.",
+            op = op,
+            idx = idx,
+            total = self.total_len,
+            nc = self.chunks.len(),
+            cs = CHUNK_LEN,
+        );
     }
 
     /// Free every chunk whose slots are entirely below `boundary` (exclusive).

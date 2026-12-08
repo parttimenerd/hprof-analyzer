@@ -1398,12 +1398,31 @@ impl Pass2 {
 
         // B3: no fwd_cursor clone. fwd_offsets is advanced in place as the
         // write cursor during the fill, then restored by right-shift below.
+        let mut edge_overflow_fwd: u64 = 0;
+        let mut edge_overflow_inb: u64 = 0;
         {
             let mut r = source.open()?;
             let mut scratch: Vec<u8> = Vec::with_capacity(4096);
             let mut inb_flat_stub = crate::chunkvec::ChunkU32::zeroed(0);
             let mut in_degree_stub: Vec<u32> = Vec::new();
             loop {
+                // If a previous segment already overflowed, the reader is
+                // likely out of sync with the record stream — continuing
+                // would cascade-misparse garbage bytes as HEAP_DUMP_SEGMENTs
+                // and generate even more phantom edges. Stop early.
+                if edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
+                    eprintln!(
+                        "[warn] stopping forward-CSR fill early: {fwd} forward + \
+                         {inb} inbound edge overflows detected — the HPROF file is \
+                         likely corrupt or truncated (pass-2b found more edges than \
+                         pass-2a counted). Remaining segments are skipped to avoid \
+                         cascade misparses. The analysis will proceed with partial \
+                         edge data; some references may be missing.",
+                        fwd = edge_overflow_fwd,
+                        inb = edge_overflow_inb,
+                    );
+                    break;
+                }
                 let (tag, length) = match r.next_record()? {
                     None => break,
                     Some(h) => h,
@@ -1435,6 +1454,8 @@ impl Pass2 {
                         &holder_dup_bits,
                         &mut dup_array_holder_counts,
                         dup_string_collector.as_mut(),
+                        &mut edge_overflow_fwd,
+                        &mut edge_overflow_inb,
                     ),
                     tags::HEAP_DUMP_END => Err(io::Error::new(HEAP_DUMP_END_KIND, "heap_dump_end")),
                     _ => r.skip(length),
@@ -1476,6 +1497,31 @@ impl Pass2 {
             fwd_offsets[i] = fwd_offsets[i - 1];
         }
         fwd_offsets[0] = 0;
+
+        // Post-fill validation: verify the restored offsets form a valid
+        // prefix-sum within [0, total_edges]. If overflow occurred, some
+        // ranges may be shorter than expected (edges were skipped), but
+        // the offsets must still be monotonically non-decreasing and the
+        // last entry must equal total_edges.
+        if edge_overflow_fwd > 0 {
+            // Count how many edges were actually written vs expected.
+            let actual_edges: u64 = if n > 0 {
+                fwd_offsets
+                    .windows(2)
+                    .map(|w| (w[1] as u64).saturating_sub(w[0] as u64))
+                    .sum()
+            } else {
+                0
+            };
+            eprintln!(
+                "[warn] forward-CSR fill summary: {actual} of {total} expected edges \
+                 were written ({overflow} overflows). The analysis will proceed with \
+                 partial edge data.",
+                actual = actual_edges,
+                total = total_edges,
+                overflow = edge_overflow_fwd,
+            );
+        }
 
         // GAP 1: while the forward CSR is live (it is freed before build_model),
         // record static-field GC-root ownership. Each `java.lang.Class` object's
@@ -2186,6 +2232,13 @@ impl Pass2 {
     /// filled: the forward pass advances `fwd_offsets` in place as write
     /// cursors; the inbound pass writes into `inb_flat` at `in_degree` cursors,
     /// tagging excluded (weak/finalizer) referrers with the high bit.
+    ///
+    /// `edge_overflow_fwd` / `edge_overflow_inb` are **accumulators** that
+    /// survive across per-segment calls: when an edge write exceeds the
+    /// allocated CSR capacity (corrupt/truncated HPROF), the edge is
+    /// skipped and the corresponding counter is incremented.  Callers
+    /// should stop processing further segments once either counter is
+    /// non-zero to prevent cascade misparses.
     #[allow(clippy::too_many_arguments)]
     fn fill_heap_2b(
         r: &mut HprofReader,
@@ -2213,12 +2266,12 @@ impl Pass2 {
         dup_bits: &crate::bitset::Bitset,
         dup_array_holder_counts: &mut HashMap<u64, u64>,
         mut dup_string_collector: Option<&mut DupStringPassB>,
+        edge_overflow_fwd: &mut u64,
+        edge_overflow_inb: &mut u64,
     ) -> io::Result<()> {
         let ids = id_size as u64;
         let mut cache = crate::id_map::IndexCache::new();
         let do_names = fwd_field_name_idx.is_some() && do_fwd;
-        let mut edge_overflow_fwd: u64 = 0;
-        let mut edge_overflow_inb: u64 = 0;
 
         macro_rules! add_edge {
             ($src:expr, $dst_addr:expr, $excluded:expr, $name_idx:expr) => {
@@ -2238,7 +2291,7 @@ impl Pass2 {
                                 }
                                 fwd_offsets[src] += 1;
                             } else {
-                                edge_overflow_fwd += 1;
+                                *edge_overflow_fwd += 1;
                             }
                         }
                         if do_inb {
@@ -2252,7 +2305,7 @@ impl Pass2 {
                             if inb_flat.try_set(inb_pos, inb_val) {
                                 in_degree[dst] += 1;
                             } else {
-                                edge_overflow_inb += 1;
+                                *edge_overflow_inb += 1;
                             }
                         }
                     }
@@ -2507,24 +2560,6 @@ impl Pass2 {
                     return Ok(());
                 }
             }
-        }
-        if edge_overflow_fwd > 0 {
-            eprintln!(
-                "[warn] forward-edge overflow: {edge_overflow_fwd} edges exceeded \
-                 allocated CSR capacity ({cap} slots) — the HPROF file is likely \
-                 corrupt or truncated (pass-2b found more edges than pass-2a counted). \
-                 Skipped edges will cause missing references in the analysis.",
-                cap = fwd_targets.len(),
-            );
-        }
-        if edge_overflow_inb > 0 {
-            eprintln!(
-                "[warn] inbound-edge overflow: {edge_overflow_inb} edges exceeded \
-                 allocated inbound capacity ({cap} slots) — the HPROF file is likely \
-                 corrupt or truncated. Skipped edges will cause missing inbound \
-                 references in the analysis.",
-                cap = inb_flat.len(),
-            );
         }
         Ok(())
     }

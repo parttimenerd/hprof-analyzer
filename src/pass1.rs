@@ -254,6 +254,11 @@ impl Pass1 {
                     let name_id = r.id()?;
                     class_serial_to_addr.insert(serial, class_addr);
                     class_map.entry(class_addr).or_default().name_id = name_id;
+                    // Skip any extra bytes a future format version may add.
+                    let fixed = 8u64 + 2 * id_size as u64;
+                    if length > fixed {
+                        r.skip(length - fixed)?;
+                    }
                     Ok(())
                 }
                 tags::STACK_FRAME => {
@@ -275,11 +280,16 @@ impl Pass1 {
                             line_number,
                         },
                     );
+                    // Skip any extra bytes a future format version may add.
+                    let fixed = 8u64 + 4 * id_size as u64;
+                    if length > fixed {
+                        r.skip(length - fixed)?;
+                    }
                     Ok(())
                 }
                 tags::STACK_TRACE => {
                     stack_trace_records += 1;
-                    // stack_serial(u4) + thread_serial(u4) + num_frames(u4)
+                    // serial(u4) + thread_serial(u4) + num_frames(u4)
                     // + frame_id[num_frames](id)
                     let stack_serial = r.u4()?;
                     let thread_serial = r.u4()?;
@@ -292,9 +302,16 @@ impl Pass1 {
                     for _ in 0..capped {
                         frames.push(r.id()?);
                     }
-                    // Skip frames beyond the cap to keep stream in sync.
-                    if actual > capped {
-                        r.skip(((actual - capped) as u64) * (id_size as u64))?;
+                    // Skip frames beyond the OOM cap, then skip any trailing
+                    // bytes beyond num_frames * id_size (future-format safety).
+                    let frames_read = capped as u64 * id_size as u64;
+                    let total_frames_bytes = (actual as u64).saturating_mul(id_size as u64);
+                    if total_frames_bytes > frames_read {
+                        r.skip(total_frames_bytes - frames_read)?;
+                    }
+                    let fixed = 12u64 + total_frames_bytes;
+                    if length > fixed {
+                        r.skip(length - fixed)?;
                     }
                     stack_traces.insert(stack_serial, frames);
                     stack_trace_thread.insert(stack_serial, thread_serial);

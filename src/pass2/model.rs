@@ -1435,7 +1435,20 @@ impl InboundBuilder {
             let mut scratch: Vec<u8> = Vec::with_capacity(4096);
             let mut fwd_t_stub: crate::chunkvec::ChunkU32 = crate::chunkvec::ChunkU32::zeroed(0);
             let mut fwd_offsets_stub: Vec<u32> = Vec::new();
+            let mut edge_overflow_fwd: u64 = 0;
+            let mut edge_overflow_inb: u64 = 0;
             loop {
+                if edge_overflow_inb > 0 {
+                    eprintln!(
+                        "[warn] stopping inbound-CSR fill early: {inb} inbound edge \
+                         overflows detected — the HPROF file is likely corrupt or \
+                         truncated. Remaining segments are skipped to avoid cascade \
+                         misparses. The analysis will proceed with partial inbound \
+                         edge data; some inbound references may be missing.",
+                        inb = edge_overflow_inb,
+                    );
+                    break;
+                }
                 let tag = match r.u1() {
                     Err(e) if e.kind() == ErrorKind::UnexpectedEof => break,
                     other => other?,
@@ -1478,6 +1491,8 @@ impl InboundBuilder {
                             &crate::bitset::Bitset::default(),
                             &mut std::collections::HashMap::new(),
                             None, // dup_string_collector: inbound pass skips Pass B
+                            &mut edge_overflow_fwd,
+                            &mut edge_overflow_inb,
                         )?;
                     }
                     tags::HEAP_DUMP_END => break,
