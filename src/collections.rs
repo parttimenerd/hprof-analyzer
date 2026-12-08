@@ -58,6 +58,116 @@ pub(crate) struct CollDesc {
     #[allow(dead_code)]
     pub(crate) nested_map_field: Option<(String, String)>,
     pub(crate) kind: CollKind,
+    /// How to derive the element count when there is no plain `int` size
+    /// field on the object itself (attached by [`size_rule_for`]).
+    pub(crate) size_rule: Option<SizeRule>,
+}
+
+/// Derivation of a collection's element count that needs another object (or a
+/// non-`int` field). Resolved after the scan, so record order does not matter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SizeRule {
+    /// Size of the collection referenced by `field` (wrappers: Properties.map,
+    /// Collections$Unmodifiable*.c, SetFromMap.m, ...). Per-object only — the
+    /// wrapped collection is already counted in the aggregate views.
+    Delegate {
+        field: &'static str,
+        owner: &'static str,
+    },
+    /// Length of the object array referenced by `field` (Arrays$ArrayList.a).
+    ArrayLen {
+        field: &'static str,
+        owner: &'static str,
+    },
+    /// `value` of the AtomicInteger/AtomicLong referenced by `field`
+    /// (LinkedBlockingQueue.count).
+    AtomicValue {
+        field: &'static str,
+        owner: &'static str,
+    },
+    /// Popcount of the `long` bitmask `field` (RegularEnumSet.elements).
+    BitCount {
+        field: &'static str,
+        owner: &'static str,
+    },
+    /// ConcurrentHashMap: `baseCount` + Σ `counterCells[i].value`.
+    ChmCount,
+}
+
+/// Size rules for built-in descriptors, by HPROF class name. Field layouts
+/// verified with `javap -p` on JDK 11, 21 and 26.
+fn size_rule_for(class_name: &str) -> Option<SizeRule> {
+    use SizeRule::*;
+    Some(match class_name {
+        "java/util/concurrent/ConcurrentHashMap" => ChmCount,
+        "java/util/Properties" => Delegate {
+            field: "map",
+            owner: "java/util/Properties",
+        },
+        "java/util/concurrent/ConcurrentHashMap$KeySetView" => Delegate {
+            field: "map",
+            owner: "java/util/concurrent/ConcurrentHashMap$CollectionView",
+        },
+        "java/util/Collections$SetFromMap" => Delegate {
+            field: "m",
+            owner: "java/util/Collections$SetFromMap",
+        },
+        "java/util/concurrent/CopyOnWriteArraySet" => Delegate {
+            field: "al",
+            owner: "java/util/concurrent/CopyOnWriteArraySet",
+        },
+        "java/util/concurrent/DelayQueue" => Delegate {
+            field: "q",
+            owner: "java/util/concurrent/DelayQueue",
+        },
+        n if n.starts_with("java/util/Collections$Unmodifiable") => {
+            if n.ends_with("Map") {
+                Delegate {
+                    field: "m",
+                    owner: "java/util/Collections$UnmodifiableMap",
+                }
+            } else {
+                Delegate {
+                    field: "c",
+                    owner: "java/util/Collections$UnmodifiableCollection",
+                }
+            }
+        }
+        n if n.starts_with("java/util/Collections$Synchronized") => {
+            if n.ends_with("Map") {
+                Delegate {
+                    field: "m",
+                    owner: "java/util/Collections$SynchronizedMap",
+                }
+            } else {
+                Delegate {
+                    field: "c",
+                    owner: "java/util/Collections$SynchronizedCollection",
+                }
+            }
+        }
+        "java/util/Arrays$ArrayList" => ArrayLen {
+            field: "a",
+            owner: "java/util/Arrays$ArrayList",
+        },
+        "java/util/concurrent/CopyOnWriteArrayList" => ArrayLen {
+            field: "array",
+            owner: "java/util/concurrent/CopyOnWriteArrayList",
+        },
+        "java/util/ImmutableCollections$ListN" => ArrayLen {
+            field: "elements",
+            owner: "java/util/ImmutableCollections$ListN",
+        },
+        "java/util/concurrent/LinkedBlockingQueue" => AtomicValue {
+            field: "count",
+            owner: "java/util/concurrent/LinkedBlockingQueue",
+        },
+        "java/util/RegularEnumSet" => BitCount {
+            field: "elements",
+            owner: "java/util/RegularEnumSet",
+        },
+        _ => return None,
+    })
 }
 
 /// Helper macro to construct a CollDesc with owned String fields.
@@ -75,6 +185,7 @@ macro_rules! cd {
             array_field: Some(($af.to_string(), $ao.to_string())),
             nested_map_field: Some(($nf.to_string(), $no.to_string())),
             kind: $kind,
+            size_rule: None,
         }
     };
     (
@@ -89,6 +200,7 @@ macro_rules! cd {
             array_field: Some(($af.to_string(), $ao.to_string())),
             nested_map_field: None,
             kind: $kind,
+            size_rule: None,
         }
     };
     (
@@ -102,6 +214,7 @@ macro_rules! cd {
             array_field: None,
             nested_map_field: None,
             kind: $kind,
+            size_rule: None,
         }
     };
     (
@@ -115,6 +228,7 @@ macro_rules! cd {
             array_field: Some(($af.to_string(), $ao.to_string())),
             nested_map_field: None,
             kind: $kind,
+            size_rule: None,
         }
     };
     (
@@ -128,6 +242,7 @@ macro_rules! cd {
             array_field: None,
             nested_map_field: Some(($nf.to_string(), $no.to_string())),
             kind: $kind,
+            size_rule: None,
         }
     };
     (
@@ -140,6 +255,7 @@ macro_rules! cd {
             array_field: None,
             nested_map_field: None,
             kind: $kind,
+            size_rule: None,
         }
     };
 }
@@ -147,6 +263,14 @@ macro_rules! cd {
 /// Return the built-in collection descriptors. HPROF class names use `/`
 /// separators (e.g. `java/util/HashMap`), matching `field_offset`'s expectation.
 pub(crate) fn builtin_coll_descs() -> Vec<CollDesc> {
+    let mut descs = builtin_coll_descs_table();
+    for d in &mut descs {
+        d.size_rule = size_rule_for(&d.class_name);
+    }
+    descs
+}
+
+fn builtin_coll_descs_table() -> Vec<CollDesc> {
     vec![
         // ── JDK ──────────────────────────────────────────────────────────────
         cd!("java/util/HashMap",
@@ -162,7 +286,8 @@ pub(crate) fn builtin_coll_descs() -> Vec<CollDesc> {
             size: ("count", "java/util/Hashtable"),
             arr:  ("table", "java/util/Hashtable"),
             CollKind::Map),
-        // size is not a plain field; approximate from non-null slots in scan 3.
+        // No plain size field: sized via SizeRule::ChmCount (baseCount + Σ
+        // counterCells); the fill ratio still uses non-null table slots.
         cd!("java/util/concurrent/ConcurrentHashMap",
             arr: ("table", "java/util/concurrent/ConcurrentHashMap"),
             CollKind::Map),
@@ -213,8 +338,8 @@ pub(crate) fn builtin_coll_descs() -> Vec<CollDesc> {
             size: ("count", "java/util/concurrent/ArrayBlockingQueue"),
             arr:  ("items", "java/util/concurrent/ArrayBlockingQueue"),
             CollKind::Queue),
-        // LinkedBlockingQueue.count is an AtomicInteger (object ref, not int);
-        // cannot be read as a plain size field — classify by type only.
+        // LinkedBlockingQueue.count is an AtomicInteger (object ref, not int):
+        // sized via SizeRule::AtomicValue.
         cd!("java/util/concurrent/LinkedBlockingQueue", CollKind::Queue),
         cd!(
             "java/util/concurrent/ConcurrentLinkedQueue",
@@ -267,6 +392,27 @@ pub(crate) fn builtin_coll_descs() -> Vec<CollDesc> {
         cd!("java/util/Collections$EmptyList", CollKind::List),
         cd!("java/util/Collections$EmptyMap", CollKind::Map),
         cd!("java/util/Collections$EmptySet", CollKind::Set),
+        // Wrappers / size-derived (see `size_rule_for`).
+        cd!("java/util/Properties", CollKind::Map),
+        cd!("java/util/Arrays$ArrayList", CollKind::List),
+        cd!("java/util/Collections$SetFromMap", CollKind::Set),
+        cd!("java/util/concurrent/CopyOnWriteArraySet", CollKind::Set),
+        cd!(
+            "java/util/concurrent/ConcurrentHashMap$KeySetView",
+            CollKind::Set
+        ),
+        cd!("java/util/concurrent/DelayQueue", CollKind::Queue),
+        cd!("java/util/RegularEnumSet", CollKind::Set),
+        cd!("java/util/JumboEnumSet",
+            size: ("size", "java/util/JumboEnumSet"),
+            CollKind::Set),
+        cd!("java/util/concurrent/LinkedBlockingDeque",
+            size: ("count", "java/util/concurrent/LinkedBlockingDeque"),
+            CollKind::Deque),
+        cd!("java/util/concurrent/PriorityBlockingQueue",
+            size: ("size", "java/util/concurrent/PriorityBlockingQueue"),
+            arr:  ("queue", "java/util/concurrent/PriorityBlockingQueue"),
+            CollKind::Queue),
         // Kotlin's standard collections (kotlin.collections.ArrayList / HashMap /
         // LinkedHashMap) are thin aliases for the JDK types and match via the
         // super-chain entries above — no dedicated rows are needed here.

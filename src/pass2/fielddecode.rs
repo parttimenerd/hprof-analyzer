@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    collections::{CollDesc, CollKind, match_coll_desc},
+    collections::{CollDesc, CollKind, SizeRule, match_coll_desc},
     id_map::IndexCache,
     pass1::Pass1,
     report::{
@@ -146,6 +146,16 @@ enum ClassRole {
         desc_idx: usize,
         size_off: Option<(u32, HprofType)>,
         array_off: Option<(u32, HprofType)>,
+        /// Derived-size rule with resolved field offsets (see `SizeRule`).
+        rule: Option<RuleOff>,
+    },
+    /// AtomicInteger / AtomicLong / ConcurrentHashMap$CounterCell: its `value`
+    /// is captured so derived collection sizes can be resolved after the scan.
+    ScalarHolder {
+        value_off: (u32, HprofType),
+        /// CounterCells are always captured (few); atomics are captured when
+        /// wanted or while under `SCALAR_EARLY_CAP`.
+        always: bool,
     },
     Reference {
         kind_idx: usize,
@@ -157,6 +167,95 @@ enum ClassRole {
         /// for non-TL-entry reference objects. Present only when `is_tl_entry`.
         tl_value_off: Option<(u32, HprofType)>,
     },
+}
+
+/// `SizeRule` with its field offsets resolved for one concrete class.
+#[derive(Clone, Copy, Debug)]
+enum RuleOff {
+    Delegate(u32),
+    ArrayLen(u32),
+    Atomic(u32),
+    BitCount(u32),
+    Chm { base: u32, cells: u32 },
+}
+
+/// A collection whose size is resolved in `finish()`.
+struct PendingSize {
+    coll_addr: u64,
+    class_id: u64,
+    kind: u8,
+    is_map: bool,
+    coll_shallow: u64,
+    rule: PendingRule,
+}
+
+enum PendingRule {
+    /// Size of the collection at this address (per-object only).
+    Delegate(u64),
+    /// Length of the object array at this address.
+    ArrayLen(u64),
+    /// `value` of the atomic at this address.
+    Atomic(u64),
+    /// `baseCount` + Σ value of the CounterCells in the array at `cells`.
+    Chm { base: i64, cells: u64 },
+}
+
+/// Collections awaiting a derived size (bounded; beyond it sizes stay unknown).
+const PENDING_CAP: usize = 1 << 21;
+/// Atomics captured before any collection asked for them (dump order is not
+/// guaranteed); bounds memory on heaps with millions of unrelated atomics.
+const SCALAR_EARLY_CAP: usize = 1 << 18;
+
+fn read_i64_at(blob: &[u8], off: u32) -> Option<i64> {
+    let o = off as usize;
+    let b = blob.get(o..o + 8)?;
+    Some(i64::from_be_bytes(b.try_into().ok()?))
+}
+
+fn read_i32_at(blob: &[u8], off: u32) -> Option<i32> {
+    let o = off as usize;
+    let b = blob.get(o..o + 4)?;
+    Some(i32::from_be_bytes(b.try_into().ok()?))
+}
+
+fn read_ref_at(blob: &[u8], off: u32, w: usize) -> Option<u64> {
+    let o = off as usize;
+    (o + w <= blob.len()).then(|| read_ref(&blob[o..], w))
+}
+
+/// Resolve a `SizeRule`'s fields for `class_id`; `None` if any field is
+/// missing or has an unexpected type (unknown layout → no derived size).
+fn resolve_rule(
+    r: SizeRule,
+    class_id: u64,
+    class_map: &HashMap<u64, crate::pass1::ClassInfo>,
+    strings: &HashMap<u64, String>,
+    w: usize,
+) -> Option<RuleOff> {
+    let off = |f: &str, o: &str, want: HprofType| {
+        field_offset(class_id, f, o, class_map, strings, w)
+            .filter(|&(_, t)| t == want)
+            .map(|(off, _)| off)
+    };
+    const CHM: &str = "java/util/concurrent/ConcurrentHashMap";
+    Some(match r {
+        SizeRule::Delegate { field, owner } => {
+            RuleOff::Delegate(off(field, owner, HprofType::Object)?)
+        }
+        SizeRule::ArrayLen { field, owner } => {
+            RuleOff::ArrayLen(off(field, owner, HprofType::Object)?)
+        }
+        SizeRule::AtomicValue { field, owner } => {
+            RuleOff::Atomic(off(field, owner, HprofType::Object)?)
+        }
+        SizeRule::BitCount { field, owner } => {
+            RuleOff::BitCount(off(field, owner, HprofType::Long)?)
+        }
+        SizeRule::ChmCount => RuleOff::Chm {
+            base: off("baseCount", CHM, HprofType::Long)?,
+            cells: off("counterCells", CHM, HprofType::Object)?,
+        },
+    })
 }
 
 /// Walk `class_id`'s super-chain (child-first) and return the first non-None
@@ -244,8 +343,26 @@ fn classify(
         // referent field missing → cannot decode; treat as plain.
         return ClassRole::Plain;
     }
+    if let Some(name) = class_map
+        .get(&class_id)
+        .and_then(|ci| strings.get(&ci.name_id))
+    {
+        let always = name == "java/util/concurrent/ConcurrentHashMap$CounterCell";
+        if always
+            || name == "java/util/concurrent/atomic/AtomicInteger"
+            || name == "java/util/concurrent/atomic/AtomicLong"
+        {
+            return match field_offset(class_id, "value", name, class_map, strings, obj_ref_width) {
+                Some(value_off) => ClassRole::ScalarHolder { value_off, always },
+                None => ClassRole::Plain,
+            };
+        }
+    }
     if let Some(desc_idx) = match_coll_desc(class_id, class_map, strings, descs) {
         let desc = &descs[desc_idx];
+        let rule = desc
+            .size_rule
+            .and_then(|r| resolve_rule(r, class_id, class_map, strings, obj_ref_width));
         let size_off = desc.size_field.as_ref().and_then(|(name, owner)| {
             field_offset(class_id, name, owner, class_map, strings, obj_ref_width)
         });
@@ -254,11 +371,12 @@ fn classify(
         });
         // Only track collections we can extract SOMETHING useful from (a size
         // for the size histogram, or a backing array for the fill ratio).
-        if size_off.is_some() || array_off.is_some() {
+        if size_off.is_some() || array_off.is_some() || rule.is_some() {
             return ClassRole::Collection {
                 desc_idx,
                 size_off,
                 array_off,
+                rule,
             };
         }
         return ClassRole::Plain;
@@ -839,6 +957,17 @@ pub(crate) struct FieldDecodeState {
     /// `coll_size_per_dense[i]` = element count if object `i` was seen as a
     /// collection with a resolvable `size` field; `u32::MAX` otherwise.
     coll_size_per_dense: Vec<u32>,
+    /// Collections whose element count is derived from another object;
+    /// resolved at the start of `finish()` (record order independent).
+    pending_sizes: Vec<PendingSize>,
+    /// addr → `value` of captured AtomicInteger/AtomicLong/CounterCell objects.
+    scalar_values: HashMap<u64, i64>,
+    /// Atomics referenced by a pending collection (captured beyond the cap).
+    wanted_scalars: std::collections::HashSet<u64>,
+    /// CounterCell[] array addr → its non-null element addresses.
+    counter_cell_arrays: HashMap<u64, Vec<u64>>,
+    /// array class id → is a `ConcurrentHashMap$CounterCell[]`.
+    counter_cell_class_cache: HashMap<u64, bool>,
 
     // Finalizer referent class tally (populated during scan, consumed in finish())
     /// True after the first on_instance call that attempted to resolve Finalizer.
@@ -936,6 +1065,11 @@ impl FieldDecodeState {
             obj_array_wanted_slots: HashMap::new(),
             obj_array_deferred_slots: HashMap::new(),
             coll_size_per_dense: Vec::new(),
+            pending_sizes: Vec::new(),
+            scalar_values: HashMap::new(),
+            wanted_scalars: std::collections::HashSet::new(),
+            counter_cell_arrays: HashMap::new(),
+            counter_cell_class_cache: HashMap::new(),
             finalizer_resolved: false,
             finalizer_class_addr_opt: None,
             finalizer_referent_off_opt: None,
@@ -1307,10 +1441,26 @@ impl FieldDecodeState {
             .or_insert_with(|| classify(class_id, class_map, strings, obj_ref_width, descs));
         match role {
             ClassRole::Plain => {}
+            ClassRole::ScalarHolder { value_off, always } => {
+                let v = match value_off.1 {
+                    HprofType::Int => read_i32_at(blob, value_off.0).map(i64::from),
+                    HprofType::Long => read_i64_at(blob, value_off.0),
+                    _ => None,
+                };
+                if let Some(v) = v {
+                    if always
+                        || self.wanted_scalars.contains(&addr)
+                        || self.scalar_values.len() < SCALAR_EARLY_CAP
+                    {
+                        self.scalar_values.insert(addr, v);
+                    }
+                }
+            }
             ClassRole::Collection {
                 desc_idx,
                 size_off,
                 array_off,
+                rule,
             } => {
                 let is_map = descs[desc_idx].kind == CollKind::Map;
                 let coll_shallow = self
@@ -1318,35 +1468,32 @@ impl FieldDecodeState {
                     .index_of(&p1.id_map, addr)
                     .map(|i| shallow[i] as u64)
                     .unwrap_or(0);
-                let size = size_off.and_then(|(off, ty)| read_int_field(blob, off, ty));
+                let kind = descs[desc_idx].kind.discriminant();
+                let mut size = size_off.and_then(|(off, ty)| read_int_field(blob, off, ty));
+                if size.is_none() {
+                    if let Some(r) = rule {
+                        size = self.note_size_rule(
+                            r,
+                            blob,
+                            addr,
+                            class_id,
+                            kind,
+                            is_map,
+                            coll_shallow,
+                        );
+                    }
+                }
                 if let Some(size) = size {
-                    // I5: a size-0 collection whose class is a known singleton
-                    // sentinel (`Collections.emptyList()`, `scala.Nil$`, …) is
-                    // an EXPECTED runtime constant, not pre-allocated waste.
-                    // Tally it separately so the empty-collection signal
-                    // doesn't claim the 70–80% sentinel share as app waste.
-                    let is_sentinel = size == 0
-                        && *self
-                            .sentinel_cache
-                            .entry(class_id)
-                            .or_insert_with(|| is_singleton_sentinel_class(class_id, p1));
-                    self.coll_size_acc.add(size, coll_shallow, is_sentinel);
-                    self.coll_total += 1;
-                    if is_map {
-                        self.map_total += 1;
-                    }
-                    let ks = &mut self.kind_stats[descs[desc_idx].kind.discriminant() as usize];
-                    ks.0 += 1;
-                    ks.1 += size;
-                    ks.2 += coll_shallow;
-                    ks.3 = ks.3.max(size);
-                    // Capture per-object size for @collectionSize OQL attribute.
-                    if let Some(cidx) = self.ic.index_of(&p1.id_map, addr) {
-                        if cidx >= self.coll_size_per_dense.len() {
-                            self.coll_size_per_dense.resize(cidx + 1, u32::MAX);
-                        }
-                        self.coll_size_per_dense[cidx] = size.try_into().unwrap_or(u32::MAX - 1);
-                    }
+                    self.record_coll_size(
+                        addr,
+                        class_id,
+                        kind,
+                        is_map,
+                        coll_shallow,
+                        size,
+                        true,
+                        p1,
+                    );
                 }
                 if collect_attribution {
                     if let Some(cidx) = self.ic.index_of(&p1.id_map, addr) {
@@ -1718,6 +1865,24 @@ impl FieldDecodeState {
         if count == 0 {
             return;
         }
+        let is_counter_cells = *self
+            .counter_cell_class_cache
+            .entry(array_class_id)
+            .or_insert_with(|| {
+                p1.class_map
+                    .get(&array_class_id)
+                    .and_then(|ci| p1.strings.get(&ci.name_id))
+                    .is_some_and(|n| n.contains("ConcurrentHashMap$CounterCell"))
+            });
+        if is_counter_cells {
+            let w = self.obj_ref_width;
+            let cells: Vec<u64> = elem_ref_bytes
+                .chunks_exact(w)
+                .map(|c| read_ref(c, w))
+                .filter(|&a| a != 0)
+                .collect();
+            self.counter_cell_arrays.insert(addr, cells);
+        }
         let collect_attribution = self.collect_attribution;
         let obj_ref_width = self.obj_ref_width;
         let mut non_null: u64 = 0;
@@ -1791,7 +1956,202 @@ impl FieldDecodeState {
         }
     }
 
+    /// Apply a derived-size rule at scan time: an immediate size for rules
+    /// that need only this object (BitCount), otherwise queue for `finish()`.
+    #[allow(clippy::too_many_arguments)]
+    fn note_size_rule(
+        &mut self,
+        r: RuleOff,
+        blob: &[u8],
+        addr: u64,
+        class_id: u64,
+        kind: u8,
+        is_map: bool,
+        coll_shallow: u64,
+    ) -> Option<u64> {
+        let w = self.obj_ref_width;
+        let rule = match r {
+            RuleOff::BitCount(off) => {
+                return read_i64_at(blob, off).map(|v| u64::from(v.count_ones()));
+            }
+            RuleOff::Delegate(off) => PendingRule::Delegate(read_ref_at(blob, off, w)?),
+            RuleOff::ArrayLen(off) => PendingRule::ArrayLen(read_ref_at(blob, off, w)?),
+            RuleOff::Atomic(off) => {
+                let a = read_ref_at(blob, off, w)?;
+                if a != 0 && self.pending_sizes.len() < PENDING_CAP {
+                    self.wanted_scalars.insert(a);
+                }
+                PendingRule::Atomic(a)
+            }
+            RuleOff::Chm { base, cells } => PendingRule::Chm {
+                base: read_i64_at(blob, base)?,
+                cells: read_ref_at(blob, cells, w)?,
+            },
+        };
+        if self.pending_sizes.len() < PENDING_CAP {
+            self.pending_sizes.push(PendingSize {
+                coll_addr: addr,
+                class_id,
+                kind,
+                is_map,
+                coll_shallow,
+                rule,
+            });
+        }
+        None
+    }
+
+    /// Record one collection's element count. `aggregate` = false records it
+    /// per object only (@collectionSize, container attribution): used for
+    /// wrappers, whose wrapped collection is already in the aggregate views.
+    #[allow(clippy::too_many_arguments)]
+    fn record_coll_size(
+        &mut self,
+        addr: u64,
+        class_id: u64,
+        kind: u8,
+        is_map: bool,
+        coll_shallow: u64,
+        size: u64,
+        aggregate: bool,
+        p1: &Pass1,
+    ) {
+        if aggregate {
+            // I5: a size-0 collection whose class is a known singleton
+            // sentinel (`Collections.emptyList()`, `scala.Nil$`, …) is
+            // an EXPECTED runtime constant, not pre-allocated waste.
+            // Tally it separately so the empty-collection signal
+            // doesn't claim the 70–80% sentinel share as app waste.
+            let is_sentinel = size == 0
+                && *self
+                    .sentinel_cache
+                    .entry(class_id)
+                    .or_insert_with(|| is_singleton_sentinel_class(class_id, p1));
+            self.coll_size_acc.add(size, coll_shallow, is_sentinel);
+            self.coll_total += 1;
+            if is_map {
+                self.map_total += 1;
+            }
+            let ks = &mut self.kind_stats[kind as usize];
+            ks.0 += 1;
+            ks.1 = ks.1.saturating_add(size);
+            ks.2 = ks.2.saturating_add(coll_shallow);
+            ks.3 = ks.3.max(size);
+        }
+        // Capture per-object size for @collectionSize OQL attribute.
+        if let Some(cidx) = self.ic.index_of(&p1.id_map, addr) {
+            if cidx >= self.coll_size_per_dense.len() {
+                self.coll_size_per_dense.resize(cidx + 1, u32::MAX);
+            }
+            self.coll_size_per_dense[cidx] = size.try_into().unwrap_or(u32::MAX - 1);
+        }
+        // Derived sizes arrive after the scan-time container record exists.
+        if let Some(rec) = self.container_records.get_mut(&addr) {
+            rec.elements = size;
+            if rec.capacity == 0 {
+                rec.capacity = size;
+            }
+        }
+    }
+
+    /// Resolve derived collection sizes queued during the scan.
+    fn resolve_pending_sizes(&mut self, p1: &Pass1) {
+        if self.pending_sizes.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_sizes);
+        let want_len: std::collections::HashSet<u64> = pending
+            .iter()
+            .filter_map(|p| match p.rule {
+                PendingRule::ArrayLen(a) => Some(a),
+                _ => None,
+            })
+            .collect();
+        let mut arr_len: HashMap<u64, u64> = HashMap::new();
+        if !want_len.is_empty() {
+            for &(a, _non_null, count) in &self.obj_array_raw_compact {
+                if want_len.contains(&a) {
+                    arr_len.insert(a, count);
+                }
+            }
+        }
+        let clamp = |v: i64| v.clamp(0, i32::MAX as i64) as u64;
+        let mut delegates: Vec<PendingSize> = Vec::new();
+        for p in pending {
+            let size = match p.rule {
+                PendingRule::Delegate(_) => {
+                    delegates.push(p);
+                    continue;
+                }
+                // A null backing array means an empty collection.
+                PendingRule::ArrayLen(0) => Some(0),
+                PendingRule::ArrayLen(a) => arr_len.get(&a).copied(),
+                PendingRule::Atomic(a) => self.scalar_values.get(&a).map(|&v| clamp(v)),
+                PendingRule::Chm { base, cells } => {
+                    let mut sum = base;
+                    if cells != 0 {
+                        if let Some(cs) = self.counter_cell_arrays.get(&cells) {
+                            for c in cs {
+                                sum = sum.saturating_add(*self.scalar_values.get(c).unwrap_or(&0));
+                            }
+                        }
+                    }
+                    Some(clamp(sum))
+                }
+            };
+            if let Some(size) = size {
+                self.record_coll_size(
+                    p.coll_addr,
+                    p.class_id,
+                    p.kind,
+                    p.is_map,
+                    p.coll_shallow,
+                    size,
+                    true,
+                    p1,
+                );
+            }
+        }
+        // Wrappers: chains (Properties → CHM, unmodifiable(synchronized(x)))
+        // resolve over a few rounds; a cycle or unknown target stays unsized.
+        for _ in 0..8 {
+            if delegates.is_empty() {
+                break;
+            }
+            let mut rest = Vec::new();
+            let before = delegates.len();
+            for p in delegates {
+                let PendingRule::Delegate(t) = p.rule else {
+                    unreachable!()
+                };
+                let tsize = self
+                    .ic
+                    .index_of(&p1.id_map, t)
+                    .and_then(|i| self.coll_size_per_dense.get(i).copied())
+                    .filter(|&v| v != u32::MAX);
+                match tsize {
+                    Some(sz) => self.record_coll_size(
+                        p.coll_addr,
+                        p.class_id,
+                        p.kind,
+                        p.is_map,
+                        p.coll_shallow,
+                        u64::from(sz),
+                        false,
+                        p1,
+                    ),
+                    None => rest.push(p),
+                }
+            }
+            delegates = rest;
+            if delegates.len() == before {
+                break;
+            }
+        }
+    }
+
     pub(crate) fn finish(mut self, p1: &Pass1) -> std::io::Result<FieldDecodeViews> {
+        self.resolve_pending_sizes(p1);
         let obj_ref_width = self.obj_ref_width;
         let collect_attribution = self.collect_attribution;
 
@@ -2448,6 +2808,7 @@ mod tests {
                 size_off,
                 array_off,
                 desc_idx,
+                ..
             } => {
                 assert_eq!(descs[desc_idx].class_name, "java/util/HashMap");
                 // size Int at offset 0; table Object at offset 4.
@@ -2468,6 +2829,7 @@ mod tests {
                 size_off,
                 array_off,
                 desc_idx,
+                ..
             } => {
                 assert_eq!(descs[desc_idx].class_name, "java/util/ArrayList");
                 assert_eq!(size_off, Some((0, HprofType::Int)));
@@ -2488,6 +2850,7 @@ mod tests {
                 size_off,
                 array_off,
                 desc_idx,
+                ..
             } => {
                 assert_eq!(descs[desc_idx].class_name, "java/util/ArrayList");
                 assert_eq!(descs[desc_idx].kind, CollKind::List);

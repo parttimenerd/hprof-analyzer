@@ -117,6 +117,7 @@ pub(crate) fn parse_toml_str(src: &str) -> Result<Vec<CollDesc>, String> {
             array_field,
             nested_map_field,
             kind,
+            size_rule: None,
         });
     }
     Ok(out)

@@ -375,44 +375,44 @@
           "wasted": 0
         }
       ],
-      "total": 6186,
+      "total": 6393,
       "tracked": 901
     },
     "collections_by_size": {
       "buckets": [
         {
-          "objects": 208,
-          "shallow": 9512,
+          "objects": 283,
+          "shallow": 12648,
           "upper_len": 1
         },
         {
-          "objects": 95,
-          "shallow": 3760,
+          "objects": 115,
+          "shallow": 4576,
           "upper_len": 2
         },
         {
-          "objects": 181,
-          "shallow": 6160,
+          "objects": 213,
+          "shallow": 7336,
           "upper_len": 4
         },
         {
-          "objects": 73,
-          "shallow": 2912,
+          "objects": 94,
+          "shallow": 3656,
           "upper_len": 8
         },
         {
-          "objects": 50,
-          "shallow": 2000,
+          "objects": 55,
+          "shallow": 2240,
           "upper_len": 16
         },
         {
-          "objects": 21,
-          "shallow": 720,
+          "objects": 38,
+          "shallow": 1728,
           "upper_len": 32
         },
         {
-          "objects": 12,
-          "shallow": 488,
+          "objects": 17,
+          "shallow": 808,
           "upper_len": 64
         },
         {
@@ -421,8 +421,8 @@
           "upper_len": 128
         },
         {
-          "objects": 6,
-          "shallow": 328,
+          "objects": 8,
+          "shallow": 456,
           "upper_len": 256
         },
         {
@@ -431,8 +431,8 @@
           "upper_len": 512
         },
         {
-          "objects": 3,
-          "shallow": 144,
+          "objects": 13,
+          "shallow": 744,
           "upper_len": 1024
         },
         {
@@ -446,9 +446,9 @@
           "upper_len": 4096
         }
       ],
-      "empty_count": 5522,
+      "empty_count": 5542,
       "singleton_sentinels": 1,
-      "tracked": 6186
+      "tracked": 6393
     },
     "constant_primitive_arrays": {
       "rows": [
@@ -1034,25 +1034,25 @@
     "kind_summary": {
       "kinds": [
         {
-          "count": 106,
+          "count": 197,
           "kind": "list",
-          "max_elements": 491,
-          "total_elements": 1300,
-          "total_shallow": 2544
+          "max_elements": 604,
+          "total_elements": 2197,
+          "total_shallow": 4728
         },
         {
-          "count": 5931,
+          "count": 6042,
           "kind": "map",
           "max_elements": 2889,
-          "total_elements": 11145,
-          "total_shallow": 373080
+          "total_elements": 18305,
+          "total_shallow": 380136
         },
         {
-          "count": 149,
+          "count": 154,
           "kind": "set",
           "max_elements": 1063,
-          "total_elements": 2688,
-          "total_shallow": 3576
+          "total_elements": 2697,
+          "total_shallow": 3736
         }
       ]
     },
@@ -1136,7 +1136,7 @@
           "wasted": 0
         }
       ],
-      "total": 5931,
+      "total": 6042,
       "tracked": 537
     },
     "top_obj_arrays": {
@@ -123984,7 +123984,7 @@
     {
       "anchor": "collections",
       "anchor_label": "Collections",
-      "detail": "5,522 of 6,186 tracked collections (89.3%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty.",
+      "detail": "5,542 of 6,393 tracked collections (86.7%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty.",
       "id": "empty-collection-cemetery",
       "severity": "info",
       "title": "Empty-Collection Cemetery"
@@ -124007,7 +124007,7 @@
   "waste_breakdown": [
     {
       "anchor": "collections",
-      "bytes": 441760,
+      "bytes": 443360,
       "category": "Collection Capacity",
       "rule_id": "empty-collection-cemetery",
       "title": "Empty-Collection Cemetery"
