@@ -1256,8 +1256,8 @@ impl Pass2 {
 
         // Add synthetic edge degrees to out_degree/in_degree
         for &(src, dst) in &synthetic_edges {
-            out_degree[src as usize] += 1;
-            in_degree[dst as usize] += 1;
+            out_degree[src as usize] = out_degree[src as usize].saturating_add(1);
+            in_degree[dst as usize] = in_degree[dst as usize].saturating_add(1);
         }
 
         // Sum in_degree by class NOW — after synthetic edges, before fwd_targets.
@@ -1473,65 +1473,50 @@ impl Pass2 {
             }
         }
 
-        // ── Cursor-mismatch diagnostic ─────────────────────────────────
-        // After the fill, fwd_offsets[i] (for i in 0..n) should equal the
-        // start of node (i+1), which is fwd_offsets[i+1] in the ORIGINAL
-        // prefix-sum (but fwd_offsets[i+1] itself may have been modified
-        // as a cursor). fwd_offsets[n] = total_edges is never a cursor
-        // and is preserved. Scan backwards to detect over-filled nodes
-        // (cursor exceeded expected end) — a strong signal of a 2a/2b
-        // counting bug or corrupt HPROF.
+        // B3 restore + cursor-mismatch check (fused into one backward pass).
+        //
+        // Each fwd_offsets[i] (i in 0..n) was used as a write-cursor during
+        // the fill and should now equal the original fwd_offsets[i+1].
+        // Right-shift to restore the prefix-sum layout. While doing so,
+        // detect nodes whose cursor exceeded their allocated range (a
+        // signal of a 2a/2b counting divergence or corrupt HPROF) and
+        // clamp them to prevent out-of-bounds offsets. The check is a
+        // single well-predicted branch per iteration — zero cost on
+        // non-corrupt dumps.
+        let mut over_nodes: u64 = 0;
+        let mut over_edges: u64 = 0;
         {
-            let mut expected_end = total_edges as u32; // fwd_offsets[n]
-            let mut over_nodes: u64 = 0;
-            let mut under_nodes: u64 = 0;
-            let mut over_edges: u64 = 0;
-            for i in (0..n).rev() {
-                let cursor = fwd_offsets[i]; // current cursor position
+            let mut expected_end = total_edges as u32; // fwd_offsets[n] (untouched)
+            for i in (1..=n).rev() {
+                let cursor = fwd_offsets[i - 1];
                 if cursor > expected_end {
+                    // Node (i-1) wrote past its allocated range.
                     if over_nodes < 5 {
                         eprintln!(
-                            "[debug] edge-count mismatch: node {i} cursor {cursor} \
+                            "[debug] edge-count mismatch: node {} cursor {cursor} \
                              > expected end {expected_end} (over by {delta})",
+                            i - 1,
                             delta = cursor - expected_end,
                         );
                     }
                     over_nodes += 1;
                     over_edges += (cursor - expected_end) as u64;
-                    // Clamp the cursor to prevent the B3 restore from
-                    // propagating out-of-bounds offsets.
-                    fwd_offsets[i] = expected_end;
-                } else if cursor < expected_end {
-                    under_nodes += 1;
+                    fwd_offsets[i] = expected_end; // clamped
+                } else {
+                    fwd_offsets[i] = cursor; // normal restore
                 }
                 expected_end = cursor.min(expected_end);
             }
-            if over_nodes > 0 {
-                eprintln!(
-                    "[warn] {over_nodes} nodes had more edges in pass-2b than \
-                     pass-2a counted ({over_edges} extra edges total). Clamped \
-                     cursors to prevent out-of-bounds offsets. The analysis will \
-                     proceed but some edges may be duplicated or misattributed.",
-                );
-            }
-            if under_nodes > 0 && edge_overflow_fwd == 0 {
-                // Under-filled nodes without overflow suggest the fill was
-                // interrupted (e.g. EOF). Not an error — partial data is fine.
-                eprintln!(
-                    "[info] {under_nodes} nodes had fewer edges in pass-2b than \
-                     pass-2a counted (no overflow detected — possible truncated input).",
-                );
-            }
-        }
-
-        // B3 restore: each fwd_offsets[i] (i in 0..n) has advanced to node i's
-        // END index; right-shift over (1..=n).rev() so fwd_offsets[node]..
-        // fwd_offsets[node+1] again bounds node's slice. fwd_offsets[n]
-        // (total_edges) was never a cursor and is preserved by starting at n.
-        for i in (1..=n).rev() {
-            fwd_offsets[i] = fwd_offsets[i - 1];
         }
         fwd_offsets[0] = 0;
+        if over_nodes > 0 {
+            eprintln!(
+                "[warn] {over_nodes} node(s) had more edges in pass-2b than \
+                 pass-2a counted ({over_edges} extra edge(s) total). Clamped \
+                 cursors to prevent out-of-bounds offsets. The analysis will \
+                 proceed but some edges may be duplicated or misattributed.",
+            );
+        }
 
         // GAP 1: while the forward CSR is live (it is freed before build_model),
         // record static-field GC-root ownership. Each `java.lang.Class` object's
@@ -1940,8 +1925,8 @@ impl Pass2 {
                 if $dst_addr != 0 {
                     if let Some(dst) = cache.index_of(id_map, $dst_addr) {
                         let src = $src as usize;
-                        out_degree[src] += 1;
-                        in_degree[dst] += 1;
+                        out_degree[src] = out_degree[src].saturating_add(1);
+                        in_degree[dst] = in_degree[dst].saturating_add(1);
                     }
                 }
             };
@@ -2115,8 +2100,9 @@ impl Pass2 {
                                     let ref_val = read_ref(&scratch[off..], id_size as usize);
                                     if ref_val != 0 {
                                         if let Some(dst) = cache.index_of(id_map, ref_val) {
-                                            out_degree[src_idx] += 1;
-                                            in_degree[dst] += 1;
+                                            out_degree[src_idx] =
+                                                out_degree[src_idx].saturating_add(1);
+                                            in_degree[dst] = in_degree[dst].saturating_add(1);
                                         }
                                     }
                                 }
@@ -2194,8 +2180,8 @@ impl Pass2 {
                         let ref_val = read_id(chunk, id_size);
                         if ref_val != 0 {
                             if let Some(dst) = cache.index_of(id_map, ref_val) {
-                                out_degree[src_idx] += 1;
-                                in_degree[dst] += 1;
+                                out_degree[src_idx] = out_degree[src_idx].saturating_add(1);
+                                in_degree[dst] = in_degree[dst].saturating_add(1);
                             }
                         }
                     }
@@ -2758,8 +2744,8 @@ impl Pass2 {
                 if $dst_addr != 0 {
                     if let Some(dst) = id_map.index_of($dst_addr) {
                         if let Some(src) = src_opt {
-                            out_degree[src] += 1;
-                            in_degree[dst] += 1;
+                            out_degree[src] = out_degree[src].saturating_add(1);
+                            in_degree[dst] = in_degree[dst].saturating_add(1);
                         }
                     }
                 }
