@@ -1880,7 +1880,9 @@ impl Pass2 {
                 | heap::ROOT_MONITOR_USED
                 | heap::ROOT_INTERNED_STRING
                 | heap::ROOT_DEBUGGER
-                | heap::ROOT_VM_INTERNAL => {
+                | heap::ROOT_VM_INTERNAL
+                | heap::ROOT_FINALIZING
+                | heap::ROOT_REFERENCE_CLEANUP => {
                     try_read!(r.skip(ids));
                     checked_sub!(remaining, ids);
                 }
@@ -1915,7 +1917,16 @@ impl Pass2 {
                         props_name_id,
                         captured_props_addr,
                     ) {
-                        Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(()),
+                        Err(e)
+                            if e.kind() == ErrorKind::UnexpectedEof
+                                || e.kind() == ErrorKind::InvalidData =>
+                        {
+                            eprintln!(
+                                "[warn] corrupt CLASS_DUMP in 2a — skipping segment remainder ({remaining} bytes)"
+                            );
+                            try_read!(r.skip(remaining));
+                            return Ok(());
+                        }
                         other => other?,
                     };
                     checked_sub!(remaining, consumed);
@@ -1926,10 +1937,11 @@ impl Pass2 {
                     let class_id = try_read!(r.id());
                     let data_len = try_read!(r.u4()) as u64;
                     if data_len > remaining {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "array too large",
-                        ));
+                        eprintln!(
+                            "[warn] INSTANCE_DUMP data_len {data_len} > remaining {remaining} in 2a — skipping segment remainder"
+                        );
+                        try_read!(r.skip(remaining));
+                        return Ok(());
                     }
                     try_read!(r.read_bytes_reuse(scratch, data_len as usize));
                     checked_sub!(remaining, ids + 4 + ids + 4 + data_len);
@@ -2022,10 +2034,11 @@ impl Pass2 {
                     let elem_class_id = try_read!(r.id());
                     let byte_len = count.saturating_mul(ids);
                     if byte_len > remaining {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "array too large",
-                        ));
+                        eprintln!(
+                            "[warn] OBJ_ARRAY_DUMP byte_len {byte_len} > remaining {remaining} in 2a — skipping segment remainder"
+                        );
+                        try_read!(r.skip(remaining));
+                        return Ok(());
                     }
                     try_read!(r.read_bytes_reuse(scratch, byte_len as usize));
                     checked_sub!(remaining, ids + 4 + 4 + ids + byte_len);
@@ -2105,6 +2118,13 @@ impl Pass2 {
                         .map(|t| t.byte_size() as u64)
                         .unwrap_or(1);
                     let byte_len = count.saturating_mul(esz);
+                    if byte_len > remaining {
+                        eprintln!(
+                            "[warn] PRIM_ARRAY_DUMP byte_len {byte_len} > remaining {remaining} in 2a — skipping segment remainder"
+                        );
+                        try_read!(r.skip(remaining));
+                        return Ok(());
+                    }
                     if fd.is_some() || dup_prim.is_some() {
                         try_read!(r.read_bytes_reuse(scratch, byte_len as usize));
                     } else {
@@ -2139,10 +2159,15 @@ impl Pass2 {
                     checked_sub!(remaining, 4 + ids);
                 }
                 other => {
-                    return Err(io::Error::new(
-                        ErrorKind::InvalidData,
-                        format!("unknown heap sub-tag 0x{other:02x} in 2a"),
-                    ));
+                    // Unknown sub-tag: skip the remaining segment bytes so the
+                    // outer loop stays aligned with the top-level record stream.
+                    // Returning Err here caused the caller to break mid-segment,
+                    // leaving unread bytes that corrupt subsequent record parsing.
+                    eprintln!(
+                        "[warn] unknown heap sub-tag 0x{other:02x} in 2a — skipping segment remainder ({remaining} bytes)"
+                    );
+                    try_read!(r.skip(remaining));
+                    return Ok(());
                 }
             }
         }
@@ -2244,7 +2269,9 @@ impl Pass2 {
                 | heap::ROOT_MONITOR_USED
                 | heap::ROOT_INTERNED_STRING
                 | heap::ROOT_DEBUGGER
-                | heap::ROOT_VM_INTERNAL => {
+                | heap::ROOT_VM_INTERNAL
+                | heap::ROOT_FINALIZING
+                | heap::ROOT_REFERENCE_CLEANUP => {
                     try_read!(r.skip(ids));
                     checked_sub!(remaining, ids);
                 }
@@ -2281,7 +2308,16 @@ impl Pass2 {
                         inb_flat,
                         in_degree,
                     ) {
-                        Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(()),
+                        Err(e)
+                            if e.kind() == ErrorKind::UnexpectedEof
+                                || e.kind() == ErrorKind::InvalidData =>
+                        {
+                            eprintln!(
+                                "[warn] corrupt CLASS_DUMP in 2b — skipping segment remainder ({remaining} bytes)"
+                            );
+                            try_read!(r.skip(remaining));
+                            return Ok(());
+                        }
                         other => other?,
                     };
                     checked_sub!(remaining, consumed);
@@ -2292,10 +2328,11 @@ impl Pass2 {
                     let class_id = try_read!(r.id());
                     let data_len = try_read!(r.u4()) as u64;
                     if data_len > remaining {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "array too large",
-                        ));
+                        eprintln!(
+                            "[warn] INSTANCE_DUMP data_len {data_len} > remaining {remaining} in 2b — skipping segment remainder"
+                        );
+                        try_read!(r.skip(remaining));
+                        return Ok(());
                     }
                     try_read!(r.read_bytes_reuse(scratch, data_len as usize));
                     checked_sub!(remaining, ids + 4 + ids + 4 + data_len);
@@ -2372,10 +2409,11 @@ impl Pass2 {
                     let elem_class_id = try_read!(r.id());
                     let byte_len = count.saturating_mul(ids);
                     if byte_len > remaining {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "array too large",
-                        ));
+                        eprintln!(
+                            "[warn] OBJ_ARRAY_DUMP byte_len {byte_len} > remaining {remaining} in 2b — skipping segment remainder"
+                        );
+                        try_read!(r.skip(remaining));
+                        return Ok(());
                     }
                     try_read!(r.read_bytes_reuse(scratch, byte_len as usize));
                     checked_sub!(remaining, ids + 4 + 4 + ids + byte_len);
@@ -2409,6 +2447,13 @@ impl Pass2 {
                         .map(|t| t.byte_size() as u64)
                         .unwrap_or(1);
                     let byte_len = count.saturating_mul(esz);
+                    if byte_len > remaining {
+                        eprintln!(
+                            "[warn] PRIM_ARRAY_DUMP byte_len {byte_len} > remaining {remaining} in 2b — skipping segment remainder"
+                        );
+                        try_read!(r.skip(remaining));
+                        return Ok(());
+                    }
                     checked_sub!(remaining, ids + 4 + 4 + 1 + byte_len);
                     // Pass B folded in: String backing arrays are byte[] (8) or
                     // char[] (5) only — skip the HashMap check for all other types.
@@ -2437,10 +2482,11 @@ impl Pass2 {
                     checked_sub!(remaining, 4 + ids);
                 }
                 other => {
-                    return Err(io::Error::new(
-                        ErrorKind::InvalidData,
-                        format!("unknown heap sub-tag 0x{other:02x} in 2b"),
-                    ));
+                    eprintln!(
+                        "[warn] unknown heap sub-tag 0x{other:02x} in 2b — skipping segment remainder ({remaining} bytes)"
+                    );
+                    try_read!(r.skip(remaining));
+                    return Ok(());
                 }
             }
         }

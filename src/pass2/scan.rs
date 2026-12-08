@@ -64,7 +64,9 @@ where
                         | heap::ROOT_STICKY_CLASS
                         | heap::ROOT_INTERNED_STRING
                         | heap::ROOT_DEBUGGER
-                        | heap::ROOT_VM_INTERNAL => {
+                        | heap::ROOT_VM_INTERNAL
+                        | heap::ROOT_FINALIZING
+                        | heap::ROOT_REFERENCE_CLEANUP => {
                             r.skip(ids)?;
                             sub_remaining(&mut remaining, ids)?;
                         }
@@ -137,10 +139,11 @@ where
                             }
                         }
                         other => {
-                            return Err(io::Error::new(
-                                ErrorKind::InvalidData,
-                                format!("unknown heap sub-tag 0x{other:02x} in thread-name scan"),
-                            ));
+                            eprintln!(
+                                "[warn] unknown heap sub-tag 0x{other:02x} in thread-name scan — skipping segment remainder ({remaining} bytes)"
+                            );
+                            r.skip(remaining)?;
+                            return Ok(());
                         }
                     }
                 }
@@ -223,7 +226,9 @@ where
                         | heap::ROOT_STICKY_CLASS
                         | heap::ROOT_INTERNED_STRING
                         | heap::ROOT_DEBUGGER
-                        | heap::ROOT_VM_INTERNAL => {
+                        | heap::ROOT_VM_INTERNAL
+                        | heap::ROOT_FINALIZING
+                        | heap::ROOT_REFERENCE_CLEANUP => {
                             r.skip(ids)?;
                             sub_remaining(&mut remaining, ids)?;
                         }
@@ -289,10 +294,11 @@ where
                             f(Record::PrimArray(addr, elem_type, count, &prim_scratch));
                         }
                         other => {
-                            return Err(io::Error::new(
-                                ErrorKind::InvalidData,
-                                format!("unknown heap sub-tag 0x{other:02x} in fused record scan"),
-                            ));
+                            eprintln!(
+                                "[warn] unknown heap sub-tag 0x{other:02x} in fused record scan — skipping segment remainder ({remaining} bytes)"
+                            );
+                            r.skip(remaining)?;
+                            return Ok(());
                         }
                     }
                 }
@@ -348,7 +354,9 @@ where
                         | heap::ROOT_STICKY_CLASS
                         | heap::ROOT_INTERNED_STRING
                         | heap::ROOT_DEBUGGER
-                        | heap::ROOT_VM_INTERNAL => {
+                        | heap::ROOT_VM_INTERNAL
+                        | heap::ROOT_FINALIZING
+                        | heap::ROOT_REFERENCE_CLEANUP => {
                             r.skip(ids)?;
                             sub_remaining(&mut remaining, ids)?;
                         }
@@ -458,10 +466,11 @@ where
                             )?;
                         }
                         other => {
-                            return Err(io::Error::new(
-                                ErrorKind::InvalidData,
-                                format!("unknown heap sub-tag 0x{other:02x} in class-dump scan"),
-                            ));
+                            eprintln!(
+                                "[warn] unknown heap sub-tag 0x{other:02x} in class-dump scan — skipping segment remainder ({remaining} bytes)"
+                            );
+                            r.skip(remaining)?;
+                            return Ok(());
                         }
                     }
                 }
@@ -636,7 +645,9 @@ where
                         | heap::ROOT_STICKY_CLASS
                         | heap::ROOT_INTERNED_STRING
                         | heap::ROOT_DEBUGGER
-                        | heap::ROOT_VM_INTERNAL => {
+                        | heap::ROOT_VM_INTERNAL
+                        | heap::ROOT_FINALIZING
+                        | heap::ROOT_REFERENCE_CLEANUP => {
                             r.skip(ids)?;
                             sub_remaining(&mut remaining, ids)?;
                         }
@@ -714,10 +725,11 @@ where
                             }
                         }
                         other => {
-                            return Err(io::Error::new(
-                                ErrorKind::InvalidData,
-                                format!("unknown heap sub-tag 0x{other:02x} in collect_blobs"),
-                            ));
+                            eprintln!(
+                                "[warn] unknown heap sub-tag 0x{other:02x} in collect_blobs — skipping segment remainder ({remaining} bytes)"
+                            );
+                            r.skip(remaining)?;
+                            return Ok(());
                         }
                     }
                 }

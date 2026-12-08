@@ -328,7 +328,10 @@ fn scan_heap_segment_for_classes(
             heap::ROOT_INTERNED_STRING
             | heap::ROOT_DEBUGGER
             | heap::ROOT_VM_INTERNAL
-            | heap::ROOT_SYSTEM_CLASS => {
+            | heap::ROOT_SYSTEM_CLASS
+            | heap::ROOT_FINALIZING
+            | heap::ROOT_REFERENCE_CLEANUP => {
+                // ROOT_REFERENCE_CLEANUP (Android ART obsolete)
                 r.skip(ids)?;
                 ids
             }

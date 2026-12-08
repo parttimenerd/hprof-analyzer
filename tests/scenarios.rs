@@ -1062,6 +1062,141 @@ fn check_overview_section_off_heap(report: &Report) {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Scenario 42: unknown_heap_subtag — heap segment with an unknown sub-tag
+// must not panic (robustness test for the mid-segment-break OOB fix).
+// ---------------------------------------------------------------------------
+
+/// Build a minimal HPROF with an unknown HEAP_DUMP sub-tag (0x42) injected
+/// in a second segment, after valid instance dumps.  The two segments create
+/// an in_degree count that could diverge from fwd_targets if the sub-tag
+/// handling is wrong (pre-fix: Err(InvalidData) causes outer loop to break
+/// mid-segment, then misparse remainder as top-level records → extra edges).
+/// Post-fix: the unknown tag is skipped gracefully; in_cursors is always
+/// recomputed from fwd_targets so any residual mismatch cannot OOB-write.
+fn build_unknown_heap_subtag() -> Vec<u8> {
+    // Build a standard heap with two objects referencing each other, then
+    // manually append a second HEAP_DUMP segment containing a valid instance
+    // dump followed by an unknown sub-tag byte (0x42).
+    let mut b = HeapBuilder::new();
+    // Create two classes, each pointing at the other, to produce real edges.
+    let field_names: Vec<(&str, u8)> = vec![("other", heap_builder::T_OBJECT)];
+    let cls_a = b.class("robustness/ClassA", &field_names);
+    let cls_b = b.class("robustness/ClassB", &field_names);
+    let obj_a = b.fresh_id();
+    let obj_b = b.fresh_id();
+    // obj_a → obj_b
+    let mut data_a = Vec::new();
+    heap_builder::obj_field(&mut data_a, obj_b);
+    b.instance_at(obj_a, cls_a, &data_a);
+    // obj_b → obj_a
+    let mut data_b = Vec::new();
+    heap_builder::obj_field(&mut data_b, obj_a);
+    b.instance_at(obj_b, cls_b, &data_b);
+    b.class_with_static_root("robustness/Root", "a", obj_a, &[]);
+
+    let mut bytes = b.build();
+
+    // Append a second HEAP_DUMP segment: a valid INSTANCE_DUMP of obj_a
+    // (re-emitting it, which is unusual but parse-valid) followed by the
+    // unknown sub-tag 0x42, some garbage payload, then the HEAP_DUMP_END.
+    // This is the shape that triggered the OOB panic before the fix:
+    //   1. 2a counts edges in the first HEAP_DUMP normally.
+    //   2. 2b processes the second HEAP_DUMP:
+    //      - processes the INSTANCE_DUMP fine (adds edges for obj_a)
+    //      - hits 0x42: OLD code returned Err(InvalidData); outer loop broke
+    //        mid-segment; `r.next_record()` misread remaining bytes as a
+    //        top-level record tag, re-entered fill_heap_2b, wrote extra edges.
+    //      - NEW code: skips remaining segment bytes, returns Ok().
+    //   3. build_from_fwd now always recomputes in_cursors from fwd_targets
+    //      so the extra edges from the second INSTANCE_DUMP duplication are
+    //      handled safely regardless.
+    const ID_SIZE: usize = 8;
+    let mut seg = Vec::<u8>::new();
+
+    // INSTANCE_DUMP for obj_a again (duplicate, harmless after the fix)
+    seg.push(0x21); // INSTANCE_DUMP tag
+    seg.extend_from_slice(&obj_a.to_be_bytes()); // object_id
+    seg.extend_from_slice(&0u32.to_be_bytes()); // stack_serial
+    seg.extend_from_slice(&cls_a.to_be_bytes()); // class_id
+    // instance data length = ID_SIZE (one object ref field)
+    seg.extend_from_slice(&(ID_SIZE as u32).to_be_bytes());
+    seg.extend_from_slice(&obj_b.to_be_bytes()); // data: other = obj_b
+
+    // Unknown sub-tag 0x42, followed by 4 bytes of payload.  After the fix
+    // this causes the segment to be abandoned gracefully; before the fix
+    // it caused a mid-segment break and garbage re-parse.
+    seg.push(0x42);
+    seg.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+
+    // Wrap in a HEAP_DUMP record (tag 0x0C)
+    let mut rec = vec![0x0Cu8]; // HEAP_DUMP tag
+    rec.extend_from_slice(&0u32.to_be_bytes()); // ts_delta
+    rec.extend_from_slice(&(seg.len() as u32).to_be_bytes()); // length
+    rec.extend_from_slice(&seg);
+
+    // HEAP_DUMP_END
+    let mut end = vec![0x2Cu8]; // HEAP_DUMP_END tag
+    end.extend_from_slice(&0u32.to_be_bytes());
+    end.extend_from_slice(&0u32.to_be_bytes());
+
+    bytes.extend_from_slice(&rec);
+    bytes.extend_from_slice(&end);
+    bytes
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 43: oversized_sub_record — INSTANCE_DUMP with data_len > remaining
+// must not panic. Tests the skip-segment-remainder path introduced for all
+// oversized sub-record checks (INSTANCE_DUMP, OBJ_ARRAY_DUMP, PRIM_ARRAY_DUMP).
+// ---------------------------------------------------------------------------
+
+fn build_oversized_sub_record() -> Vec<u8> {
+    // Build a standard heap with two objects referencing each other, then
+    // manually append a second HEAP_DUMP segment containing an INSTANCE_DUMP
+    // whose declared data_len (99999) far exceeds the remaining segment bytes.
+    // Both passes must skip the segment remainder and return Ok, so no residual
+    // bytes are misinterpreted as top-level records → no OOB panic.
+    let mut b = HeapBuilder::new();
+    let field_names: Vec<(&str, u8)> = vec![("other", heap_builder::T_OBJECT)];
+    let cls_a = b.class("robustness/ClassA", &field_names);
+    let obj_a = b.fresh_id();
+    let obj_b = b.fresh_id();
+    let mut data_a = Vec::new();
+    heap_builder::obj_field(&mut data_a, obj_b);
+    b.instance_at(obj_a, cls_a, &data_a);
+    // obj_b has no instance dump — it's just a reference target so it appears
+    // in the id_map as a dangling destination (acceptable).
+    b.class_with_static_root("robustness/Root", "a", obj_a, &[]);
+
+    let mut bytes = b.build();
+
+    // Append a second HEAP_DUMP containing an oversized INSTANCE_DUMP:
+    // data_len = 99999 but only 8 bytes of actual data follow.
+    const ID_SIZE: usize = 8;
+    let mut seg = Vec::<u8>::new();
+    seg.push(0x21); // INSTANCE_DUMP tag
+    seg.extend_from_slice(&obj_a.to_be_bytes()); // object_id
+    seg.extend_from_slice(&0u32.to_be_bytes()); // stack_serial
+    seg.extend_from_slice(&cls_a.to_be_bytes()); // class_id
+    seg.extend_from_slice(&99999u32.to_be_bytes()); // data_len = 99999 (too large)
+    seg.extend_from_slice(&obj_b.to_be_bytes()); // only 8 bytes of data, then EOF
+
+    let mut rec = vec![0x0Cu8];
+    rec.extend_from_slice(&0u32.to_be_bytes());
+    rec.extend_from_slice(&(seg.len() as u32).to_be_bytes());
+    rec.extend_from_slice(&seg);
+
+    let mut end = vec![0x2Cu8];
+    end.extend_from_slice(&0u32.to_be_bytes());
+    end.extend_from_slice(&0u32.to_be_bytes());
+
+    bytes.extend_from_slice(&rec);
+    bytes.extend_from_slice(&end);
+    let _ = ID_SIZE; // suppress unused warning
+    bytes
+}
+
 fn default_opts() -> AnalyzeOptions {
     AnalyzeOptions::default()
 }
@@ -1388,6 +1523,30 @@ const SCENARIOS: &[Scenario] = &[
         build: build_static_cache_owner,
         check: check_static_cache_owner,
     },
+    // Scenario 42: unknown_heap_subtag — a HEAP_DUMP segment containing an
+    // unknown sub-tag byte must not panic.  Before the fix, the `other =>`
+    // arm in fill_heap_2b returned Err(InvalidData), causing the outer loop
+    // to `break` mid-segment; subsequent misparse of the remaining bytes as
+    // top-level records could call fill_heap_2b on garbage, writing more
+    // forward edges than 2a counted and triggering an OOB panic in
+    // build_from_fwd.  The robust fix (always recompute in_cursors from
+    // fwd_targets + skip unknown sub-tags gracefully) must survive this.
+    Scenario {
+        name: "unknown_heap_subtag",
+        opts: default_opts,
+        build: build_unknown_heap_subtag,
+        check: |_r: &Report| {},
+    },
+    // Scenario 43: oversized_sub_record — INSTANCE_DUMP whose declared
+    // data_len exceeds remaining segment bytes must be skipped gracefully
+    // (not panic). Tests the skip-segment-remainder path for oversized
+    // INSTANCE_DUMP / OBJ_ARRAY_DUMP / PRIM_ARRAY_DUMP fields.
+    Scenario {
+        name: "oversized_sub_record",
+        opts: default_opts,
+        build: build_oversized_sub_record,
+        check: |_r: &Report| {},
+    },
 ];
 
 #[test]
@@ -1705,6 +1864,16 @@ fn scenario_static_cache_owner() {
     run_scenario(&SCENARIOS[41]);
 }
 
+#[test]
+fn scenario_unknown_heap_subtag() {
+    run_scenario(&SCENARIOS[42]);
+}
+
+#[test]
+fn scenario_oversized_sub_record() {
+    run_scenario(&SCENARIOS[43]);
+}
+
 /// Sanity check that the table and the explicit `#[test]` fns stay in sync
 /// (every table row has a dedicated test above) — catches "added a row,
 /// forgot the #[test]" at compile-adjacent time rather than silently never
@@ -1713,7 +1882,7 @@ fn scenario_static_cache_owner() {
 fn all_scenarios_have_a_dedicated_test() {
     assert_eq!(
         SCENARIOS.len(),
-        42,
+        44,
         "update this test when adding scenarios"
     );
 }

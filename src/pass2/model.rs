@@ -1217,8 +1217,8 @@ impl InboundBuilder {
         }
         let InboundBuilder {
             n,
-            in_cursors,
-            total_inb,
+            in_cursors: _, // discarded — always recomputed from fwd_targets below
+            total_inb: total_inb_counted,
             synthetic_edges: _,
             // The rest are only needed by the file-scan path; drop them early to
             // free the id_map (~4 GB) before the inb_flat alloc.
@@ -1246,39 +1246,41 @@ impl InboundBuilder {
         crate::trace::trim();
         crate::trace::probe("inbound fwd-transpose: after trim (before inb_flat alloc)");
 
-        // Guard against in_degree/fwd mismatch: recompute in_cursors from
-        // fwd_targets when the totals diverge (bug in the 2a counting pass).
-        // `fwd_targets` is the authoritative set of edges; in_degree is a derived
-        // count that should match but can drift when new edge types are added
-        // without updating both the count and fill phases simultaneously.
+        // Always recompute in_cursors from fwd_targets — the authoritative
+        // edge set.  The 2a-counted in_degree can diverge from fwd_targets
+        // both in total (unknown sub-tag causes outer loop to misparse the
+        // rest of the segment, writing more edges than 2a counted) and
+        // per-node (totals may accidentally cancel while individual buckets
+        // are wrong, e.g. node A over-counted/B under-counted in 2a).
+        // Per-node divergence is not caught by a total comparison, so we
+        // unconditionally recount from fwd_targets to guarantee that every
+        // in_cursors[dst] bucket is exactly as large as the actual number of
+        // times dst appears in fwd_targets — preventing OOB writes in the
+        // scatter loop below.
         let total_fwd = fwd_offsets.last().copied().unwrap_or(0) as u64;
-        let (mut in_cursors, total_inb) = if total_fwd != total_inb {
-            // Recount in_degree directly from fwd_targets and rebuild in_cursors.
-            // Cost: one extra O(total_fwd) pass over fwd_targets — acceptable for
-            // correctness; this branch should be unreachable in steady state.
+        if total_fwd != total_inb_counted {
             eprintln!(
                 "[warn] inbound/forward edge count mismatch \
-                 (fwd={total_fwd} vs in_degree={total_inb}); \
+                 (fwd={total_fwd} vs in_degree={total_inb_counted}); \
                  recomputing in_cursors from fwd_targets"
             );
-            let mut new_in_degree = vec![0u32; n];
-            let total_fwd_usize = total_fwd as usize;
-            for pos in 0..total_fwd_usize {
-                let dst = fwd_targets.get(pos) as usize;
-                if dst < n {
-                    new_in_degree[dst] += 1;
-                }
+        }
+        let total_inb = total_fwd;
+        let mut new_in_degree = vec![0u32; n];
+        let total_fwd_usize = total_fwd as usize;
+        for pos in 0..total_fwd_usize {
+            let dst = fwd_targets.get(pos) as usize;
+            if dst < n {
+                new_in_degree[dst] += 1;
             }
-            let mut acc: u64 = 0;
-            let mut new_in_cursors = vec![0u32; n];
-            for i in 0..n {
-                new_in_cursors[i] = acc as u32;
-                acc += new_in_degree[i] as u64;
-            }
-            (new_in_cursors, total_fwd)
-        } else {
-            (in_cursors, total_inb)
-        };
+        }
+        let mut acc: u64 = 0;
+        let mut in_cursors = vec![0u32; n];
+        for i in 0..n {
+            in_cursors[i] = acc as u32;
+            acc += new_in_degree[i] as u64;
+        }
+        drop(new_in_degree);
 
         let mut inb_flat = crate::chunkvec::ChunkU32::zeroed(total_inb as usize);
         if crate::trace::enabled() {
@@ -1346,8 +1348,10 @@ impl InboundBuilder {
             };
             for &dst in targets {
                 let dst = dst as usize;
-                inb_flat.set(in_cursors[dst] as usize, src as u32);
-                in_cursors[dst] += 1;
+                if dst < n {
+                    inb_flat.set(in_cursors[dst] as usize, src as u32);
+                    in_cursors[dst] += 1;
+                }
             }
         }
         // fwd_offsets and fwd_targets are no longer needed; free them before
@@ -1813,7 +1817,9 @@ impl InboundBuilder {
                 | heap::ROOT_MONITOR_USED
                 | heap::ROOT_INTERNED_STRING
                 | heap::ROOT_DEBUGGER
-                | heap::ROOT_VM_INTERNAL => {
+                | heap::ROOT_VM_INTERNAL
+                | heap::ROOT_FINALIZING
+                | heap::ROOT_REFERENCE_CLEANUP => {
                     try_read!(r.skip(ids));
                     checked_sub!(remaining, ids);
                 }
@@ -1987,10 +1993,11 @@ impl InboundBuilder {
                     checked_sub!(remaining, 4 + ids);
                 }
                 _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("unknown heap sub-tag {sub_tag:#x}"),
-                    ));
+                    eprintln!(
+                        "[warn] unknown heap sub-tag {sub_tag:#x} in mat-scan — skipping segment remainder ({remaining} bytes)"
+                    );
+                    try_read!(r.skip(remaining));
+                    return Ok(());
                 }
             }
         }
@@ -2259,10 +2266,11 @@ fn scan_fwd_segment(
                 checked_sub!(remaining, 4 + ids);
             }
             _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("unknown heap sub-tag {sub_tag:#x}"),
-                ));
+                eprintln!(
+                    "[warn] unknown heap sub-tag {sub_tag:#x} in rescan_outbound — skipping segment remainder ({remaining} bytes)"
+                );
+                r.skip(remaining)?;
+                return Ok(());
             }
         }
     }

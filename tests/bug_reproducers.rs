@@ -1,4 +1,4 @@
-//! Regression tests for the six bugs found in the hprof-analyzer codebase.
+//! Regression tests for bugs found in the hprof-analyzer codebase.
 //!
 //! Each test documents the original bug, the fix, and what the correct output
 //! should look like.  Run with:
@@ -7,6 +7,11 @@
 //! All tests that require a heap dump skip automatically if the dump file is
 //! absent — the philosophers fixture is in git-LFS and may not be available on
 //! every machine.
+//!
+//! BUG-7 through BUG-20 are in-process tests (no dump file needed) that
+//! reproduce the OOB-panic vulnerability in `build_from_fwd` / `fill_heap_2b`
+//! triggered by unknown HEAP_DUMP sub-tags, oversized sub-record fields, and
+//! related edge-count mismatches.
 //!
 //! Bugs covered:
 //!   BUG-1  ClassRow.holders never rendered in Markdown output
@@ -543,4 +548,631 @@ fn no_panic_on_philosophers_after_fixes() {
     // Verify the report is valid JSON with a schema_version.
     let v: serde_json::Value = serde_json::from_str(&json).expect("output is not valid JSON");
     assert!(v["schema_version"].is_number(), "schema_version missing");
+}
+
+// ── BUG-7 through BUG-12: build_from_fwd OOB panic reproducers ──────────────
+//
+// All tests below exercise the `build_from_fwd` / `fill_heap_2b` path that
+// previously panicked with:
+//   thread 'main' panicked at src/chunkvec.rs:60: index out of bounds:
+//   the len is N but the index is N
+//
+// Root cause: `in_degree[dst]` (counted in 2a) could diverge from the actual
+// number of times `dst` appears in `fwd_targets` (filled in 2b), causing the
+// scatter loop in `build_from_fwd` to overflow an `inb_flat` bucket.
+//
+// All tests call `analyze_to_report_with_retained` in-process (no subprocess)
+// and assert it does not panic (returns Ok or a non-panic Err).
+// None require external fixture files.
+
+use hprof_analyzer::{AnalyzeOptions, HprofSource};
+
+// ---------------------------------------------------------------------------
+// Raw HPROF byte builders (8-byte IDs, minimal but parse-valid)
+// ---------------------------------------------------------------------------
+
+const ID_SIZE: usize = 8;
+
+fn hprof_header() -> Vec<u8> {
+    let mut h = b"JAVA PROFILE 1.0.2\0".to_vec();
+    h.extend_from_slice(&(ID_SIZE as u32).to_be_bytes()); // id_size
+    h.extend_from_slice(&0u64.to_be_bytes()); // timestamp
+    h
+}
+
+fn write_id(buf: &mut Vec<u8>, id: u64) {
+    buf.extend_from_slice(&id.to_be_bytes());
+}
+
+fn make_record(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut r = vec![tag];
+    r.extend_from_slice(&0u32.to_be_bytes()); // ts_delta
+    r.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    r.extend_from_slice(body);
+    r
+}
+
+fn make_string_rec(id: u64, text: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    write_id(&mut body, id);
+    body.extend_from_slice(text.as_bytes());
+    make_record(0x01, &body)
+}
+
+fn make_load_class(serial: u32, class_id: u64, name_id: u64) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&serial.to_be_bytes());
+    write_id(&mut body, class_id);
+    body.extend_from_slice(&0u32.to_be_bytes()); // stack_serial
+    write_id(&mut body, name_id);
+    make_record(0x02, &body)
+}
+
+/// Minimal CLASS_DUMP sub-record (tag 0x20 included).
+/// super=0 (Object root), no statics, one Object-typed instance field (8 bytes).
+fn make_class_dump(class_id: u64) -> Vec<u8> {
+    let mut body = vec![0x20u8]; // CLASS_DUMP tag
+    write_id(&mut body, class_id); // class_id
+    body.extend_from_slice(&1u32.to_be_bytes()); // serial
+    write_id(&mut body, 0); // super_id = 0 (Object)
+    write_id(&mut body, 0); // loader
+    write_id(&mut body, 0); // signers
+    write_id(&mut body, 0); // domain
+    write_id(&mut body, 0); // res1
+    write_id(&mut body, 0); // res2
+    body.extend_from_slice(&(ID_SIZE as u32).to_be_bytes()); // instance_size = 8
+    body.extend_from_slice(&0u16.to_be_bytes()); // cp_count
+    body.extend_from_slice(&0u16.to_be_bytes()); // static_count
+    body.extend_from_slice(&1u16.to_be_bytes()); // instance field count = 1
+    write_id(&mut body, 0x9999); // field name id (doesn't need to be interned)
+    body.push(2u8); // type = Object
+    body
+}
+
+/// CLASS_DUMP sub-record with one Object-typed static field (tag 0x20 included).
+/// Also has one Object-typed instance field (so INSTANCE_DUMP data_len=8 is valid).
+fn make_class_dump_with_static(class_id: u64, static_val: u64) -> Vec<u8> {
+    let mut body = vec![0x20u8]; // CLASS_DUMP tag
+    write_id(&mut body, class_id);
+    body.extend_from_slice(&1u32.to_be_bytes()); // serial
+    write_id(&mut body, 0); // super
+    write_id(&mut body, 0); // loader
+    write_id(&mut body, 0); // signers
+    write_id(&mut body, 0); // domain
+    write_id(&mut body, 0); // res1
+    write_id(&mut body, 0); // res2
+    body.extend_from_slice(&(ID_SIZE as u32).to_be_bytes()); // instance_size = 8
+    body.extend_from_slice(&0u16.to_be_bytes()); // cp_count
+    body.extend_from_slice(&1u16.to_be_bytes()); // static_count = 1
+    write_id(&mut body, 0x9998); // static field name id
+    body.push(2u8); // type = Object
+    write_id(&mut body, static_val); // static field value
+    body.extend_from_slice(&1u16.to_be_bytes()); // instance field count = 1
+    write_id(&mut body, 0x9997); // instance field name id
+    body.push(2u8); // type = Object
+    body
+}
+
+/// INSTANCE_DUMP sub-record (tag 0x21 included), one Object-typed instance field.
+fn make_instance_dump(obj_id: u64, class_id: u64, field_val: u64) -> Vec<u8> {
+    let mut body = vec![0x21u8]; // INSTANCE_DUMP tag
+    write_id(&mut body, obj_id);
+    body.extend_from_slice(&0u32.to_be_bytes()); // serial
+    write_id(&mut body, class_id);
+    body.extend_from_slice(&(ID_SIZE as u32).to_be_bytes()); // data_len
+    write_id(&mut body, field_val); // field value (object reference)
+    body
+}
+
+/// ROOT_STICKY_CLASS: marks class_id as a GC root (class-statics anchor).
+fn make_root_sticky_class(class_id: u64) -> Vec<u8> {
+    let mut body = vec![0x05u8]; // ROOT_STICKY_CLASS tag
+    write_id(&mut body, class_id);
+    body
+}
+
+/// Wrap sub-records in a HEAP_DUMP (0x0C) top-level record + HEAP_DUMP_END.
+fn make_heap_dump(subs: &[u8]) -> Vec<u8> {
+    let mut out = make_record(0x0C, subs);
+    out.extend_from_slice(&make_record(0x2C, &[])); // HEAP_DUMP_END
+    out
+}
+
+/// Run the in-process analyzer on `bytes`, asserting no panic.
+/// Returns Ok(()) if analysis succeeds or returns a non-panic error,
+/// panics if the analyzer itself panics (the test framework catches that).
+fn assert_no_panic(bytes: Vec<u8>, label: &str) {
+    let source = HprofSource::from_bytes(bytes, label);
+    let result =
+        hprof_analyzer::analyze_to_report_with_retained(&source, &AnalyzeOptions::default());
+    // A non-panic Err is acceptable (e.g. truncated dump, bad magic).
+    // The test fails only if the analyzer *panics* (caught by the test harness).
+    let _ = result;
+}
+
+// ---------------------------------------------------------------------------
+// BUG-7: unknown HEAP_DUMP sub-tag mid-segment
+// ---------------------------------------------------------------------------
+// Before the fix: `other =>` in fill_heap_2b returned Err(InvalidData), which
+// caused the outer loop to break mid-segment. The outer loop then called
+// r.next_record() on the remaining bytes, potentially re-entering fill_heap_2b
+// with garbage data and writing more forward edges than 2a counted.
+// After the fix: unknown sub-tags skip the remaining segment bytes and return
+// Ok, keeping the reader aligned. Additionally, build_from_fwd always
+// recomputes in_cursors from fwd_targets so any residual mismatch is safe.
+#[test]
+fn bug7_unknown_subtag_mid_segment_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+    let root_cls: u64 = 0x2002;
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(root_cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, obj_b));
+    sub.push(0x42); // unknown sub-tag with 4 bytes of payload — triggers the bug
+    sub.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9001, "java/lang/Object"));
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_load_class(2, root_cls, 0x9001));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug7_unknown_subtag");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-8: unknown sub-tag at the very start of a segment
+// ---------------------------------------------------------------------------
+// Same mechanism, but the unknown tag is the first byte of the segment, so
+// all subsequent sub-records in that segment are missed in both 2a and 2b.
+#[test]
+fn bug8_unknown_subtag_at_segment_start_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+
+    // Unknown sub-tag is the first meaningful byte of the segment.
+    // After the fix: scanner skips remainder of the segment; the INSTANCE_DUMP
+    // after it is not processed (expected — the segment is treated as corrupt).
+    let mut sub = Vec::<u8>::new();
+    sub.push(0x77); // unknown sub-tag — scanner skips all remaining bytes
+    // Some garbage bytes that look like they could be INSTANCE_DUMP payload
+    sub.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, obj_b));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug8_unknown_subtag_start");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-9: INSTANCE_DUMP with data_len > remaining (oversized data field)
+// ---------------------------------------------------------------------------
+// When INSTANCE_DUMP declares a data_len larger than the remaining segment
+// bytes, both 2a and 2b return Err(InvalidData), causing the outer loop to
+// break mid-segment in both passes. The break is symmetric (both passes skip
+// the same remaining bytes), but the outer loop then calls r.next_record() on
+// the mid-segment bytes, which may decode the remaining bytes as a top-level
+// HEAP_DUMP record and re-process them. The always-recompute fix in
+// build_from_fwd ensures any resulting count mismatch is harmless.
+#[test]
+fn bug9_instance_dump_oversized_data_len_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let cls: u64 = 0x2001;
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    // INSTANCE_DUMP with data_len = 9999 but remaining bytes = ~8
+    sub.push(0x21); // INSTANCE_DUMP tag
+    write_id(&mut sub, obj_a); // object_id
+    sub.extend_from_slice(&0u32.to_be_bytes()); // serial
+    write_id(&mut sub, cls); // class_id
+    sub.extend_from_slice(&9999u32.to_be_bytes()); // data_len = 9999 (way too large)
+    // Only provide 8 bytes of actual data (the segment ends here)
+    write_id(&mut sub, 0xDEAD_BEEF);
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug9_oversized_data_len");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-10: OBJ_ARRAY_DUMP with count field that exceeds remaining bytes
+// ---------------------------------------------------------------------------
+// Same mechanism as BUG-9 but via OBJ_ARRAY_DUMP. byte_len = count * id_size
+// is compared against remaining; if larger, Err(InvalidData) is returned.
+#[test]
+fn bug10_obj_array_oversized_count_no_panic() {
+    let arr_id: u64 = 0x1001;
+    let cls: u64 = 0x2001;
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    // OBJ_ARRAY_DUMP with count = 100000 (needs 800000 bytes) in a tiny segment
+    sub.push(0x22); // OBJ_ARRAY_DUMP tag
+    write_id(&mut sub, arr_id); // object_id
+    sub.extend_from_slice(&0u32.to_be_bytes()); // serial
+    sub.extend_from_slice(&100000u32.to_be_bytes()); // count = 100000
+    write_id(&mut sub, cls); // elem_class_id
+    // No element data — segment ends here
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug10_obj_array_overflow");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-11: duplicate INSTANCE_DUMP for the same object ID in two segments
+// ---------------------------------------------------------------------------
+// Two separate HEAP_DUMP records each containing an INSTANCE_DUMP for the
+// same object ID. Both passes (2a and 2b) process both records, so the
+// counts are doubled symmetrically — this should not panic. It tests that
+// build_from_fwd handles over-counted edges correctly by always recomputing
+// in_cursors from fwd_targets.
+#[test]
+fn bug11_duplicate_instance_dump_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+    let root_cls: u64 = 0x2002;
+
+    let inst_a = make_instance_dump(obj_a, cls, obj_b);
+    let inst_b = make_instance_dump(obj_b, cls, obj_a);
+
+    // First segment: declare everything and emit obj_a → obj_b, obj_b → obj_a
+    let mut seg1 = Vec::<u8>::new();
+    seg1.extend_from_slice(&make_root_sticky_class(root_cls));
+    seg1.extend_from_slice(&make_class_dump(cls));
+    seg1.extend_from_slice(&inst_a);
+    seg1.extend_from_slice(&inst_b);
+
+    // Second segment: re-emit obj_a → obj_b (duplicate)
+    let mut seg2 = Vec::<u8>::new();
+    seg2.extend_from_slice(&inst_a);
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9001, "java/lang/Object"));
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_load_class(2, root_cls, 0x9001));
+    // Two separate HEAP_DUMP top-level records
+    bytes.extend_from_slice(&make_record(0x0C, &seg1));
+    bytes.extend_from_slice(&make_record(0x0C, &seg2));
+    bytes.extend_from_slice(&make_record(0x2C, &[])); // HEAP_DUMP_END
+
+    assert_no_panic(bytes, "bug11_duplicate_instance");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-12: out-of-range destination index in fwd_targets
+// ---------------------------------------------------------------------------
+// If a forward edge points to an object ID that maps to index >= n (e.g. a
+// corrupted dump or a fresh object allocated after the id_map was built),
+// the scatter loop in build_from_fwd must skip it rather than indexing
+// in_cursors out of bounds. The `if dst < n` guard added in the scatter loop
+// handles this.
+//
+// This is hard to trigger naturally from a well-formed dump, so we build a
+// dump where CLASS_DUMP declares a static field pointing at an object whose
+// ID is not in any INSTANCE_DUMP / OBJ_ARRAY_DUMP (so it has no id_map
+// entry and resolves to None). The edge is then absent from fwd_targets.
+// A "true" out-of-range index cannot be crafted in HPROF format directly
+// (all IDs go through id_map), so this test verifies the safe path instead.
+#[test]
+fn bug12_dangling_reference_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let cls: u64 = 0x2001;
+    let dangling: u64 = 0xFFFF_FFFF_FFFF; // ID that has no INSTANCE_DUMP
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    // cls has a static Object field pointing at `dangling` (no INSTANCE_DUMP)
+    sub.extend_from_slice(&make_class_dump_with_static(cls, dangling));
+    // obj_a → dangling via instance field
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, dangling));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug12_dangling_reference");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-13: truncated HEAP_DUMP segment (EOF mid-sub-record)
+// ---------------------------------------------------------------------------
+// The HEAP_DUMP record's declared length is longer than the actual file.
+// Both passes encounter UnexpectedEof, which triggers the same break-on-eof
+// handling as InvalidData. The test verifies the analyzer returns a
+// non-panic error rather than panicking.
+#[test]
+fn bug13_truncated_heap_segment_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+
+    // Build a HEAP_DUMP record with declared length 10000 but only ~50 bytes
+    // of actual sub-record data — the reader will hit UnexpectedEof.
+    let mut seg = Vec::<u8>::new();
+    seg.extend_from_slice(&make_root_sticky_class(cls));
+    seg.extend_from_slice(&make_class_dump(cls));
+    seg.extend_from_slice(&make_instance_dump(obj_a, cls, obj_b));
+    // The record header claims 10000 bytes but we only provide seg.len()
+    let mut rec = vec![0x0Cu8]; // HEAP_DUMP tag
+    rec.extend_from_slice(&0u32.to_be_bytes()); // ts_delta
+    rec.extend_from_slice(&10000u32.to_be_bytes()); // claimed length = 10000
+    rec.extend_from_slice(&seg); // actual data = seg.len() bytes, then EOF
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&rec); // No HEAP_DUMP_END — file ends abruptly
+
+    assert_no_panic(bytes, "bug13_truncated_segment");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-14: empty HEAP_DUMP (zero-length segment body)
+// ---------------------------------------------------------------------------
+// A HEAP_DUMP record with length=0 must not panic. This exercises the
+// `while remaining > 0` guard in both scan functions.
+#[test]
+fn bug14_empty_heap_dump_no_panic() {
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_record(0x0C, &[])); // HEAP_DUMP, 0 bytes
+    bytes.extend_from_slice(&make_record(0x2C, &[])); // HEAP_DUMP_END
+
+    assert_no_panic(bytes, "bug14_empty_heap_dump");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-15: multiple unknown sub-tags in a single segment
+// ---------------------------------------------------------------------------
+// Three unknown sub-tags back-to-back, then a valid INSTANCE_DUMP after
+// them. After the first unknown tag, the segment remainder is skipped — the
+// subsequent unknown tags and the INSTANCE_DUMP are not processed.
+#[test]
+fn bug15_multiple_unknown_subtags_no_panic() {
+    let cls: u64 = 0x2001;
+    let obj: u64 = 0x1001;
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    sub.push(0x42); // unknown tag 1 — scanner skips segment remainder after this
+    sub.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]); // 8 bytes payload
+    sub.push(0x43); // unknown tag 2 (in remainder, never reached)
+    sub.extend_from_slice(&[0, 0, 0, 0]);
+    sub.extend_from_slice(&make_instance_dump(obj, cls, 0)); // also in remainder
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug15_multiple_unknown_subtags");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-16: INSTANCE_DUMP data_len exceeds segment boundary (asymmetric break)
+// ---------------------------------------------------------------------------
+// Before the fix: `if data_len > remaining { return Err(...) }` in both 2a
+// and 2b caused the outer loop to break mid-segment symmetrically. The outer
+// loop then called r.next_record() on the remaining segment bytes, which
+// could decode them as a top-level HEAP_DUMP record and re-enter fill_heap_2b,
+// writing more edges than 2a counted → OOB in build_from_fwd.
+// After the fix: both passes skip the segment remainder and return Ok —
+// no residual bytes are misinterpreted as top-level records.
+#[test]
+fn bug16_instance_dump_oversized_data_len_segment_skip_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+    let root_cls: u64 = 0x2002;
+
+    // First segment: valid objects
+    let mut seg1 = Vec::<u8>::new();
+    seg1.extend_from_slice(&make_root_sticky_class(root_cls));
+    seg1.extend_from_slice(&make_class_dump(cls));
+    seg1.extend_from_slice(&make_instance_dump(obj_a, cls, obj_b));
+    seg1.extend_from_slice(&make_instance_dump(obj_b, cls, obj_a));
+
+    // Second segment: oversized INSTANCE_DUMP + a valid INSTANCE_DUMP after it.
+    // After the fix, the oversized record skips the segment remainder, so the
+    // valid INSTANCE_DUMP is NOT processed — that's correct behaviour.
+    let mut seg2 = Vec::<u8>::new();
+    seg2.push(0x21); // INSTANCE_DUMP tag
+    write_id(&mut seg2, obj_a); // obj_id
+    seg2.extend_from_slice(&0u32.to_be_bytes()); // serial
+    write_id(&mut seg2, cls); // class_id
+    seg2.extend_from_slice(&99999u32.to_be_bytes()); // data_len = 99999 (way too big)
+    // Only 8 bytes of actual data, then segment ends
+    write_id(&mut seg2, 0xDEAD_CAFE);
+    seg2.extend_from_slice(&make_instance_dump(obj_b, cls, 0));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9001, "java/lang/Object"));
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_load_class(2, root_cls, 0x9001));
+    bytes.extend_from_slice(&make_record(0x0C, &seg1));
+    bytes.extend_from_slice(&make_record(0x0C, &seg2));
+    bytes.extend_from_slice(&make_record(0x2C, &[]));
+
+    assert_no_panic(bytes, "bug16_oversized_instance_two_segments");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-17: OBJ_ARRAY_DUMP with count exceeding segment boundary
+// ---------------------------------------------------------------------------
+// Same mechanism as BUG-16 but via OBJ_ARRAY_DUMP. Both 2a and 2b checked
+// `if byte_len > remaining` and returned Err. After the fix both skip
+// the segment remainder and return Ok.
+#[test]
+fn bug17_obj_array_oversized_count_segment_skip_no_panic() {
+    let arr_id: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+
+    // Segment: valid CLASS_DUMP, then OBJ_ARRAY_DUMP with count too large
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    sub.push(0x22); // OBJ_ARRAY_DUMP tag
+    write_id(&mut sub, arr_id); // object_id
+    sub.extend_from_slice(&0u32.to_be_bytes()); // serial
+    sub.extend_from_slice(&500000u32.to_be_bytes()); // count = 500000 → 4 MB refs
+    write_id(&mut sub, cls); // elem_class_id
+    // No element data — segment ends here, but declared length covers more
+    sub.extend_from_slice(&make_instance_dump(obj_b, cls, 0)); // after the too-large array
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug17_obj_array_oversized");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-18: PRIM_ARRAY_DUMP with count exceeding segment boundary
+// ---------------------------------------------------------------------------
+// Before the fix: `checked_sub!(remaining, ... + byte_len)` returned Err
+// on underflow. After the fix a pre-check skips the segment remainder.
+#[test]
+fn bug18_prim_array_oversized_count_no_panic() {
+    let arr_id: u64 = 0x1001;
+    let cls: u64 = 0x2001;
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    sub.push(0x23); // PRIM_ARRAY_DUMP tag
+    write_id(&mut sub, arr_id); // object_id
+    sub.extend_from_slice(&0u32.to_be_bytes()); // serial
+    sub.extend_from_slice(&999999u32.to_be_bytes()); // count = 999999
+    sub.push(8u8); // elem_type = byte
+    // Only 8 bytes of element data, then segment ends
+    sub.extend_from_slice(&[0u8; 8]);
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug18_prim_array_oversized");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-19: corrupt CLASS_DUMP (truncated mid-record)
+// ---------------------------------------------------------------------------
+// When CLASS_DUMP is truncated (fewer bytes than the fixed header requires),
+// count_class_dump_edges / fill_class_dump_edges return UnexpectedEof or
+// InvalidData. Before the fix: InvalidData propagated up and broke the outer
+// loop mid-segment. After the fix: both error kinds skip the segment remainder.
+#[test]
+fn bug19_corrupt_class_dump_no_panic() {
+    let cls: u64 = 0x2001;
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    // Truncated CLASS_DUMP: only the tag byte + partial class_id (3 bytes)
+    sub.push(0x20); // CLASS_DUMP tag
+    sub.extend_from_slice(&[0x00, 0x00, 0x20]); // partial class_id — truncated
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug19_corrupt_class_dump");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-20: CLASS_DUMP immediately followed by oversized INSTANCE_DUMP
+// ---------------------------------------------------------------------------
+// Tests that the CLASS_DUMP is processed successfully, then the oversized
+// INSTANCE_DUMP triggers the segment-skip path and returns Ok, so the
+// top-level record loop continues to any subsequent records without
+// misinterpreting the remaining bytes.
+#[test]
+fn bug20_class_dump_then_oversized_instance_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let cls: u64 = 0x2001;
+
+    // First segment: valid CLASS_DUMP + valid INSTANCE_DUMP
+    let mut seg1 = Vec::<u8>::new();
+    seg1.extend_from_slice(&make_root_sticky_class(cls));
+    seg1.extend_from_slice(&make_class_dump(cls));
+    seg1.extend_from_slice(&make_instance_dump(obj_a, cls, 0));
+
+    // Second segment: CLASS_DUMP again, then oversized INSTANCE_DUMP
+    let mut seg2 = Vec::<u8>::new();
+    seg2.extend_from_slice(&make_class_dump(cls)); // duplicate CLASS_DUMP is ok
+    seg2.push(0x21); // INSTANCE_DUMP
+    write_id(&mut seg2, obj_a);
+    seg2.extend_from_slice(&0u32.to_be_bytes());
+    write_id(&mut seg2, cls);
+    seg2.extend_from_slice(&88888u32.to_be_bytes()); // data_len way too large
+    write_id(&mut seg2, 0xCAFE_BABE); // partial data
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_record(0x0C, &seg1));
+    bytes.extend_from_slice(&make_record(0x0C, &seg2));
+    bytes.extend_from_slice(&make_record(0x2C, &[]));
+
+    assert_no_panic(bytes, "bug20_class_then_oversized_instance");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-21: Android ART obsolete root tags (ROOT_FINALIZING 0x8a,
+//         ROOT_REFERENCE_CLEANUP 0x8c) must not fall into unknown-tag handler
+// ---------------------------------------------------------------------------
+// Before the fix: these tags hit the `other =>` arm which skipped the
+// segment remainder — dropping all subsequent objects in that segment.
+// After the fix: they're matched explicitly (id-only payload, same as
+// ROOT_INTERNED_STRING) so the scan continues normally.
+#[test]
+fn bug21_android_art_obsolete_root_tags_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+    let root_obj: u64 = 0x3001;
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, obj_b));
+    // ROOT_FINALIZING (0x8a): id-only payload
+    sub.push(0x8a);
+    write_id(&mut sub, root_obj);
+    sub.extend_from_slice(&make_instance_dump(obj_b, cls, obj_a));
+    // ROOT_REFERENCE_CLEANUP (0x8c): id-only payload
+    sub.push(0x8c);
+    write_id(&mut sub, root_obj);
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug21_android_art_obsolete_roots");
 }

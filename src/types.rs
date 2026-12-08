@@ -53,8 +53,12 @@ pub mod heap {
     pub const ROOT_THREAD_OBJ: u8 = 0x08;
     /// Wire: `id`. Emitted by Android ART as an explicit root for interned strings.
     pub const ROOT_INTERNED_STRING: u8 = 0x89;
+    /// Wire: `id`. Android ART obsolete root for finalizable objects (ART no longer emits).
+    pub const ROOT_FINALIZING: u8 = 0x8a;
     /// Wire: `id`. Android ART root for objects held by the debugger.
     pub const ROOT_DEBUGGER: u8 = 0x8b;
+    /// Wire: `id`. Android ART obsolete root for reference-queue cleanup (ART no longer emits).
+    pub const ROOT_REFERENCE_CLEANUP: u8 = 0x8c;
     /// Wire: `id`. Android ART root for VM-internal references.
     pub const ROOT_VM_INTERNAL: u8 = 0x8d;
     /// Wire: `id` + `u4 thread_serial` + `u4 frame_num`. Android ART JNI monitor root.
