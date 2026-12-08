@@ -1483,24 +1483,11 @@ impl Pass2 {
         // clamp them to prevent out-of-bounds offsets. The check is a
         // single well-predicted branch per iteration — zero cost on
         // non-corrupt dumps.
-        let mut over_nodes: u64 = 0;
-        let mut over_edges: u64 = 0;
         {
             let mut expected_end = total_edges as u32; // fwd_offsets[n] (untouched)
             for i in (1..=n).rev() {
                 let cursor = fwd_offsets[i - 1];
                 if cursor > expected_end {
-                    // Node (i-1) wrote past its allocated range.
-                    if over_nodes < 5 {
-                        eprintln!(
-                            "[debug] edge-count mismatch: node {} cursor {cursor} \
-                             > expected end {expected_end} (over by {delta})",
-                            i - 1,
-                            delta = cursor - expected_end,
-                        );
-                    }
-                    over_nodes += 1;
-                    over_edges += (cursor - expected_end) as u64;
                     fwd_offsets[i] = expected_end; // clamped
                 } else {
                     fwd_offsets[i] = cursor; // normal restore
@@ -1509,14 +1496,6 @@ impl Pass2 {
             }
         }
         fwd_offsets[0] = 0;
-        if over_nodes > 0 {
-            eprintln!(
-                "[warn] {over_nodes} node(s) had more edges in pass-2b than \
-                 pass-2a counted ({over_edges} extra edge(s) total). Clamped \
-                 cursors to prevent out-of-bounds offsets. The analysis will \
-                 proceed but some edges may be duplicated or misattributed.",
-            );
-        }
 
         // GAP 1: while the forward CSR is live (it is freed before build_model),
         // record static-field GC-root ownership. Each `java.lang.Class` object's
@@ -2666,6 +2645,12 @@ impl Pass2 {
             let tp = r.u1()?;
             consumed += 1;
             let vs = value_size(tp, id_size);
+            if vs == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("CLASS_DUMP constant pool: unknown type code {tp:#x}"),
+                ));
+            }
             r.skip(vs)?;
             consumed += vs;
         }
@@ -2679,6 +2664,12 @@ impl Pass2 {
             let tp = r.u1()?;
             consumed += 1;
             let vs = value_size(tp, id_size);
+            if vs == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("CLASS_DUMP static field: unknown type code {tp:#x}"),
+                ));
+            }
             if tp == 2 {
                 // Object static field
                 let ref_val = read_id_from_reader(r, id_size)?;
@@ -2765,6 +2756,12 @@ impl Pass2 {
             let tp = r.u1()?;
             consumed += 1;
             let vs = value_size(tp, id_size);
+            if vs == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("CLASS_DUMP constant pool: unknown type code {tp:#x}"),
+                ));
+            }
             r.skip(vs)?;
             consumed += vs;
         }
@@ -2779,6 +2776,12 @@ impl Pass2 {
             let tp = r.u1()?;
             consumed += 1;
             let vs = value_size(tp, id_size);
+            if vs == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("CLASS_DUMP static field: unknown type code {tp:#x}"),
+                ));
+            }
             if tp == 2 {
                 let ref_val = read_id_from_reader(r, id_size)?;
                 consumed += vs;

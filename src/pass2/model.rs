@@ -646,7 +646,7 @@ fn name_idx_for(
 ) -> u16 {
     match (fwd_names, name_pool) {
         (Some(idx_vec), Some(pool)) => {
-            let ni = idx_vec[pos] as usize;
+            let ni = idx_vec.get(pos).copied().unwrap_or(0) as usize;
             let name: &str = if ni < pool.len() { &pool[ni] } else { "" };
             if name.is_empty() {
                 0u16
@@ -1218,7 +1218,7 @@ impl InboundBuilder {
         let InboundBuilder {
             n,
             in_cursors: _, // discarded — always recomputed from fwd_targets below
-            total_inb: total_inb_counted,
+            total_inb: _,
             synthetic_edges: _,
             // The rest are only needed by the file-scan path; drop them early to
             // free the id_map (~4 GB) before the inb_flat alloc.
@@ -1257,17 +1257,13 @@ impl InboundBuilder {
         // in_cursors[dst] bucket is exactly as large as the actual number of
         // times dst appears in fwd_targets — preventing OOB writes in the
         // scatter loop below.
-        let total_fwd = fwd_offsets.last().copied().unwrap_or(0) as u64;
-        if total_fwd != total_inb_counted {
-            eprintln!(
-                "[warn] inbound/forward edge count mismatch \
-                 (fwd={total_fwd} vs in_degree={total_inb_counted}); \
-                 recomputing in_cursors from fwd_targets"
-            );
-        }
+        // Use fwd_targets.len() as the authoritative edge count — it reflects
+        // the actual allocation, which may differ from fwd_offsets.last() if
+        // the fill overflowed or was truncated by a corrupt HPROF.
+        let total_fwd_usize = fwd_targets.len();
+        let total_fwd = total_fwd_usize as u64;
         let total_inb = total_fwd;
         let mut new_in_degree = vec![0u32; n];
-        let total_fwd_usize = total_fwd as usize;
         for pos in 0..total_fwd_usize {
             let dst = fwd_targets.get(pos) as usize;
             if dst < n {
@@ -1315,8 +1311,8 @@ impl InboundBuilder {
         for src in 0..n_nodes {
             let lo = fwd_offsets[src] as usize;
             let hi = fwd_offsets[src + 1] as usize;
-            if lo == hi {
-                continue; // no out-edges — skip copy_range + buf iteration
+            if lo >= hi {
+                continue; // no out-edges or non-monotonic offsets (corrupt data)
             }
             // Free fully-consumed fwd_targets chunks as the lo pointer advances.
             if lo >= next_fwd_free {

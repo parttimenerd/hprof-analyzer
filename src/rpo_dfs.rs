@@ -83,7 +83,7 @@ pub fn rpo_dfs(
             roots.len()
         } else {
             let v = top as usize;
-            (fwd_off[v + 1] - fwd_off[v]) as usize
+            fwd_off[v + 1].saturating_sub(fwd_off[v]) as usize
         };
 
         let mut pushed = false;
