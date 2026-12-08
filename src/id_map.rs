@@ -331,6 +331,13 @@ impl IdMap {
     pub fn addr_at(&self, i: usize) -> u64 {
         // Out of range (e.g. a u32::MAX "not in IdMap" sentinel reaching here)
         // → 0, the null address, instead of an out-of-bounds panic.
+        // Debug builds flag the caller: an out-of-range index means it carries
+        // a sentinel or stale index and would silently get address 0.
+        debug_assert!(
+            i < self.offsets.len(),
+            "IdMap::addr_at({i}) out of range (len {})",
+            self.offsets.len()
+        );
         if i >= self.offsets.len() {
             return 0;
         }
@@ -772,19 +779,36 @@ mod tests {
         assert_eq!(m.index_of(1), None);
     }
 
-    #[test]
-    fn addr_at_out_of_range_is_null() {
-        // Fuzz finding (tests/fuzz_graph.rs): a u32::MAX sentinel index
-        // reached addr_at and panicked indexing block_base.
+    fn three_addr_map() -> IdMap {
         let mut m = IdMap::new();
         for k in 0..3u64 {
             m.push(0x7f00_0000_0000 + k * 16);
         }
         m.sort_and_dedup();
+        m
+    }
+
+    // Fuzz finding (tests/fuzz_graph.rs): a u32::MAX sentinel index reached
+    // addr_at and panicked indexing block_base. Release: null address.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn addr_at_out_of_range_is_null() {
+        let m = three_addr_map();
         assert_eq!(m.addr_at(2), 0x7f00_0000_0020);
         assert_eq!(m.addr_at(3), 0);
         assert_eq!(m.addr_at(u32::MAX as usize), 0);
         assert_eq!(IdMap::new().addr_at(0), 0);
+    }
+
+    // Debug: an out-of-range index is a caller bug (sentinel/stale index), so
+    // it must fail loudly in tests rather than silently yield address 0.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "out of range")]
+    fn addr_at_out_of_range_asserts_in_debug() {
+        let m = three_addr_map();
+        assert_eq!(m.addr_at(2), 0x7f00_0000_0020);
+        let _ = m.addr_at(3);
     }
 
     #[test]
