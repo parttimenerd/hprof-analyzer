@@ -1456,9 +1456,16 @@ impl Pass2 {
         // out_degree above, so each fits within its node's slice.
         for &(src, dst) in &synthetic_edges {
             let pos = fwd_offsets[src as usize] as usize;
-            fwd_targets.set(pos, dst);
-            // Synthetic edges have no field name (index 0 = "no name").
-            fwd_offsets[src as usize] += 1;
+            if fwd_targets.try_set(pos, dst) {
+                // Synthetic edges have no field name (index 0 = "no name").
+                fwd_offsets[src as usize] += 1;
+            } else {
+                eprintln!(
+                    "[warn] synthetic edge overflow: pos {pos} >= capacity {} \
+                     (src node {src}, dst node {dst}) — skipping edge",
+                    fwd_targets.len(),
+                );
+            }
         }
 
         // B3 restore: each fwd_offsets[i] (i in 0..n) has advanced to node i's
@@ -2210,6 +2217,8 @@ impl Pass2 {
         let ids = id_size as u64;
         let mut cache = crate::id_map::IndexCache::new();
         let do_names = fwd_field_name_idx.is_some() && do_fwd;
+        let mut edge_overflow_fwd: u64 = 0;
+        let mut edge_overflow_inb: u64 = 0;
 
         macro_rules! add_edge {
             ($src:expr, $dst_addr:expr, $excluded:expr, $name_idx:expr) => {
@@ -2219,13 +2228,18 @@ impl Pass2 {
                         if do_fwd {
                             // fwd_offsets[src] is the in-place write cursor.
                             let pos = fwd_offsets[src] as usize;
-                            fwd_targets.set(pos, dst as u32);
-                            if do_names {
-                                if let Some(idx_vec) = fwd_field_name_idx.as_mut() {
-                                    idx_vec[pos] = $name_idx;
+                            if fwd_targets.try_set(pos, dst as u32) {
+                                if do_names {
+                                    if let Some(idx_vec) = fwd_field_name_idx.as_mut() {
+                                        if pos < idx_vec.len() {
+                                            idx_vec[pos] = $name_idx;
+                                        }
+                                    }
                                 }
+                                fwd_offsets[src] += 1;
+                            } else {
+                                edge_overflow_fwd += 1;
                             }
-                            fwd_offsets[src] += 1;
                         }
                         if do_inb {
                             // Inbound: store src with/without exclusion flag
@@ -2234,8 +2248,12 @@ impl Pass2 {
                             } else {
                                 src as u32
                             };
-                            inb_flat.set(in_degree[dst] as usize, inb_val);
-                            in_degree[dst] += 1;
+                            let inb_pos = in_degree[dst] as usize;
+                            if inb_flat.try_set(inb_pos, inb_val) {
+                                in_degree[dst] += 1;
+                            } else {
+                                edge_overflow_inb += 1;
+                            }
                         }
                     }
                 }
@@ -2490,6 +2508,24 @@ impl Pass2 {
                 }
             }
         }
+        if edge_overflow_fwd > 0 {
+            eprintln!(
+                "[warn] forward-edge overflow: {edge_overflow_fwd} edges exceeded \
+                 allocated CSR capacity ({cap} slots) — the HPROF file is likely \
+                 corrupt or truncated (pass-2b found more edges than pass-2a counted). \
+                 Skipped edges will cause missing references in the analysis.",
+                cap = fwd_targets.len(),
+            );
+        }
+        if edge_overflow_inb > 0 {
+            eprintln!(
+                "[warn] inbound-edge overflow: {edge_overflow_inb} edges exceeded \
+                 allocated inbound capacity ({cap} slots) — the HPROF file is likely \
+                 corrupt or truncated. Skipped edges will cause missing inbound \
+                 references in the analysis.",
+                cap = inb_flat.len(),
+            );
+        }
         Ok(())
     }
 
@@ -2534,12 +2570,17 @@ impl Pass2 {
                         if do_fwd {
                             // fwd_offsets[src] is the in-place write cursor.
                             let pos = fwd_offsets[src] as usize;
-                            fwd_targets.set(pos, dst as u32);
-                            fwd_offsets[src] += 1;
+                            if fwd_targets.try_set(pos, dst as u32) {
+                                fwd_offsets[src] += 1;
+                            }
+                            // Overflow here is rare (CLASS_DUMP edges are few);
+                            // the per-segment warning in fill_heap_2b covers it.
                         }
                         if do_inb {
-                            inb_flat.set(in_degree[dst] as usize, src as u32);
-                            in_degree[dst] += 1;
+                            let inb_pos = in_degree[dst] as usize;
+                            if inb_flat.try_set(inb_pos, src as u32) {
+                                in_degree[dst] += 1;
+                            }
                         }
                     }
                 }

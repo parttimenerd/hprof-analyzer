@@ -1301,6 +1301,7 @@ impl InboundBuilder {
         // 256 MB boundary — capping (fwd_targets + inb_flat) coexistence peak.
         let n_nodes = fwd_offsets.len().saturating_sub(1);
         let mut buf: Vec<u32> = Vec::with_capacity(4096);
+        let mut inb_overflow: u64 = 0;
         let mut next_fwd_free: usize = 1 << 26; // first chunk boundary = 64 M u32 = 256 MB
         // MADV_FREE hint on consumed fwd_offsets pages as src advances.
         // fwd_offsets[0..src] is dead after processing src; the hint tells the
@@ -1349,10 +1350,23 @@ impl InboundBuilder {
             for &dst in targets {
                 let dst = dst as usize;
                 if dst < n {
-                    inb_flat.set(in_cursors[dst] as usize, src as u32);
-                    in_cursors[dst] += 1;
+                    let pos = in_cursors[dst] as usize;
+                    if !inb_flat.try_set(pos, src as u32) {
+                        inb_overflow += 1;
+                    } else {
+                        in_cursors[dst] += 1;
+                    }
                 }
             }
+        }
+        if inb_overflow > 0 {
+            eprintln!(
+                "[warn] inbound-edge overflow during fwd-transpose: {inb_overflow} edges \
+                 exceeded allocated inbound capacity ({cap} slots) — the HPROF file \
+                 is likely corrupt or truncated. Skipped edges will cause missing \
+                 inbound references in the analysis.",
+                cap = inb_flat.len(),
+            );
         }
         // fwd_offsets and fwd_targets are no longer needed; free them before
         // Phase 4 allocates inb_data to reduce the coexistence peak.
@@ -1484,8 +1498,16 @@ impl InboundBuilder {
 
         // Synthetic thread->local INBOUND edges.
         for &(src, dst) in &synthetic_edges {
-            inb_flat.set(in_cursors[dst as usize] as usize, src);
-            in_cursors[dst as usize] += 1;
+            let pos = in_cursors[dst as usize] as usize;
+            if inb_flat.try_set(pos, src) {
+                in_cursors[dst as usize] += 1;
+            } else {
+                eprintln!(
+                    "[warn] synthetic inbound-edge overflow: pos {pos} >= capacity {} \
+                     (src node {src}, dst node {dst}) — skipping edge",
+                    inb_flat.len(),
+                );
+            }
         }
 
         crate::trace::probe("inbound: before Phase-4 (after 2b scan + drops)");
@@ -1759,8 +1781,16 @@ impl InboundBuilder {
         drop(field_plans_dense);
 
         for &(src, dst) in &synthetic_edges {
-            inb_flat.set(in_cursors[dst as usize] as usize, src);
-            in_cursors[dst as usize] += 1;
+            let pos = in_cursors[dst as usize] as usize;
+            if inb_flat.try_set(pos, src) {
+                in_cursors[dst as usize] += 1;
+            } else {
+                eprintln!(
+                    "[warn] synthetic inbound-edge overflow: pos {pos} >= capacity {} \
+                     (src node {src}, dst node {dst}) — skipping edge",
+                    inb_flat.len(),
+                );
+            }
         }
 
         crate::trace::probe("inbound: before Phase-4 (after mat-scan + drops)");
@@ -1805,6 +1835,8 @@ impl InboundBuilder {
                 }
             };
         }
+
+        let mut inb_overflow: u64 = 0;
 
         while remaining > 0 {
             let sub_tag = try_read!(r.u1());
@@ -1884,8 +1916,12 @@ impl InboundBuilder {
                     // Edge: instance → class object (inbound + outbound)
                     if let Some(dst) = cache.index_of(id_map, class_id) {
                         // inbound
-                        inb_flat.set(in_cursors[dst] as usize, src_idx as u32);
-                        in_cursors[dst] += 1;
+                        let pos = in_cursors[dst] as usize;
+                        if inb_flat.try_set(pos, src_idx as u32) {
+                            in_cursors[dst] += 1;
+                        } else {
+                            inb_overflow += 1;
+                        }
                         if COLLECT_FWD {
                             fwd.push(dst as u32);
                         }
@@ -1901,8 +1937,12 @@ impl InboundBuilder {
                                         super::read_ref(&scratch[off..], id_size as usize);
                                     if ref_val != 0 {
                                         if let Some(dst) = cache.index_of(id_map, ref_val) {
-                                            inb_flat.set(in_cursors[dst] as usize, src_idx as u32);
-                                            in_cursors[dst] += 1;
+                                            let pos = in_cursors[dst] as usize;
+                                            if inb_flat.try_set(pos, src_idx as u32) {
+                                                in_cursors[dst] += 1;
+                                            } else {
+                                                inb_overflow += 1;
+                                            }
                                             if COLLECT_FWD {
                                                 fwd.push(dst as u32);
                                             }
@@ -1938,8 +1978,12 @@ impl InboundBuilder {
                     // the rescan used to discard elem_class_id, dropping every
                     // such edge and under-filling the inbound CSR.
                     if let Some(dst) = cache.index_of(id_map, elem_class_id) {
-                        inb_flat.set(in_cursors[dst] as usize, src_idx as u32);
-                        in_cursors[dst] += 1;
+                        let pos = in_cursors[dst] as usize;
+                        if inb_flat.try_set(pos, src_idx as u32) {
+                            in_cursors[dst] += 1;
+                        } else {
+                            inb_overflow += 1;
+                        }
                         if COLLECT_FWD {
                             fwd.push(dst as u32);
                         }
@@ -1951,8 +1995,12 @@ impl InboundBuilder {
                             let ref_val = super::read_ref(&scratch[off..], id_size as usize);
                             if ref_val != 0 {
                                 if let Some(dst) = cache.index_of(id_map, ref_val) {
-                                    inb_flat.set(in_cursors[dst] as usize, src_idx as u32);
-                                    in_cursors[dst] += 1;
+                                    let pos = in_cursors[dst] as usize;
+                                    if inb_flat.try_set(pos, src_idx as u32) {
+                                        in_cursors[dst] += 1;
+                                    } else {
+                                        inb_overflow += 1;
+                                    }
                                     if COLLECT_FWD {
                                         fwd.push(dst as u32);
                                     }
@@ -2000,6 +2048,15 @@ impl InboundBuilder {
                     return Ok(());
                 }
             }
+        }
+        if inb_overflow > 0 {
+            eprintln!(
+                "[warn] inbound-edge overflow during rescan: {inb_overflow} edges \
+                 exceeded allocated inbound capacity ({cap} slots) — the HPROF file \
+                 is likely corrupt or truncated. Skipped edges will cause missing \
+                 inbound references in the analysis.",
+                cap = inb_flat.len(),
+            );
         }
         Ok(())
     }

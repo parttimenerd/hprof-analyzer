@@ -20,6 +20,7 @@ const CHUNK_MASK: usize = CHUNK_LEN - 1;
 #[derive(Default)]
 pub struct ChunkU32 {
     chunks: Vec<Vec<u32>>,
+    total_len: usize,
 }
 
 impl ChunkU32 {
@@ -49,7 +50,15 @@ impl ChunkU32 {
             chunks.push(vec![0u32; this]);
             remaining -= this;
         }
-        ChunkU32 { chunks }
+        ChunkU32 {
+            chunks,
+            total_len: len,
+        }
+    }
+
+    /// Total number of allocated u32 slots.
+    pub fn len(&self) -> usize {
+        self.total_len
     }
 
     /// Store `val` at `idx` (shift/mask chunk lookup; hot scatter-fill path).
@@ -58,6 +67,19 @@ impl ChunkU32 {
         let c = idx >> CHUNK_LOG;
         let o = idx & CHUNK_MASK;
         self.chunks[c][o] = val;
+    }
+
+    /// Store `val` at `idx`, returning `false` if `idx` is out of bounds.
+    #[inline(always)]
+    pub fn try_set(&mut self, idx: usize, val: u32) -> bool {
+        let c = idx >> CHUNK_LOG;
+        let o = idx & CHUNK_MASK;
+        if c < self.chunks.len() && o < self.chunks[c].len() {
+            self.chunks[c][o] = val;
+            true
+        } else {
+            false
+        }
     }
 
     /// Get the value at `idx`.

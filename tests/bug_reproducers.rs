@@ -8,7 +8,7 @@
 //! absent — the philosophers fixture is in git-LFS and may not be available on
 //! every machine.
 //!
-//! BUG-7 through BUG-20 are in-process tests (no dump file needed) that
+//! BUG-7 through BUG-25 are in-process tests (no dump file needed) that
 //! reproduce the OOB-panic vulnerability in `build_from_fwd` / `fill_heap_2b`
 //! triggered by unknown HEAP_DUMP sub-tags, oversized sub-record fields, and
 //! related edge-count mismatches.
@@ -1175,4 +1175,156 @@ fn bug21_android_art_obsolete_root_tags_no_panic() {
     bytes.extend_from_slice(&make_heap_dump(&sub));
 
     assert_no_panic(bytes, "bug21_android_art_obsolete_roots");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-22: INSTANCE_DUMP with data_len = 0 (zero-length field data)
+// ---------------------------------------------------------------------------
+// OpenJDK can emit instances with no instance fields (data_len == 0), e.g.
+// for java.lang.Class or flat-value types. A parser that treated data_len == 0
+// as corruption would reject these legitimately generated dumps.
+#[test]
+fn bug22_instance_dump_zero_data_len_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    // obj_a: data_len = 0 (no instance fields)
+    sub.push(0x21); // INSTANCE_DUMP
+    write_id(&mut sub, obj_a);
+    sub.extend_from_slice(&0u32.to_be_bytes()); // stack_serial
+    write_id(&mut sub, cls);
+    sub.extend_from_slice(&0u32.to_be_bytes()); // data_len = 0
+    // obj_b: regular instance with one ref field pointing to obj_a
+    sub.extend_from_slice(&make_instance_dump(obj_b, cls, obj_a));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+    bytes.extend_from_slice(&make_record(0x2C, &[]));
+
+    assert_no_panic(bytes, "bug22_zero_data_len");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-23: HEAP_DUMP_INFO (0xFE) followed by INSTANCE_DUMP in same segment
+// ---------------------------------------------------------------------------
+// Android ART emits HEAP_DUMP_INFO (sub-tag 0xFE) records inside HEAP_DUMP
+// segments to identify the heap region (app/zygote/image). The payload is
+// 4 bytes (heap type u32) + one id-sized string reference. If we read the
+// wrong number of bytes for HEAP_DUMP_INFO, the stream position shifts and
+// the following INSTANCE_DUMP is misinterpreted — typically as a panic or
+// spurious edge-count mismatch.
+#[test]
+fn bug23_heap_dump_info_then_instance_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+    let str_id: u64 = 0x9003; // string ID for heap name
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    // HEAP_DUMP_INFO (0xFE): 4-byte heap type + id-sized string ref
+    sub.push(0xFE);
+    sub.extend_from_slice(&1u32.to_be_bytes()); // heap_type = 1 (app heap)
+    write_id(&mut sub, str_id);
+    // obj_a and obj_b after the HEAP_DUMP_INFO — must remain parseable
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, obj_b));
+    sub.extend_from_slice(&make_instance_dump(obj_b, cls, obj_a));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_string_rec(str_id, "app"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+    bytes.extend_from_slice(&make_record(0x2C, &[]));
+
+    assert_no_panic(bytes, "bug23_heap_dump_info_then_instance");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-24: CLASS_DUMP with non-zero constant pool count (non-OpenJDK emitters)
+// ---------------------------------------------------------------------------
+// OpenJDK always writes cp_count=0 (hardcoded), but other JVMs or tools may
+// emit actual constant-pool entries. Each cp entry has: 2-byte name_id +
+// 1-byte type + type-sized value. If the cp loop misreads, subsequent statics
+// and instance-field counts are off — causing edge-count divergence and OOB
+// panic in build_from_fwd.
+#[test]
+fn bug24_class_dump_nonzero_cp_count_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let cls: u64 = 0x2001;
+
+    // Manually build a CLASS_DUMP with cp_count=2 (two constant-pool entries)
+    let mut cd = vec![0x20u8]; // CLASS_DUMP tag
+    write_id(&mut cd, cls);
+    cd.extend_from_slice(&1u32.to_be_bytes()); // serial
+    write_id(&mut cd, 0); // super
+    write_id(&mut cd, 0); // loader
+    write_id(&mut cd, 0); // signers
+    write_id(&mut cd, 0); // domain
+    write_id(&mut cd, 0); // res1
+    write_id(&mut cd, 0); // res2
+    cd.extend_from_slice(&(ID_SIZE as u32).to_be_bytes()); // instance_size
+    cd.extend_from_slice(&2u16.to_be_bytes()); // cp_count = 2
+    // cp entry 1: name_id(u2) + type(u1=4=boolean) + value(u1)
+    cd.extend_from_slice(&0x0001u16.to_be_bytes()); // name_id
+    cd.push(4u8); // type = boolean
+    cd.push(1u8); // value = true
+    // cp entry 2: name_id(u2) + type(u1=10=int) + value(u4)
+    cd.extend_from_slice(&0x0002u16.to_be_bytes()); // name_id
+    cd.push(10u8); // type = int
+    cd.extend_from_slice(&42u32.to_be_bytes()); // value = 42
+    cd.extend_from_slice(&0u16.to_be_bytes()); // static_count = 0
+    cd.extend_from_slice(&1u16.to_be_bytes()); // instance field count = 1
+    write_id(&mut cd, 0x9999);
+    cd.push(2u8); // type = Object
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&cd);
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, 0));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    assert_no_panic(bytes, "bug24_nonzero_cp_count");
+}
+
+// ---------------------------------------------------------------------------
+// BUG-25: Dump truncated before HEAP_DUMP_END (JVM crash mid-dump, OpenJDK)
+// ---------------------------------------------------------------------------
+// OpenJDK only writes HPROF_HEAP_DUMP_END (0x2C) in end_of_dump(), which is
+// called only on clean exit. If the JVM crashes or OOMs during the heap dump,
+// the file ends abruptly mid-segment. The parser must not panic; it may return
+// an error, but must not index out-of-bounds. This replicates the case where
+// the HEAP_DUMP_SEGMENT top-level record is well-formed (length field is
+// correct) but the outer record stream ends without 0x2C.
+#[test]
+fn bug25_no_heap_dump_end_marker_no_panic() {
+    let obj_a: u64 = 0x1001;
+    let obj_b: u64 = 0x1002;
+    let cls: u64 = 0x2001;
+
+    let mut sub = Vec::<u8>::new();
+    sub.extend_from_slice(&make_root_sticky_class(cls));
+    sub.extend_from_slice(&make_class_dump(cls));
+    sub.extend_from_slice(&make_instance_dump(obj_a, cls, obj_b));
+    sub.extend_from_slice(&make_instance_dump(obj_b, cls, obj_a));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    // Use make_record directly (not make_heap_dump) so we control the ending.
+    bytes.extend_from_slice(&make_record(0x0C, &sub)); // HEAP_DUMP, NO terminator
+    // File ends here — no HEAP_DUMP_END (0x2C) record.
+
+    assert_no_panic(bytes, "bug25_no_heap_dump_end");
 }
