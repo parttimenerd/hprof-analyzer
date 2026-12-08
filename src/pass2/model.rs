@@ -1355,7 +1355,13 @@ impl InboundBuilder {
                 }
             }
         }
-        let _ = inb_overflow;
+        if inb_overflow > 0 {
+            eprintln!(
+                "[warn] reference-graph mismatch: {inb_overflow} inbound edges did not fit the \
+                 counted layout and were dropped. The dump is likely corrupt or truncated; \
+                 retained sizes and paths may be inaccurate."
+            );
+        }
         // fwd_offsets and fwd_targets are no longer needed; free them before
         // Phase 4 allocates inb_data to reduce the coexistence peak.
         crate::trace::drop_vec(fwd_offsets);
@@ -1473,6 +1479,7 @@ impl InboundBuilder {
                             None, // dup_string_collector: inbound pass skips Pass B
                             &mut edge_overflow_fwd,
                             &mut edge_overflow_inb,
+                            None, // count_out: fill mode
                         )?;
                     }
                     tags::HEAP_DUMP_END => break,
@@ -1481,6 +1488,13 @@ impl InboundBuilder {
                         other => other?,
                     },
                 }
+            }
+            if edge_overflow_inb > 0 {
+                eprintln!(
+                    "[warn] reference-graph mismatch: {edge_overflow_inb} inbound edges did not \
+                     fit the counted layout and were dropped. The dump is likely corrupt or \
+                     truncated; retained sizes and paths may be inaccurate."
+                );
             }
         }
 
@@ -1540,7 +1554,11 @@ impl InboundBuilder {
         // Free consumed chunks every ~256 M slots crossed (one chunk).
         let mut next_free_at: usize = 1 << 26;
         for i in 0..n {
-            let end = in_cursors[i] as usize; // in_cursors[i] = end offset after fill
+            // in_cursors[i] = end offset after fill. Clamp to [start, total_inb]:
+            // on a corrupt dump (2a/2b edge-count divergence) a preceding node's
+            // cursor may have run into this node's range, making the cursors
+            // non-monotonic. Without the clamp `end - start` underflows.
+            let end = (in_cursors[i] as usize).clamp(start, (total_inb as usize).max(start));
 
             // Record a sampled block offset at each block boundary (BEFORE the
             // count-prefix), so a lookup for any node in the block can seek here
@@ -1574,7 +1592,7 @@ impl InboundBuilder {
                 nb.reserve(raw.len());
                 for &raw_val in raw {
                     let node = (raw_val & 0x7fff_ffff) as usize;
-                    let pre = dfn[node];
+                    let pre = dfn.get(node).copied().unwrap_or(u32::MAX);
                     if pre != u32::MAX {
                         nb.push(pre);
                         w += 1;
@@ -1584,7 +1602,7 @@ impl InboundBuilder {
                 inb_flat.copy_range(start, end, &mut nb);
                 for r in 0..nb.len() {
                     let node = (nb[r] & 0x7fff_ffff) as usize;
-                    let pre = dfn[node];
+                    let pre = dfn.get(node).copied().unwrap_or(u32::MAX);
                     if pre != u32::MAX {
                         nb[w] = pre;
                         w += 1;
@@ -1875,6 +1893,9 @@ impl InboundBuilder {
                         &mut None,
                         inb_flat,
                         in_cursors,
+                        None,      // count_out: fill mode
+                        &mut 0u64, // forward side unused (do_fwd = false)
+                        &mut inb_overflow,
                     ) {
                         Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(()),
                         other => other?,
@@ -2032,7 +2053,13 @@ impl InboundBuilder {
                 }
             }
         }
-        let _ = inb_overflow;
+        if inb_overflow > 0 {
+            eprintln!(
+                "[warn] reference-graph mismatch: {inb_overflow} inbound edges did not fit the \
+                 counted layout and were dropped. The dump is likely corrupt or truncated; \
+                 retained sizes and paths may be inaccurate."
+            );
+        }
         Ok(())
     }
 }

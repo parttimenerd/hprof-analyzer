@@ -1288,6 +1288,9 @@ impl Pass2 {
             .map(|idx| root_type_of.get(idx).copied().unwrap_or(heap::ROOT_UNKNOWN))
             .collect();
 
+        // Test-only fault injection (one thread-local read per analysis).
+        crate::testing::apply_fwd_count_fault(&mut out_degree);
+
         // ── Phase 3: Build forward-CSR offsets (prefix sum only) ────────
         // Done BEFORE compress-cold so out_degree (2 GB) is freed before the
         // compression transients, lowering the binding peak by ~2 GB.
@@ -1337,7 +1340,7 @@ impl Pass2 {
         // The forward fill runs FIRST (inside build); the inbound CSR is
         // deferred into InboundBuilder so its ~5.5GB does not coexist with
         // the rpo phase's arrays. The forward fill never touches inb_flat.
-        let total_edges = *fwd_offsets.last().unwrap() as usize;
+        let mut total_edges = *fwd_offsets.last().unwrap() as usize;
         let mut fwd_targets = crate::chunkvec::ChunkU32::zeroed(total_edges);
         // Optional per-edge field-name index, populated only under --ref-paths.
         // Parallel to fwd_targets (same indexing). 0 = "no name".
@@ -1400,102 +1403,219 @@ impl Pass2 {
         // write cursor during the fill, then restored by right-shift below.
         let mut edge_overflow_fwd: u64 = 0;
         let mut edge_overflow_inb: u64 = 0;
-        {
-            let mut r = source.open()?;
-            let mut scratch: Vec<u8> = Vec::with_capacity(4096);
-            let mut inb_flat_stub = crate::chunkvec::ChunkU32::zeroed(0);
-            let mut in_degree_stub: Vec<u32> = Vec::new();
-            loop {
-                // If a previous segment already overflowed, the reader is
-                // likely out of sync with the record stream — continuing
-                // would cascade-misparse garbage bytes as HEAP_DUMP_SEGMENTs
-                // and generate even more phantom edges. Stop early.
-                if edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
-                    break;
-                }
-                let (tag, length) = match r.next_record()? {
-                    None => break,
-                    Some(h) => h,
-                };
-                let result: io::Result<()> = (|| match tag {
-                    tags::HEAP_DUMP | tags::HEAP_DUMP_SEGMENT => Self::fill_heap_2b(
-                        &mut r,
-                        id_size,
-                        length,
-                        &p1.id_map,
-                        &class_addr_to_hist,
-                        &field_plans_dense,
-                        &field_plans_named_dense,
-                        true,
-                        false,
-                        &mut fwd_targets,
-                        &mut fwd_offsets,
-                        &mut fwd_field_name_idx_opt,
-                        &mut field_name_pool,
-                        &mut field_name_pool_idx,
-                        &mut inb_flat_stub,
-                        &mut in_degree_stub,
-                        &mut scratch,
-                        holder_has_any,
-                        &holder_boxed_bits,
-                        &mut boxed_holder_counts,
-                        &holder_string_bits,
-                        &mut string_holder_counts,
-                        &holder_dup_bits,
-                        &mut dup_array_holder_counts,
-                        dup_string_collector.as_mut(),
-                        &mut edge_overflow_fwd,
-                        &mut edge_overflow_inb,
-                    ),
-                    tags::HEAP_DUMP_END => Err(io::Error::new(HEAP_DUMP_END_KIND, "heap_dump_end")),
-                    _ => r.skip(length),
-                })();
-                match result {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == HEAP_DUMP_END_KIND => break,
-                    Err(e)
-                        if e.kind() == ErrorKind::UnexpectedEof
-                            || e.kind() == ErrorKind::InvalidData =>
-                    {
+
+        // One full record scan through `fill_heap_2b`. Used for the normal
+        // fill and — only when the fill disagrees with the 2a counts — for the
+        // repair's count-only scan and refill (see below).
+        macro_rules! fwd_scan {
+            ($do_fwd:expr, $holders:expr, $dup_col:expr, $count_out:expr) => {{
+                let mut r = source.open()?;
+                let mut scratch: Vec<u8> = Vec::with_capacity(4096);
+                let mut inb_flat_stub = crate::chunkvec::ChunkU32::zeroed(0);
+                let mut in_degree_stub: Vec<u32> = Vec::new();
+                let mut count_out: Option<&mut Vec<u32>> = $count_out;
+                loop {
+                    // If a previous segment already overflowed, the reader is
+                    // likely out of sync with the record stream — continuing
+                    // would cascade-misparse garbage bytes as HEAP_DUMP_SEGMENTs
+                    // and generate even more phantom edges. Stop early.
+                    if edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
                         break;
                     }
-                    Err(e) => return Err(e),
+                    let (tag, length) = match r.next_record()? {
+                        None => break,
+                        Some(h) => h,
+                    };
+                    let result: io::Result<()> = (|| match tag {
+                        tags::HEAP_DUMP | tags::HEAP_DUMP_SEGMENT => Self::fill_heap_2b(
+                            &mut r,
+                            id_size,
+                            length,
+                            &p1.id_map,
+                            &class_addr_to_hist,
+                            &field_plans_dense,
+                            &field_plans_named_dense,
+                            $do_fwd,
+                            false,
+                            &mut fwd_targets,
+                            &mut fwd_offsets,
+                            &mut fwd_field_name_idx_opt,
+                            &mut field_name_pool,
+                            &mut field_name_pool_idx,
+                            &mut inb_flat_stub,
+                            &mut in_degree_stub,
+                            &mut scratch,
+                            $holders,
+                            &holder_boxed_bits,
+                            &mut boxed_holder_counts,
+                            &holder_string_bits,
+                            &mut string_holder_counts,
+                            &holder_dup_bits,
+                            &mut dup_array_holder_counts,
+                            $dup_col,
+                            &mut edge_overflow_fwd,
+                            &mut edge_overflow_inb,
+                            count_out.as_deref_mut(),
+                        ),
+                        tags::HEAP_DUMP_END => {
+                            Err(io::Error::new(HEAP_DUMP_END_KIND, "heap_dump_end"))
+                        }
+                        _ => r.skip(length),
+                    })();
+                    match result {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == HEAP_DUMP_END_KIND => break,
+                        Err(e)
+                            if e.kind() == ErrorKind::UnexpectedEof
+                                || e.kind() == ErrorKind::InvalidData =>
+                        {
+                            break;
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
-            }
-        }
-        // Synthetic thread->local FORWARD edges. Their degrees were added to
-        // out_degree above, so each fits within its node's slice.
-        for &(src, dst) in &synthetic_edges {
-            let pos = fwd_offsets[src as usize] as usize;
-            if fwd_targets.try_set(pos, dst) {
-                // Synthetic edges have no field name (index 0 = "no name").
-                fwd_offsets[src as usize] += 1;
-            }
+            }};
         }
 
-        // B3 restore + cursor-mismatch check (fused into one backward pass).
-        //
-        // Each fwd_offsets[i] (i in 0..n) was used as a write-cursor during
-        // the fill and should now equal the original fwd_offsets[i+1].
-        // Right-shift to restore the prefix-sum layout. While doing so,
-        // detect nodes whose cursor exceeded their allocated range (a
-        // signal of a 2a/2b counting divergence or corrupt HPROF) and
-        // clamp them to prevent out-of-bounds offsets. The check is a
-        // single well-predicted branch per iteration — zero cost on
-        // non-corrupt dumps.
-        {
+        // Per-node fill verification. After the fill, node i's write cursor
+        // must equal its slice end (original fwd_offsets[i+1]). A plain total
+        // misses compensating errors (node A +1, node B −1), so compare a
+        // weighted checksum Σ w_i·end_i (taken before the fill) with Σ w_i·cursor_i
+        // (after). Pseudo-random odd weights make an undetected mismatch ~2⁻⁶⁴.
+        // Two O(n) passes, no extra memory; healthy dumps take no other cost.
+        #[inline(always)]
+        fn node_weight(i: usize) -> u64 {
+            ((i as u64).wrapping_add(1)).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
+        }
+        let end_checksum = |offs: &[u32]| -> u64 {
+            let mut s: u64 = 0;
+            for i in 0..n {
+                s = s.wrapping_add(node_weight(i).wrapping_mul(offs[i + 1] as u64));
+            }
+            s
+        };
+        // Synthetic thread->local FORWARD edges (their degrees are part of the
+        // count), then B3 restore: right-shift the cursors back into the
+        // prefix-sum layout, clamping any node whose cursor ran past its
+        // successor. Returns (cursor_checksum, clamped_nodes).
+        let finish_fill = |fwd_offsets: &mut Vec<u32>,
+                           fwd_targets: &mut crate::chunkvec::ChunkU32,
+                           total_edges: usize|
+         -> (u64, u64) {
+            for &(src, dst) in &synthetic_edges {
+                let pos = fwd_offsets[src as usize] as usize;
+                if fwd_targets.try_set(pos, dst) {
+                    // Synthetic edges have no field name (index 0 = "no name").
+                    fwd_offsets[src as usize] += 1;
+                }
+            }
+            let mut sig: u64 = 0;
+            let mut clamped: u64 = 0;
             let mut expected_end = total_edges as u32; // fwd_offsets[n] (untouched)
             for i in (1..=n).rev() {
                 let cursor = fwd_offsets[i - 1];
+                sig = sig.wrapping_add(node_weight(i - 1).wrapping_mul(cursor as u64));
                 if cursor > expected_end {
                     fwd_offsets[i] = expected_end; // clamped
+                    clamped += 1;
                 } else {
                     fwd_offsets[i] = cursor; // normal restore
                 }
                 expected_end = cursor.min(expected_end);
             }
+            fwd_offsets[0] = 0;
+            (sig, clamped)
+        };
+
+        let expected_sig = end_checksum(&fwd_offsets);
+        fwd_scan!(true, holder_has_any, dup_string_collector.as_mut(), None);
+        let (sig, clamped) = finish_fill(&mut fwd_offsets, &mut fwd_targets, total_edges);
+
+        // ── 2b repair ────────────────────────────────────────────────────
+        // The fill disagreed with the 2a counts (seen on real dumps: a node
+        // ending up with more edges than its slice, overwriting neighbours,
+        // and on the last node indexing past the array). Rebuild the layout
+        // from the fill's OWN edge semantics: a count-only scan through the
+        // very same `fill_heap_2b` code, then a refill into a fresh array.
+        // Count and fill now share one code path, so they agree by
+        // construction. Costs two extra scans, only on affected dumps.
+        let fwd_rebuilt = sig != expected_sig || clamped > 0 || edge_overflow_fwd > 0;
+        if fwd_rebuilt {
+            crate::testing::note_fwd_rebuild();
+            let first_total = total_edges;
+            let first_overflow = edge_overflow_fwd;
+            edge_overflow_fwd = 0;
+            edge_overflow_inb = 0;
+
+            // Free the inconsistent forward arrays BEFORE the recount: the
+            // count-only scan never touches them, so the repair's peak stays
+            // at or below the normal fill peak (out_degree2 is 4 B/node vs
+            // fwd_targets' 4 B/edge).
+            drop(std::mem::take(&mut fwd_targets));
+            if let Some(v) = fwd_field_name_idx_opt.as_mut() {
+                *v = Vec::new();
+            }
+            crate::trace::trim();
+            let mut out_degree2 = vec![0u32; n];
+            fwd_scan!(false, false, None, Some(&mut out_degree2));
+            for &(src, _) in &synthetic_edges {
+                let s = src as usize;
+                out_degree2[s] = out_degree2[s].saturating_add(1);
+            }
+            let mut acc: u64 = 0;
+            for i in 0..n {
+                fwd_offsets[i] = acc as u32;
+                acc += out_degree2[i] as u64;
+                if acc > u32::MAX as u64 {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        format!(
+                            "forward edge count exceeds u32::MAX ({acc}); \
+                             dump has too many references for the u32 CSR"
+                        ),
+                    ));
+                }
+            }
+            fwd_offsets[n] = acc as u32;
+            drop(out_degree2);
+            total_edges = acc as usize;
+
+            // Fresh arrays sized to the recount.
+            fwd_targets = crate::chunkvec::ChunkU32::zeroed(total_edges);
+            if let Some(v) = fwd_field_name_idx_opt.as_mut() {
+                *v = vec![0u16; total_edges];
+            }
+            // The first fill stopped at the first overflowing segment, so its
+            // per-edge side data is partial: re-collect it in full. (The dup-
+            // string collector is idempotent per array, so it just picks up
+            // whatever the first fill missed.)
+            boxed_holder_counts.clear();
+            string_holder_counts.clear();
+            dup_array_holder_counts.clear();
+
+            let expected_sig2 = end_checksum(&fwd_offsets);
+            fwd_scan!(true, holder_has_any, dup_string_collector.as_mut(), None);
+            let (sig2, clamped2) = finish_fill(&mut fwd_offsets, &mut fwd_targets, total_edges);
+            let ok = sig2 == expected_sig2 && clamped2 == 0 && edge_overflow_fwd == 0;
+            if crate::trace::enabled() || !ok {
+                eprintln!(
+                    "[{}] reference graph rebuilt: counting pass found {first_total} edges, \
+                     fill pass disagreed ({first_overflow} rejected past end, {clamped} nodes \
+                     clamped); recounted {total_edges} edges{}",
+                    if ok { "info" } else { "warn" },
+                    if ok {
+                        String::new()
+                    } else {
+                        format!(
+                            " but the refill still disagreed ({} rejected, {clamped2} clamped) \
+                             — the dump reads inconsistently; retained sizes and paths may be \
+                             inaccurate",
+                            edge_overflow_fwd
+                        )
+                    }
+                );
+            }
         }
-        fwd_offsets[0] = 0;
 
         // GAP 1: while the forward CSR is live (it is freed before build_model),
         // record static-field GC-root ownership. Each `java.lang.Class` object's
@@ -1783,7 +1903,7 @@ impl Pass2 {
         // in_cursors from the actual forward CSR so inbound scatter writes stay
         // in-bounds. The recount is O(total_edges); skip it on the common case
         // where both pass2a and pass2b agreed (no overflow).
-        if edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
+        if fwd_rebuilt || edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
             let total_fwd = *graph.fwd_offsets.last().unwrap_or(&0) as usize;
             in_cursors.iter_mut().for_each(|c| *c = 0);
             for pos in 0..total_fwd {
@@ -1817,7 +1937,7 @@ impl Pass2 {
         // in_degree count may diverge from what pass2b actually wrote on
         // On a corrupt dump the pass2a total_inb may undercount; use the actual
         // forward edge count (authoritative) so inb_flat is correctly sized.
-        let total_inb_actual = if edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
+        let total_inb_actual = if fwd_rebuilt || edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
             *graph.fwd_offsets.last().unwrap_or(&0) as u64
         } else {
             total_inb
@@ -2277,6 +2397,10 @@ impl Pass2 {
         mut dup_string_collector: Option<&mut DupStringPassB>,
         edge_overflow_fwd: &mut u64,
         edge_overflow_inb: &mut u64,
+        // Count-only mode (2b repair): when `Some`, each resolved edge bumps
+        // `count_out[src]` using exactly the fill's edge semantics. Combine
+        // with `do_fwd = do_inb = false` so nothing is written.
+        mut count_out: Option<&mut Vec<u32>>,
     ) -> io::Result<()> {
         let ids = id_size as u64;
         let mut cache = crate::id_map::IndexCache::new();
@@ -2287,6 +2411,9 @@ impl Pass2 {
                 if $dst_addr != 0 {
                     if let Some(dst) = cache.index_of(id_map, $dst_addr) {
                         let src = $src as usize;
+                        if let Some(c) = count_out.as_deref_mut() {
+                            c[src] = c[src].saturating_add(1);
+                        }
                         if do_fwd {
                             // fwd_offsets[src] is the in-place write cursor.
                             let pos = fwd_offsets[src] as usize;
@@ -2387,6 +2514,9 @@ impl Pass2 {
                         fwd_field_name_idx,
                         inb_flat,
                         in_degree,
+                        count_out.as_deref_mut(),
+                        &mut *edge_overflow_fwd,
+                        &mut *edge_overflow_inb,
                     ) {
                         Err(e)
                             if e.kind() == ErrorKind::UnexpectedEof
@@ -2588,6 +2718,12 @@ impl Pass2 {
         fwd_field_name_idx: &mut Option<Vec<u16>>,
         inb_flat: &mut crate::chunkvec::ChunkU32,
         in_degree: &mut Vec<u32>,
+        mut count_out: Option<&mut Vec<u32>>,
+        // Rejected (out-of-capacity) writes. A rejected write does not advance
+        // its cursor, so without these counters the fill verification could
+        // not see it — the edge would vanish silently.
+        edge_overflow_fwd: &mut u64,
+        edge_overflow_inb: &mut u64,
     ) -> io::Result<u64> {
         let ids = id_size as u64;
         let mut consumed = 0u64;
@@ -2611,19 +2747,24 @@ impl Pass2 {
                 if $dst_addr != 0 {
                     if let Some(dst) = id_map.index_of($dst_addr) {
                         let src = $src as usize;
+                        if let Some(c) = count_out.as_deref_mut() {
+                            c[src] = c[src].saturating_add(1);
+                        }
                         if do_fwd {
                             // fwd_offsets[src] is the in-place write cursor.
                             let pos = fwd_offsets[src] as usize;
                             if fwd_targets.try_set(pos, dst as u32) {
                                 fwd_offsets[src] += 1;
+                            } else {
+                                *edge_overflow_fwd += 1;
                             }
-                            // Overflow here is rare (CLASS_DUMP edges are few);
-                            // the per-segment warning in fill_heap_2b covers it.
                         }
                         if do_inb {
                             let inb_pos = in_degree[dst] as usize;
                             if inb_flat.try_set(inb_pos, src as u32) {
                                 in_degree[dst] += 1;
+                            } else {
+                                *edge_overflow_inb += 1;
                             }
                         }
                     }

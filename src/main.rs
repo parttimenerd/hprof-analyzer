@@ -46,6 +46,8 @@ mod run_oql;
 mod serve;
 mod source;
 mod sweep;
+#[allow(dead_code)] // test-only fault-injection setters are unused by the binary
+mod testing;
 mod trace;
 mod types;
 mod unreachable_retained;

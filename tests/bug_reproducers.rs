@@ -1429,3 +1429,150 @@ fn bug28_stack_trace_extra_bytes_no_desync() {
 
     assert_no_panic(bytes, "bug28_stack_trace_extra_bytes");
 }
+
+// ---------------------------------------------------------------------------
+// BUG-29: pass 2a / 2b forward edge-count divergence
+// ---------------------------------------------------------------------------
+// Production crash on a 5.3 GB (gzip) dump from a recent JDK, v0.3.5:
+//   thread 'main' panicked at src/chunkvec.rs:60:23:
+//   index out of bounds: the len is 45247146 but the index is 45247146
+// The 2b fill wrote more forward edges than 2a had counted. The in-place
+// write cursors then silently overwrite neighbouring nodes' slots and, for
+// the last node, index past the array. The root cause in that dump is not
+// yet known, so the divergence is injected via `testing::set_fwd_count_fault`.
+// The fix detects the mismatch with a per-node checksum and rebuilds the
+// forward CSR from the fill's own edge semantics; the result must be
+// IDENTICAL to a clean run — not merely panic-free.
+
+/// Two HEAP_DUMP_SEGMENTs (so the "first fill stops at the first overflowing
+/// segment" path is covered): class `cls` (sticky root) has a static → a,
+/// and a → b → c → d → a.
+fn bug29_dump() -> Vec<u8> {
+    let cls: u64 = 0x2001;
+    let (a, b, c, d) = (0x1001u64, 0x1002u64, 0x1003u64, 0x1004u64);
+    let mut seg1 = Vec::<u8>::new();
+    seg1.extend_from_slice(&make_root_sticky_class(cls));
+    seg1.extend_from_slice(&make_class_dump_with_static(cls, a));
+    seg1.extend_from_slice(&make_instance_dump(a, cls, b));
+    seg1.extend_from_slice(&make_instance_dump(b, cls, c));
+    let mut seg2 = Vec::<u8>::new();
+    seg2.extend_from_slice(&make_instance_dump(c, cls, d));
+    seg2.extend_from_slice(&make_instance_dump(d, cls, a));
+
+    let mut bytes = hprof_header();
+    bytes.extend_from_slice(&make_string_rec(0x9002, "test/Cls"));
+    bytes.extend_from_slice(&make_load_class(1, cls, 0x9002));
+    bytes.extend_from_slice(&make_record(0x1C, &seg1)); // HEAP_DUMP_SEGMENT
+    bytes.extend_from_slice(&make_record(0x1C, &seg2));
+    bytes.extend_from_slice(&make_record(0x2C, &[])); // HEAP_DUMP_END
+    bytes
+}
+
+/// Resets the thread-local fault even if the analysis panics.
+struct FaultGuard;
+impl Drop for FaultGuard {
+    fn drop(&mut self) {
+        hprof_analyzer::testing::set_fwd_count_fault(hprof_analyzer::testing::FwdCountFault::None);
+    }
+}
+
+fn bug29_analyze(
+    fault: hprof_analyzer::testing::FwdCountFault,
+) -> (hprof_analyzer::report::Report, Vec<u64>) {
+    let _guard = FaultGuard;
+    hprof_analyzer::testing::set_fwd_count_fault(fault);
+    let before = hprof_analyzer::testing::fwd_rebuilds();
+    let source = HprofSource::from_bytes(bug29_dump(), "bug29");
+    let out = hprof_analyzer::analyze_to_report_with_retained(&source, &AnalyzeOptions::default())
+        .expect("analysis must succeed");
+    let rebuilds = hprof_analyzer::testing::fwd_rebuilds() - before;
+    let expect = if fault == hprof_analyzer::testing::FwdCountFault::None {
+        0
+    } else {
+        1
+    };
+    assert_eq!(
+        rebuilds, expect,
+        "forward-CSR repair count for fault {fault:?}"
+    );
+    out
+}
+
+/// Paths (JSON pointer-ish) at which two reports differ, for a readable failure.
+fn report_diff(
+    a: &hprof_analyzer::report::Report,
+    b: &hprof_analyzer::report::Report,
+) -> Vec<String> {
+    fn walk(p: &str, a: &serde_json::Value, b: &serde_json::Value, out: &mut Vec<String>) {
+        use serde_json::Value::*;
+        match (a, b) {
+            (Object(x), Object(y)) => {
+                for k in x.keys().chain(y.keys().filter(|k| !x.contains_key(*k))) {
+                    let null = Null;
+                    walk(
+                        &format!("{p}/{k}"),
+                        x.get(k).unwrap_or(&null),
+                        y.get(k).unwrap_or(&null),
+                        out,
+                    );
+                }
+            }
+            (Array(x), Array(y)) if x.len() == y.len() => {
+                for (i, (u, v)) in x.iter().zip(y).enumerate() {
+                    walk(&format!("{p}/{i}"), u, v, out);
+                }
+            }
+            _ if p == "/generated" => {} // wall-clock timestamp
+            _ if a != b => out.push(format!("{p}: {a} != {b}")),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        "",
+        &serde_json::to_value(a).unwrap(),
+        &serde_json::to_value(b).unwrap(),
+        &mut out,
+    );
+    out
+}
+
+#[test]
+fn bug29_fwd_undercount_last_node_is_repaired() {
+    use hprof_analyzer::testing::FwdCountFault;
+    let (clean_report, clean_retained) = bug29_analyze(FwdCountFault::None);
+    assert!(
+        clean_retained.iter().any(|&r| r > 0),
+        "fixture must produce a non-trivial graph"
+    );
+    let (report, retained) = bug29_analyze(FwdCountFault::UndercountLast);
+    assert_eq!(
+        retained, clean_retained,
+        "retained sizes must match a clean run"
+    );
+    let diff = report_diff(&report, &clean_report);
+    assert!(
+        diff.is_empty(),
+        "report must match a clean run; differs at:\n{}",
+        diff.join("\n")
+    );
+}
+
+#[test]
+fn bug29_fwd_compensating_miscount_is_repaired() {
+    // Totals agree and no write is rejected: only the per-node checksum
+    // catches this (a plain total comparison would miss it).
+    use hprof_analyzer::testing::FwdCountFault;
+    let (clean_report, clean_retained) = bug29_analyze(FwdCountFault::None);
+    let (report, retained) = bug29_analyze(FwdCountFault::ShiftFirstToLast);
+    assert_eq!(
+        retained, clean_retained,
+        "retained sizes must match a clean run"
+    );
+    let diff = report_diff(&report, &clean_report);
+    assert!(
+        diff.is_empty(),
+        "report must match a clean run; differs at:\n{}",
+        diff.join("\n")
+    );
+}

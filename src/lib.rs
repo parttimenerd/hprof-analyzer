@@ -36,6 +36,8 @@ mod reader;
 pub mod redact;
 pub mod secrets;
 pub mod source;
+#[doc(hidden)]
+pub mod testing;
 pub use source::HprofSource;
 pub mod report;
 mod retained;

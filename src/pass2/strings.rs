@@ -50,6 +50,12 @@ impl DupStringPassB {
             Some(c) => c,
             None => return, // not a String backing array
         };
+        // Idempotent per array: a repeated record for the same address (a dump
+        // that writes it twice, or the 2b repair refill re-visiting arrays
+        // already seen by the first fill) must not double-count waste.
+        if self.arr_hash.contains_key(&addr) {
+            return;
+        }
         let decoded = decode_java_string(bytes, coder);
         let mut h = DefaultHasher::new();
         decoded.hash(&mut h);
