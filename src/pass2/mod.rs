@@ -2425,6 +2425,17 @@ impl Pass2 {
                     }
                     // No object edges from prim arrays
                 }
+                heap::HEAP_DUMP_INFO => {
+                    // Android ART: u4 heap_id + id heap_name_string_id — no edges, just skip.
+                    // Must handle here (same as 2a): hitting `other =>` returns Err(InvalidData),
+                    // which causes the outer loop to break WITHOUT consuming the remaining bytes
+                    // in the segment. The outer loop then re-reads mid-segment as top-level
+                    // records, misparses them as HEAP_DUMP[_SEGMENT] with a large `length`, and
+                    // calls fill_heap_2b again on garbage bytes — writing more forward edges than
+                    // 2a counted, causing the OOB panic in build_from_fwd.
+                    try_read!(r.skip(4 + ids));
+                    checked_sub!(remaining, 4 + ids);
+                }
                 other => {
                     return Err(io::Error::new(
                         ErrorKind::InvalidData,
