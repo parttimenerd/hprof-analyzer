@@ -19,6 +19,17 @@ All notable changes to hprof-analyzer are documented here.
 
 ### Fixed
 
+- **Corrupt HPROF robustness** — several panic vectors on malformed dumps eliminated:
+  - `CLASS_DUMP` constant-pool and static-field loops return `Err(InvalidData)` on unknown type codes (previously skipped 0 bytes → infinite loop).
+  - `ChunkU32::free_below` / `copy_range` / `range_slice` are bounds-safe against freed or OOB chunks.
+  - Inbound-CSR recount uses `fwd_targets.len()` as the authoritative edge count rather than `fwd_offsets.last()`, preventing OOB reads on corrupt data.
+  - Forward-CSR scatter loop uses `lo >= hi` guard (was `lo == hi`) to skip non-monotonic offsets.
+  - `rpo_dfs` uses `saturating_sub` for the out-degree calculation to avoid underflow panic in debug builds.
+  - `name_idx_for` uses `.get(pos)` instead of a direct index, preventing panic when `--ref-paths` captures are sparse.
+  - `ChunkU32::try_set` uses a single-comparison fast path with an unchecked write (no redundant Vec bounds check on the scatter-fill hot path).
+- **Stream desync on oversized `LOAD_CLASS` / `STACK_FRAME` / `STACK_TRACE` records** — parser now skips excess bytes instead of desyncing.
+- **Inbound scatter OOB on corrupt dumps** — `fill_heap_2b` uses `try_set` (bounds-checked, no panic) for all inbound-edge writes; a slow-path recompute corrects per-node cursor positions when overflow is detected.
+- **Degree-count wrap on extreme corrupt data** — out-degree and in-degree counters use `saturating_add` to prevent silent u32 wrap → zero-slot allocation → misplaced edges.
 - **OQL: `WHERE @root`** — was desugared to `IS NOT NULL` (always true); now correctly desugars to `= true`.
 - **OQL: `WHERE @root` / `@GCRoots` in `heap query` mode** — deferred to the late phase where GC-root tags are populated.
 - **OQL: `GROUP BY` deferred WHERE with `@length`** — reads the scan-time-captured value instead of re-evaluating (which returned `Null`).
