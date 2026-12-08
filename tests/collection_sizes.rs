@@ -12,7 +12,6 @@ use hprof_analyzer::AnalyzeOptions;
 use hprof_analyzer::query::model::QueryValue;
 
 #[path = "common/heap_builder.rs"]
-#[allow(dead_code)]
 mod heap_builder;
 
 use heap_builder::{HeapBuilder, int_field, obj_field};
