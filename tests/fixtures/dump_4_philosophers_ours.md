@@ -65,7 +65,7 @@ _Automated signals pointing to where memory concentrates and what to investigate
 - **One Leak or Many:** the single biggest object, `scala.runtime.LazyVals$`, retains 21.5% and the top 10 retain 44.7% of the heap; 12 objects each hold ≥1%. See [Top Consumers](#top-consumers).
 - **Fixed per-Object Header Overhead:** 2.7 MB (23.3% of heap) consumed by JVM object headers alone (236,457 objects × 12 B each) — consider replacing wrapper objects with primitive arrays, off-heap buffers, or primitive-specialized collections. See [Object Header Overhead](#object-header-overhead).
 - **Hash-Map Collision Hotspot:** 6 of 537 tracked maps (1.1%) have a load factor > 90% — over-packed hash tables cause long collision chains and degrade lookup performance. Increase initial capacity or lower the load factor (pass `initialCapacity` and `loadFactor` to the constructor, default is 0.75). See [Collections](#collections).
-- **Empty-Collection Cemetery:** 5,522 of 6,186 tracked collections (89.3%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
+- **Empty-Collection Cemetery:** 5,542 of 6,393 tracked collections (86.7%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
 - **Component Retention Imbalance:** Component `<boot>` retains 76.0% of heap (31.4 MB) while the next largest component (`java/net/URLClassLoader`) retains only 17.1%. In a multi-module or multi-app deployment (OSGi, EE, Tomcat) this imbalance means one component dominates the heap. Investigate whether a class-loader-scoped cache, static field, or event-listener registration in `<boot>` is accumulating without a release path. See [Top Components](#top-components).
 - **Collection Waste Not Analyzed:** Collection waste not analyzed — re-run with `--collections` to check for wasted capacity.
 
@@ -87,7 +87,7 @@ Reclaimable bytes broken down by waste category and rule:
 
 | Category            | Rule                                      | Reclaimable |
 | ------------------- | ----------------------------------------- | ----------: |
-| Collection Capacity | [Empty-Collection Cemetery](#collections) |    431.4 KB |
+| Collection Capacity | [Empty-Collection Cemetery](#collections) |    433.0 KB |
 
 ## System Overview
 
@@ -6332,14 +6332,14 @@ _Collection fill ratios, map load factors, and constant-value primitive array gr
 
 | Kind      |     Count | Total Elements | Max Elements | Total Shallow |
 | --------- | --------: | -------------: | -----------: | ------------: |
-| list      |       106 |          1,300 |          491 |        2.5 KB |
-| map       |     5,931 |         11,145 |        2,889 |      364.3 KB |
-| set       |       149 |          2,688 |        1,063 |        3.5 KB |
-| **Total** | **6,186** |     **15,133** |              |  **370.3 KB** |
+| list      |       197 |          2,197 |          604 |        4.6 KB |
+| map       |     6,042 |         18,305 |        2,889 |      371.2 KB |
+| set       |       154 |          2,697 |        1,063 |        3.6 KB |
+| **Total** | **6,393** |     **23,199** |              |  **379.5 KB** |
 
 ### Collection Fill Ratio
 
-_Fraction of each collection's capacity in use — low fill wastes backing-array memory. 6,186 collections analyzed (901 non-empty tracked)._
+_Fraction of each collection's capacity in use — low fill wastes backing-array memory. 6,393 collections analyzed (901 non-empty tracked)._
 
 |      Fill % | Collections |     Shallow |       Wasted |
 | ----------: | ----------: | ----------: | -----------: |
@@ -6358,24 +6358,24 @@ _Fraction of each collection's capacity in use — low fill wastes backing-array
 
 ### Collections by Size
 
-_Element-count distribution of collections, bucketed by size — 6,186 tracked; 5,522 empty; 1 additional empties are recognized JDK/Scala singleton sentinels (e.g. `scala.Nil$`, `Collections.emptyList()`) — expected runtime constants, not counted as empty._
+_Element-count distribution of collections, bucketed by size — 6,393 tracked; 5,542 empty; 1 additional empties are recognized JDK/Scala singleton sentinels (e.g. `scala.Nil$`, `Collections.emptyList()`) — expected runtime constants, not counted as empty._
 
 |    Size ≤ | Collections |     Shallow |
 | --------: | ----------: | ----------: |
-|       ≤ 1 |         208 |      9.3 KB |
-|       ≤ 2 |          95 |      3.7 KB |
-|       ≤ 4 |         181 |      6.0 KB |
-|       ≤ 8 |          73 |      2.8 KB |
-|      ≤ 16 |          50 |      2.0 KB |
-|      ≤ 32 |          21 |       720 B |
-|      ≤ 64 |          12 |       488 B |
+|       ≤ 1 |         283 |     12.4 KB |
+|       ≤ 2 |         115 |      4.5 KB |
+|       ≤ 4 |         213 |      7.2 KB |
+|       ≤ 8 |          94 |      3.6 KB |
+|      ≤ 16 |          55 |      2.2 KB |
+|      ≤ 32 |          38 |      1.7 KB |
+|      ≤ 64 |          17 |       808 B |
 |     ≤ 128 |           7 |       296 B |
-|     ≤ 256 |           6 |       328 B |
+|     ≤ 256 |           8 |       456 B |
 |     ≤ 512 |           4 |       144 B |
-|   ≤ 1,024 |           3 |       144 B |
+|   ≤ 1,024 |          13 |       744 B |
 |   ≤ 2,048 |           1 |        24 B |
 |   ≤ 4,096 |           2 |        96 B |
-| **Total** |     **663** | **26.0 KB** |
+| **Total** |     **850** | **33.9 KB** |
 
 ### Array Fill Ratio
 
@@ -6398,7 +6398,7 @@ _Non-null element fraction of object arrays — low fill leaves most slots empty
 
 ### Map Load Factor
 
-_Load factor (occupied slots ÷ capacity) for 537 of 5,931 maps; high values (≥ 90%) signal dense packing and longer bucket chains per lookup._
+_Load factor (occupied slots ÷ capacity) for 537 of 6,042 maps; high values (≥ 90%) signal dense packing and longer bucket chains per lookup._
 
 |      Load % |    Maps |     Shallow |
 | ----------: | ------: | ----------: |

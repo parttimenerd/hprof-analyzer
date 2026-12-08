@@ -64,7 +64,7 @@ _Automated signals pointing to where memory concentrates and what to investigate
 - **Sparse Object Arrays:** 38,119 object arrays are ≤20% full (5.9 MB wasted on null slots) — sparse or multi-dimensional array structures consuming excess memory. Replace with a `HashMap` / `SparseArray`, a `List` that grows on demand, or a dedicated sparse-matrix library. See [Collections](#collections).
 - **Fixed per-Object Header Overhead:** 10.9 MB (36.6% of heap) consumed by JVM object headers alone (952,666 objects × 12 B each) — consider replacing wrapper objects with primitive arrays, off-heap buffers, or primitive-specialized collections. See [Object Header Overhead](#object-header-overhead).
 - **Hash-Map Collision Hotspot:** 6 of 533 tracked maps (1.1%) have a load factor > 90% — over-packed hash tables cause long collision chains and degrade lookup performance. Increase initial capacity or lower the load factor (pass `initialCapacity` and `loadFactor` to the constructor, default is 0.75). See [Collections](#collections).
-- **Empty-Collection Cemetery:** 5,821 of 6,491 tracked collections (89.7%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
+- **Empty-Collection Cemetery:** 5,841 of 6,710 tracked collections (87.0%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
 - **Deep Retention Chain (Linked-List Shape):** The dominator tree's longest chain is 41,355 hops — this is a linked-list-shaped heap. Memory is being accumulated object-by-object in an unbounded chain (e.g. `LinkedList`, `ArrayDeque` backed by a linked structure, or a recursive data structure). Consider replacing with an array-backed container (`ArrayList`, `ArrayDeque`) or bounding growth. See [Dominator Analysis](#dominator-analysis).
 - **Self-Referential Class Accumulation:** `cafesat.asts.core.Trees$ConnectiveApplication` is self-referential — 35,073 of its 43,982 instances (79.7%) are nested inside another `cafesat.asts.core.Trees$ConnectiveApplication` instance, forming a recursive tree/chain shape that totals 3.9 MB (13.0% of reachable heap). This is a common OOM pattern for tree/graph data structures that grow without a size bound (e.g. a cache keyed by node, a session tree that never prunes). Check whether `cafesat.asts.core.Trees$ConnectiveApplication` has an unbounded self-referential field (a `List<cafesat.asts.core.Trees$ConnectiveApplication>`/`Map<K,cafesat.asts.core.Trees$ConnectiveApplication>` child collection, or a parent/sibling back-reference) and whether instances are ever removed once added. See [System Overview](#system-overview).
 - **Collection Waste Not Analyzed:** Collection waste not analyzed — re-run with `--collections` to check for wasted capacity.
@@ -88,7 +88,7 @@ Reclaimable bytes broken down by waste category and rule:
 | Category            | Rule                                      | Reclaimable |
 | ------------------- | ----------------------------------------- | ----------: |
 | Collection Capacity | [Sparse Object Arrays](#collections)      |      5.9 MB |
-| Collection Capacity | [Empty-Collection Cemetery](#collections) |    454.8 KB |
+| Collection Capacity | [Empty-Collection Cemetery](#collections) |    456.3 KB |
 
 ## System Overview
 
@@ -6518,14 +6518,14 @@ _Collection fill ratios, map load factors, and constant-value primitive array gr
 
 | Kind      |     Count | Total Elements | Max Elements | Total Shallow |                  |
 | --------- | --------: | -------------: | -----------: | ------------: | ---------------- |
-| list      |       105 |          1,261 |          485 |        2.5 KB | █▊               |
-| map       |     6,237 |         11,446 |        2,889 |      383.6 KB | ████████████████ |
-| set       |       149 |          2,688 |        1,063 |        3.5 KB | ███▊             |
-| **Total** | **6,491** |     **15,395** |              |  **389.5 KB** |                  |
+| list      |       208 |          2,203 |          604 |        4.9 KB | █▉               |
+| map       |     6,348 |         18,453 |        2,889 |      390.5 KB | ████████████████ |
+| set       |       154 |          2,697 |        1,063 |        3.6 KB | ██▎              |
+| **Total** | **6,710** |     **23,353** |              |  **399.0 KB** |                  |
 
 ### Collection Fill Ratio
 
-_Fraction of each collection's capacity in use — low fill wastes backing-array memory. 6,491 collections analyzed (899 non-empty tracked)._
+_Fraction of each collection's capacity in use — low fill wastes backing-array memory. 6,710 collections analyzed (899 non-empty tracked)._
 
 |      Fill % | Collections |     Shallow |       Wasted |                  |
 | ----------: | ----------: | ----------: | -----------: | ---------------- |
@@ -6544,24 +6544,24 @@ _Fraction of each collection's capacity in use — low fill wastes backing-array
 
 ### Collections by Size
 
-_Element-count distribution of collections, bucketed by size — 6,491 tracked; 5,821 empty; 1 additional empties are recognized JDK/Scala singleton sentinels (e.g. `scala.Nil$`, `Collections.emptyList()`) — expected runtime constants, not counted as empty._
+_Element-count distribution of collections, bucketed by size — 6,710 tracked; 5,841 empty; 1 additional empties are recognized JDK/Scala singleton sentinels (e.g. `scala.Nil$`, `Collections.emptyList()`) — expected runtime constants, not counted as empty._
 
 |    Size ≤ | Collections |     Shallow |                  |
 | --------: | ----------: | ----------: | ---------------- |
-|       ≤ 1 |         215 |      9.7 KB | ████████████████ |
-|       ≤ 2 |          95 |      3.7 KB | ███████          |
-|       ≤ 4 |         184 |      6.1 KB | █████████████▋   |
-|       ≤ 8 |          72 |      2.8 KB | █████▎           |
-|      ≤ 16 |          48 |      1.9 KB | ███▌             |
-|      ≤ 32 |          19 |       648 B | █▍               |
-|      ≤ 64 |          13 |       512 B | ▉                |
-|     ≤ 128 |           7 |       296 B | ▌                |
-|     ≤ 256 |           6 |       328 B | ▍                |
-|     ≤ 512 |           4 |       144 B | ▎                |
-|   ≤ 1,024 |           3 |       144 B | ▏                |
+|       ≤ 1 |         290 |     12.8 KB | ████████████████ |
+|       ≤ 2 |         115 |      4.5 KB | ██████▎          |
+|       ≤ 4 |         224 |      7.4 KB | ████████████▎    |
+|       ≤ 8 |          97 |      3.6 KB | █████▎           |
+|      ≤ 16 |          56 |      2.4 KB | ███              |
+|      ≤ 32 |          33 |      1.4 KB | █▊               |
+|      ≤ 64 |          18 |       832 B | ▉                |
+|     ≤ 128 |           7 |       296 B | ▍                |
+|     ≤ 256 |           8 |       456 B | ▍                |
+|     ≤ 512 |           4 |       144 B | ▏                |
+|   ≤ 1,024 |          13 |       744 B | ▋                |
 |   ≤ 2,048 |           1 |        24 B | ▏                |
 |   ≤ 4,096 |           2 |        96 B | ▏                |
-| **Total** |     **669** | **26.4 KB** |                  |
+| **Total** |     **868** | **34.6 KB** |                  |
 
 ### Array Fill Ratio
 
@@ -6584,7 +6584,7 @@ _Non-null element fraction of object arrays — low fill leaves most slots empty
 
 ### Map Load Factor
 
-_Load factor (occupied slots ÷ capacity) for 533 of 6,237 maps; high values (≥ 90%) signal dense packing and longer bucket chains per lookup._
+_Load factor (occupied slots ÷ capacity) for 533 of 6,348 maps; high values (≥ 90%) signal dense packing and longer bucket chains per lookup._
 
 |      Load % |    Maps |     Shallow |                  |
 | ----------: | ------: | ----------: | ---------------- |
