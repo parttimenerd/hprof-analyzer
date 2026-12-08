@@ -44,6 +44,40 @@ pub struct HprofReader {
     truncated_input: Arc<AtomicBool>,
 }
 
+/// A reader whose end-of-file is permanent: once the inner reader returns
+/// `Ok(0)`, every later read returns `Ok(0)` too.
+///
+/// Needed for dumps that are still being written. flate2 hands the
+/// decompressor `Flush::Finish` when its input hits EOF; if the file then
+/// grows, the SAME handle has more bytes, the finished decompressor consumes
+/// none of them, and flate2's read loop retries forever (observed: 100% CPU,
+/// file offset parked at EOF, in v0.3.5 and later). With a permanent EOF each
+/// pass reads one consistent prefix and ends; `source::FileGuard` then sees
+/// the file changed and the analysis restarts on the finished dump.
+pub(crate) struct StickyEof<R> {
+    inner: R,
+    eof: bool,
+}
+
+impl<R> StickyEof<R> {
+    pub(crate) fn new(inner: R) -> Self {
+        Self { inner, eof: false }
+    }
+}
+
+impl<R: Read> Read for StickyEof<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.eof || buf.is_empty() {
+            return Ok(0);
+        }
+        let n = self.inner.read(buf)?;
+        if n == 0 {
+            self.eof = true;
+        }
+        Ok(n)
+    }
+}
+
 /// Wraps `GzDecoder` and converts gzip checksum / trailer errors into clean
 /// EOF. This lets truncated gzip streams be read up to the point of truncation
 /// rather than failing with an error when the gzip footer is missing or corrupt.
@@ -94,7 +128,9 @@ impl HprofReader {
     /// Open a dump (gzip/zip/tar auto-detected by content magic) and consume
     /// its HPROF header.
     pub fn open(path: &str) -> io::Result<Self> {
-        let file = File::open(path)?;
+        // StickyEof: a growing file must not feed bytes past an EOF the gzip
+        // decoder has already seen (infinite loop); see its docs.
+        let file = StickyEof::new(File::open(path)?);
         let mut peek = BufReader::new(file);
 
         // Sniff by CONTENT, not extension: gzip/zip magic (2 bytes) and the tar
@@ -196,7 +232,7 @@ impl HprofReader {
     /// was successfully decompressed.
     #[cfg(any(feature = "native", feature = "redact-bin"))]
     fn open_tar_gz(path: &str) -> io::Result<Self> {
-        let file = File::open(path)?;
+        let file = StickyEof::new(File::open(path)?);
         let truncated = Arc::new(AtomicBool::new(false));
         let gz = LenientGzDecoder::new(BufReader::new(file), Arc::clone(&truncated));
         // Leak the archive to give it `'static` lifetime so `tar::Entry` (which
@@ -629,6 +665,112 @@ impl HprofReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sticky_eof_never_returns_data_after_eof() {
+        // A reader that returns EOF once, then "grows" (like a file being written).
+        struct Growing(u32);
+        impl Read for Growing {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0 == 2 {
+                    Ok(0)
+                } else {
+                    buf[0] = 7;
+                    Ok(1)
+                }
+            }
+        }
+        let mut r = StickyEof::new(Growing(0));
+        let mut b = [0u8; 4];
+        assert_eq!(r.read(&mut b).unwrap(), 1);
+        assert_eq!(r.read(&mut b).unwrap(), 0, "EOF");
+        assert_eq!(
+            r.read(&mut b).unwrap(),
+            0,
+            "stays EOF although the inner reader has more"
+        );
+        assert_eq!(r.read(&mut []).unwrap(), 0);
+    }
+
+    // Field bug (v0.3.5 and later): opening a .hprof.gz that the JVM is still
+    // writing, hitting EOF mid-stream, and then seeing the file grow made the
+    // gzip decoder spin forever. The reader must finish (with partial data).
+    #[test]
+    fn growing_gzip_file_does_not_hang_the_reader() {
+        use std::io::Write;
+        let mut plain = b"JAVA PROFILE 1.0.2\0".to_vec();
+        plain.extend_from_slice(&8u32.to_be_bytes());
+        plain.extend_from_slice(&0u64.to_be_bytes());
+        for i in 0..20_000u64 {
+            // STRING_IN_UTF8 records: plenty of compressed data to cut into.
+            let text = format!("string number {i} with some padding to compress");
+            plain.push(0x01);
+            plain.extend_from_slice(&0u32.to_be_bytes());
+            plain.extend_from_slice(&((8 + text.len()) as u32).to_be_bytes());
+            plain.extend_from_slice(&i.to_be_bytes());
+            plain.extend_from_slice(text.as_bytes());
+        }
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(&plain).unwrap();
+        let gz = e.finish().unwrap();
+        let cut = gz.len() / 2;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("growing.hprof.gz");
+        std::fs::write(&path, &gz[..cut]).unwrap();
+        let path_s = path.to_string_lossy().into_owned();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader_path = path_s.clone();
+        std::thread::spawn(move || {
+            let mut r = HprofReader::open(&reader_path).unwrap();
+            // Read to the (current) end of the stream: hits EOF mid-member.
+            let mut first = 0u64;
+            while let Ok(Some((_, len))) = r.next_record() {
+                if r.skip(len).is_err() {
+                    break;
+                }
+                first += 1;
+                if first == 1 {
+                    tx.send(("started", 0)).unwrap();
+                }
+            }
+            // The rest of the stream arrives on the SAME open handle.
+            tx.send(("hit-eof", first)).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut more = 0u64;
+            while let Ok(Some((_, len))) = r.next_record() {
+                if r.skip(len).is_err() {
+                    break;
+                }
+                more += 1;
+            }
+            tx.send(("done", more)).unwrap();
+        });
+        let wait = |want: &str| {
+            let (got, n) = rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("reader hung waiting for '{want}'"));
+            assert_eq!(got, want);
+            n
+        };
+        wait("started");
+        let before = wait("hit-eof");
+        assert!(
+            before > 0 && before < 20_000,
+            "read a partial stream: {before}"
+        );
+        // The JVM finishes writing.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&gz[cut..])
+            .unwrap();
+        let after = wait("done");
+        assert_eq!(after, 0, "EOF is permanent for this open; no bytes past it");
+    }
 
     // Optional machine-local dumps for smoke tests, supplied via env vars so no
     // absolute path is baked into the source. Unset => the test no-ops.
