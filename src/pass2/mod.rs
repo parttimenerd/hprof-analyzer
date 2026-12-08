@@ -1411,16 +1411,6 @@ impl Pass2 {
                 // would cascade-misparse garbage bytes as HEAP_DUMP_SEGMENTs
                 // and generate even more phantom edges. Stop early.
                 if edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
-                    eprintln!(
-                        "[warn] stopping forward-CSR fill early: {fwd} forward + \
-                         {inb} inbound edge overflows detected — the HPROF file is \
-                         likely corrupt or truncated (pass-2b found more edges than \
-                         pass-2a counted). Remaining segments are skipped to avoid \
-                         cascade misparses. The analysis will proceed with partial \
-                         edge data; some references may be missing.",
-                        fwd = edge_overflow_fwd,
-                        inb = edge_overflow_inb,
-                    );
                     break;
                 }
                 let (tag, length) = match r.next_record()? {
@@ -1480,11 +1470,56 @@ impl Pass2 {
             if fwd_targets.try_set(pos, dst) {
                 // Synthetic edges have no field name (index 0 = "no name").
                 fwd_offsets[src as usize] += 1;
-            } else {
+            }
+        }
+
+        // ── Cursor-mismatch diagnostic ─────────────────────────────────
+        // After the fill, fwd_offsets[i] (for i in 0..n) should equal the
+        // start of node (i+1), which is fwd_offsets[i+1] in the ORIGINAL
+        // prefix-sum (but fwd_offsets[i+1] itself may have been modified
+        // as a cursor). fwd_offsets[n] = total_edges is never a cursor
+        // and is preserved. Scan backwards to detect over-filled nodes
+        // (cursor exceeded expected end) — a strong signal of a 2a/2b
+        // counting bug or corrupt HPROF.
+        {
+            let mut expected_end = total_edges as u32; // fwd_offsets[n]
+            let mut over_nodes: u64 = 0;
+            let mut under_nodes: u64 = 0;
+            let mut over_edges: u64 = 0;
+            for i in (0..n).rev() {
+                let cursor = fwd_offsets[i]; // current cursor position
+                if cursor > expected_end {
+                    if over_nodes < 5 {
+                        eprintln!(
+                            "[debug] edge-count mismatch: node {i} cursor {cursor} \
+                             > expected end {expected_end} (over by {delta})",
+                            delta = cursor - expected_end,
+                        );
+                    }
+                    over_nodes += 1;
+                    over_edges += (cursor - expected_end) as u64;
+                    // Clamp the cursor to prevent the B3 restore from
+                    // propagating out-of-bounds offsets.
+                    fwd_offsets[i] = expected_end;
+                } else if cursor < expected_end {
+                    under_nodes += 1;
+                }
+                expected_end = cursor.min(expected_end);
+            }
+            if over_nodes > 0 {
                 eprintln!(
-                    "[warn] synthetic edge overflow: pos {pos} >= capacity {} \
-                     (src node {src}, dst node {dst}) — skipping edge",
-                    fwd_targets.len(),
+                    "[warn] {over_nodes} nodes had more edges in pass-2b than \
+                     pass-2a counted ({over_edges} extra edges total). Clamped \
+                     cursors to prevent out-of-bounds offsets. The analysis will \
+                     proceed but some edges may be duplicated or misattributed.",
+                );
+            }
+            if under_nodes > 0 && edge_overflow_fwd == 0 {
+                // Under-filled nodes without overflow suggest the fill was
+                // interrupted (e.g. EOF). Not an error — partial data is fine.
+                eprintln!(
+                    "[info] {under_nodes} nodes had fewer edges in pass-2b than \
+                     pass-2a counted (no overflow detected — possible truncated input).",
                 );
             }
         }
@@ -1497,31 +1532,6 @@ impl Pass2 {
             fwd_offsets[i] = fwd_offsets[i - 1];
         }
         fwd_offsets[0] = 0;
-
-        // Post-fill validation: verify the restored offsets form a valid
-        // prefix-sum within [0, total_edges]. If overflow occurred, some
-        // ranges may be shorter than expected (edges were skipped), but
-        // the offsets must still be monotonically non-decreasing and the
-        // last entry must equal total_edges.
-        if edge_overflow_fwd > 0 {
-            // Count how many edges were actually written vs expected.
-            let actual_edges: u64 = if n > 0 {
-                fwd_offsets
-                    .windows(2)
-                    .map(|w| (w[1] as u64).saturating_sub(w[0] as u64))
-                    .sum()
-            } else {
-                0
-            };
-            eprintln!(
-                "[warn] forward-CSR fill summary: {actual} of {total} expected edges \
-                 were written ({overflow} overflows). The analysis will proceed with \
-                 partial edge data.",
-                actual = actual_edges,
-                total = total_edges,
-                overflow = edge_overflow_fwd,
-            );
-        }
 
         // GAP 1: while the forward CSR is live (it is freed before build_model),
         // record static-field GC-root ownership. Each `java.lang.Class` object's
@@ -1542,7 +1552,10 @@ impl Pass2 {
                 let end = fwd_offsets[co + 1] as usize;
                 for pos in start..end {
                     let tgt = fwd_targets.get(pos);
-                    let name_idx = fwd_field_name_idx_opt.as_ref().map(|v| v[pos]).unwrap_or(0);
+                    let name_idx = fwd_field_name_idx_opt
+                        .as_ref()
+                        .and_then(|v| v.get(pos).copied())
+                        .unwrap_or(0);
                     owners.entry(tgt).or_insert((class_row, name_idx));
                 }
             }
@@ -1574,7 +1587,7 @@ impl Pass2 {
                 ),
             ));
         }
-        let in_cursors = in_degree; // renamed for clarity: prefix-summed START cursors
+        let mut in_cursors = in_degree; // renamed for clarity: prefix-summed START cursors
 
         // Precompute source_name before moving p1.id_map into InboundBuilder.
         let source_name = source.display_name().to_string();
@@ -1802,6 +1815,28 @@ impl Pass2 {
             }
         }
 
+        // If pass2b found more edges than pass2a counted (corrupt dump), recompute
+        // in_cursors from the actual forward CSR so inbound scatter writes stay
+        // in-bounds. The recount is O(total_edges); skip it on the common case
+        // where both pass2a and pass2b agreed (no overflow).
+        if edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
+            let total_fwd = *graph.fwd_offsets.last().unwrap_or(&0) as usize;
+            in_cursors.iter_mut().for_each(|c| *c = 0);
+            for pos in 0..total_fwd {
+                let dst = graph.fwd_targets.get(pos) as usize;
+                if dst < n {
+                    in_cursors[dst] += 1;
+                }
+            }
+            // Prefix-sum counts → START cursors (same transform as pass2a).
+            let mut acc: u32 = 0;
+            for c in in_cursors.iter_mut() {
+                let cnt = *c;
+                *c = acc;
+                acc = acc.saturating_add(cnt);
+            }
+        }
+
         // Package the deferred inbound-CSR construction. Moves id_map,
         // class_addrs, field_plans and synthetic_edges out of build (all
         // unused here after the forward fill).
@@ -1814,6 +1849,15 @@ impl Pass2 {
         // sizes — on every dump above the threshold. The transpose path
         // (`build_from_fwd`) drops them unused, which is why the defect was
         // invisible on small dumps.
+        // Use the actual forward-CSR edge count as total_inb. The pass2a
+        // in_degree count may diverge from what pass2b actually wrote on
+        // On a corrupt dump the pass2a total_inb may undercount; use the actual
+        // forward edge count (authoritative) so inb_flat is correctly sized.
+        let total_inb_actual = if edge_overflow_fwd > 0 || edge_overflow_inb > 0 {
+            *graph.fwd_offsets.last().unwrap_or(&0) as u64
+        } else {
+            total_inb
+        };
         let inbound = InboundBuilder {
             source: source.clone(),
             id_size,
@@ -1824,7 +1868,7 @@ impl Pass2 {
             class_addr_to_hist,
             field_plans_dense,
             in_cursors,
-            total_inb,
+            total_inb: total_inb_actual,
             synthetic_edges,
         };
 

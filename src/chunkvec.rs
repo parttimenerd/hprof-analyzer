@@ -57,6 +57,7 @@ impl ChunkU32 {
     }
 
     /// Total number of allocated u32 slots.
+    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.total_len
     }

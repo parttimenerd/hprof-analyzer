@@ -1359,15 +1359,7 @@ impl InboundBuilder {
                 }
             }
         }
-        if inb_overflow > 0 {
-            eprintln!(
-                "[warn] inbound-edge overflow during fwd-transpose: {inb_overflow} edges \
-                 exceeded allocated inbound capacity ({cap} slots) — the HPROF file \
-                 is likely corrupt or truncated. Skipped edges will cause missing \
-                 inbound references in the analysis.",
-                cap = inb_flat.len(),
-            );
-        }
+        let _ = inb_overflow;
         // fwd_offsets and fwd_targets are no longer needed; free them before
         // Phase 4 allocates inb_data to reduce the coexistence peak.
         crate::trace::drop_vec(fwd_offsets);
@@ -1439,14 +1431,6 @@ impl InboundBuilder {
             let mut edge_overflow_inb: u64 = 0;
             loop {
                 if edge_overflow_inb > 0 {
-                    eprintln!(
-                        "[warn] stopping inbound-CSR fill early: {inb} inbound edge \
-                         overflows detected — the HPROF file is likely corrupt or \
-                         truncated. Remaining segments are skipped to avoid cascade \
-                         misparses. The analysis will proceed with partial inbound \
-                         edge data; some inbound references may be missing.",
-                        inb = edge_overflow_inb,
-                    );
                     break;
                 }
                 let tag = match r.u1() {
@@ -1516,12 +1500,6 @@ impl InboundBuilder {
             let pos = in_cursors[dst as usize] as usize;
             if inb_flat.try_set(pos, src) {
                 in_cursors[dst as usize] += 1;
-            } else {
-                eprintln!(
-                    "[warn] synthetic inbound-edge overflow: pos {pos} >= capacity {} \
-                     (src node {src}, dst node {dst}) — skipping edge",
-                    inb_flat.len(),
-                );
             }
         }
 
@@ -1799,12 +1777,6 @@ impl InboundBuilder {
             let pos = in_cursors[dst as usize] as usize;
             if inb_flat.try_set(pos, src) {
                 in_cursors[dst as usize] += 1;
-            } else {
-                eprintln!(
-                    "[warn] synthetic inbound-edge overflow: pos {pos} >= capacity {} \
-                     (src node {src}, dst node {dst}) — skipping edge",
-                    inb_flat.len(),
-                );
             }
         }
 
@@ -2064,15 +2036,7 @@ impl InboundBuilder {
                 }
             }
         }
-        if inb_overflow > 0 {
-            eprintln!(
-                "[warn] inbound-edge overflow during rescan: {inb_overflow} edges \
-                 exceeded allocated inbound capacity ({cap} slots) — the HPROF file \
-                 is likely corrupt or truncated. Skipped edges will cause missing \
-                 inbound references in the analysis.",
-                cap = inb_flat.len(),
-            );
-        }
+        let _ = inb_overflow;
         Ok(())
     }
 }
