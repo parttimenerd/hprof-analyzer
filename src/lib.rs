@@ -291,6 +291,15 @@ fn analyze_to_report_inner(
     opts: &AnalyzeOptions,
     progress: &mut dyn FnMut(&str, f32),
 ) -> std::io::Result<(crate::report::Report, Vec<u64>)> {
+    // Slow path for dumps still being written: wait, then restart.
+    crate::source::with_stable_dump(source, |s| analyze_to_report_once(s, opts, progress))
+}
+
+fn analyze_to_report_once(
+    source: &crate::source::HprofSource,
+    opts: &AnalyzeOptions,
+    progress: &mut dyn FnMut(&str, f32),
+) -> std::io::Result<(crate::report::Report, Vec<u64>)> {
     use std::io;
     // Wall-clock timing of the post-pass2 "dark phase" (dominators/retained/leak/
     // build_model) to localize the runtime sink. Gated on HPROF_TIMING like the
@@ -503,6 +512,8 @@ fn analyze_to_report_inner(
     // The caller (analyze_to_report_with_retained) stores this for OQL reuse.
     let retained = std::mem::take(&mut g.retained);
 
+    // Catch a change during the last pass (see source::FileGuard).
+    source.verify_unchanged()?;
     Ok((report, retained))
 }
 
@@ -515,6 +526,36 @@ fn analyze_to_report_inner(
 /// ignored when loading from cache.
 #[cfg(feature = "native")]
 pub fn analyze_with_cache(
+    path: &std::path::Path,
+    opts: &AnalyzeOptions,
+    mode: cache::CacheMode,
+    mut progress: impl FnMut(&str),
+) -> std::io::Result<cache::CachedSession> {
+    // Slow path for dumps still being written (see source::FileGuard): the
+    // cache written so far describes a partial file, so clear it, wait until
+    // the dump is stable, and restart.
+    let mut restarts = 0;
+    loop {
+        match analyze_with_cache_once(path, opts, mode, &mut progress) {
+            Err(e) if crate::source::is_dump_changed(&e) && restarts < 3 => {
+                restarts += 1;
+                eprintln!(
+                    "[warn] {e}\n[warn] clearing the partial cache, waiting until the dump \
+                     stops changing, then restarting (attempt {})",
+                    restarts + 1
+                );
+                cache::CacheDir::for_dump(path)?.clear()?;
+                let p = path
+                    .to_str()
+                    .ok_or_else(|| std::io::Error::other("non-UTF8 path"))?;
+                crate::source::wait_until_stable(p)?;
+            }
+            other => return other,
+        }
+    }
+}
+
+fn analyze_with_cache_once(
     path: &std::path::Path,
     opts: &AnalyzeOptions,
     mode: cache::CacheMode,
@@ -1222,6 +1263,7 @@ fn analyze_to_report_inner_with_cache(
         .into_iter()
         .map(|n| crate::report::format::pretty_class_name(&n))
         .collect();
+    source.verify_unchanged()?;
     Ok((report, retained, class_names))
 }
 

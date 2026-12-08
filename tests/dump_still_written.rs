@@ -1,0 +1,347 @@
+//! Dumps that are still being written while they are analyzed.
+//!
+//! Every pass re-reads the dump. A JVM writing a multi-GB dump takes minutes
+//! and writes under the final file name, so a watcher can start the analyzer
+//! on a growing file; later passes then see more data than earlier ones
+//! (likely cause of the v0.3.5 field crash `index out of bounds: the len is N
+//! but the index is N`, and of a v0.3.5 hang in the gzip decoder).
+//!
+//! The analyzer must detect the change, wait until the file is stable, and
+//! restart — and the restarted result must equal a clean analysis of the
+//! finished file. The file is grown from inside the analysis (via the
+//! progress callback), so each test changes the dump at a known point in the
+//! pipeline instead of racing a writer thread.
+
+use hprof_analyzer::{AnalyzeOptions, HprofSource};
+use std::io::Write;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+#[path = "common/heap_builder.rs"]
+mod heap_builder;
+
+/// The wait/restart tuning is process-wide (environment), so tests that
+/// depend on specific values must not overlap.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn set_wait(quiet_ms: u64, max_ms: u64) {
+    // SAFETY: serialized by ENV_LOCK; nothing else in this test binary reads
+    // or writes these variables concurrently.
+    unsafe {
+        std::env::set_var("HPROF_DUMP_STABLE_QUIET_MS", quiet_ms.to_string());
+        std::env::set_var("HPROF_DUMP_STABLE_MAX_MS", max_ms.to_string());
+    }
+}
+
+/// A small but non-trivial dump: a linked-list chain with real references,
+/// statics and a GC root, so retained sizes and leak suspects are populated.
+fn dump_bytes() -> Vec<u8> {
+    let mut b = heap_builder::HeapBuilder::new();
+    heap_builder::build_linked_list_chain(&mut b);
+    b.build()
+}
+
+/// A valid trailing STRING_IN_UTF8 record (8-byte ids): appending it changes
+/// the file's size and mtime without changing what the dump contains.
+fn trailing_string_record() -> Vec<u8> {
+    let text = b"appended while the analyzer was running";
+    let mut r = vec![0x01u8];
+    r.extend_from_slice(&0u32.to_be_bytes());
+    r.extend_from_slice(&((8 + text.len()) as u32).to_be_bytes());
+    r.extend_from_slice(&0x7777_7777u64.to_be_bytes());
+    r.extend_from_slice(text);
+    r
+}
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(bytes).unwrap();
+    e.finish().unwrap()
+}
+
+fn append(path: &std::path::Path, bytes: &[u8]) {
+    let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    f.write_all(bytes).unwrap();
+    f.sync_all().unwrap();
+}
+
+fn report_json(r: &hprof_analyzer::report::Report) -> serde_json::Value {
+    let mut v = serde_json::to_value(r).unwrap();
+    v.as_object_mut().unwrap().remove("generated"); // wall-clock timestamp
+    v
+}
+
+/// Analyze `path` in-process; the first time the progress callback reports
+/// `phase`, append `growth` to the file (the "JVM" is still writing).
+/// Returns the report and how many times `phase` was reached (= attempts).
+fn analyze_growing(
+    path: &std::path::Path,
+    phase: &str,
+    growth: &[u8],
+) -> std::io::Result<(serde_json::Value, usize)> {
+    analyze_growing_with(path, phase, growth, false).map(|(r, n)| (r.unwrap(), n))
+}
+
+/// As [`analyze_growing`]; with `every_attempt` the file grows on EVERY
+/// attempt (a writer that never finishes). Returns the attempt count even
+/// when the analysis fails.
+fn analyze_growing_with(
+    path: &std::path::Path,
+    phase: &str,
+    growth: &[u8],
+    every_attempt: bool,
+) -> std::io::Result<(Option<serde_json::Value>, usize)> {
+    let src = HprofSource::path(path.to_string_lossy().into_owned());
+    let mut hits = 0usize;
+    let mut cb = |p: &str, _f: f32| {
+        if p == phase {
+            hits += 1;
+            if hits == 1 || every_attempt {
+                append(path, growth);
+            }
+        }
+    };
+    let r =
+        hprof_analyzer::analyze_to_report_with_progress(&src, &AnalyzeOptions::default(), &mut cb);
+    match r {
+        Ok((report, _)) => Ok((Some(report_json(&report)), hits)),
+        Err(e) if every_attempt => Err(std::io::Error::other(format!("{hits}|{e}"))),
+        Err(e) => Err(e),
+    }
+}
+
+/// JSON paths at which two reports differ (for readable failures).
+fn json_diff(a: &serde_json::Value, b: &serde_json::Value) -> Vec<String> {
+    fn walk(p: &str, a: &serde_json::Value, b: &serde_json::Value, out: &mut Vec<String>) {
+        use serde_json::Value::*;
+        match (a, b) {
+            (Object(x), Object(y)) => {
+                for k in x.keys().chain(y.keys().filter(|k| !x.contains_key(*k))) {
+                    walk(
+                        &format!("{p}/{k}"),
+                        x.get(k).unwrap_or(&Null),
+                        y.get(k).unwrap_or(&Null),
+                        out,
+                    );
+                }
+            }
+            (Array(x), Array(y)) if x.len() == y.len() => {
+                for (i, (u, v)) in x.iter().zip(y).enumerate() {
+                    walk(&format!("{p}/{i}"), u, v, out);
+                }
+            }
+            // A cache round-trip can move a derived float by one ULP.
+            (Number(x), Number(y))
+                if x.as_f64().zip(y.as_f64()).is_some_and(|(x, y)| {
+                    (x - y).abs() <= 1e-12 * x.abs().max(y.abs()).max(1.0)
+                }) => {}
+            _ if a != b => out.push(format!("{p}: {a} != {b}")),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk("", a, b, &mut out);
+    out
+}
+
+fn clean_analysis(path: &std::path::Path) -> serde_json::Value {
+    let src = HprofSource::path(path.to_string_lossy().into_owned());
+    let (report, _) =
+        hprof_analyzer::analyze_to_report_with_retained(&src, &AnalyzeOptions::default()).unwrap();
+    report_json(&report)
+}
+
+#[test]
+fn plain_dump_growing_mid_analysis_restarts_and_matches_clean_run() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(200, 20_000);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("growing.hprof");
+    std::fs::write(&path, dump_bytes()).unwrap();
+
+    let t0 = Instant::now();
+    // Grow the file after pass 1 has read it: pass 2's open sees a different file.
+    let (report, attempts) = analyze_growing(&path, "pass1", &trailing_string_record()).unwrap();
+    assert_eq!(attempts, 2, "exactly one restart");
+    assert!(
+        t0.elapsed() >= Duration::from_millis(200),
+        "waited for the quiet period"
+    );
+    assert_eq!(
+        report,
+        clean_analysis(&path),
+        "restarted result == clean analysis of final file"
+    );
+}
+
+#[test]
+fn growth_during_the_last_pass_is_caught_by_the_final_check() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(200, 20_000);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late.hprof");
+    std::fs::write(&path, dump_bytes()).unwrap();
+
+    // "retained" is the last progress phase: no later pass re-opens the
+    // file, so only the end-of-analysis check can notice this change.
+    let (report, attempts) = analyze_growing(&path, "retained", &trailing_string_record()).unwrap();
+    assert_eq!(attempts, 2, "the final check triggered a restart");
+    assert_eq!(report, clean_analysis(&path));
+}
+
+#[test]
+fn truncated_gzip_still_being_written_restarts_on_the_complete_stream() {
+    // The customer case: a .hprof.gz analyzed while the JVM was writing it.
+    // The first attempt reads a cut-off gzip stream (lenient: partial data),
+    // then the rest of the stream arrives.
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(200, 20_000);
+    let full_plain = dump_bytes();
+    let gz = gzip(&full_plain);
+    let cut = gz.len() / 2;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("growing.hprof.gz");
+    std::fs::write(&path, &gz[..cut]).unwrap();
+
+    let (report, attempts) = analyze_growing(&path, "pass1", &gz[cut..]).unwrap();
+    assert_eq!(attempts, 2);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        gz,
+        "file now holds the complete stream"
+    );
+    assert_eq!(report, clean_analysis(&path));
+    assert!(
+        !report["truncated_input"].as_bool().unwrap_or(false),
+        "the restarted run saw the whole stream, not the truncated one"
+    );
+}
+
+#[test]
+fn cached_analysis_discards_the_partial_cache_and_restarts() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(200, 20_000);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cached.hprof");
+    std::fs::write(&path, dump_bytes()).unwrap();
+    let growth = trailing_string_record();
+
+    let mut stages: Vec<String> = Vec::new();
+    let mut grown = false;
+    let session = hprof_analyzer::analyze_with_cache(
+        &path,
+        &AnalyzeOptions::default(),
+        hprof_analyzer::cache::CacheMode::Full,
+        |stage| {
+            stages.push(stage.to_string());
+            // pass1.bin has been written to the cache by the time later
+            // stages run; grow the file once, after that.
+            if !grown && stage != "pass1" {
+                grown = true;
+                append(&path, &growth);
+            }
+        },
+    )
+    .unwrap();
+    assert!(grown, "the file was grown mid-analysis");
+    assert_eq!(
+        stages.iter().filter(|s| *s == "pass2").count(),
+        2,
+        "pass 2 ran once per attempt, i.e. exactly one restart: {stages:?}"
+    );
+    let cached = report_json(&session.report);
+    assert_eq!(
+        cached,
+        clean_analysis(&path),
+        "cached report == clean analysis of final file"
+    );
+
+    // A second load is served from the (rebuilt) cache and agrees too.
+    let again = hprof_analyzer::analyze_with_cache(
+        &path,
+        &AnalyzeOptions::default(),
+        hprof_analyzer::cache::CacheMode::Full,
+        |_| {},
+    )
+    .unwrap();
+    let d = json_diff(&report_json(&again.report), &cached);
+    assert!(d.is_empty(), "cache reload differs:\n{}", d.join("\n"));
+}
+
+#[test]
+fn dump_changing_during_every_attempt_gives_up_after_three_restarts() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(100, 20_000);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("restless.hprof");
+    std::fs::write(&path, dump_bytes()).unwrap();
+
+    let t0 = Instant::now();
+    let err = analyze_growing_with(&path, "pass1", &trailing_string_record(), true)
+        .expect_err("a dump that changes during every attempt must not produce a report");
+    let msg = err.to_string();
+    let (attempts, msg) = msg.split_once('|').unwrap();
+    assert_eq!(attempts, "4", "1 attempt + 3 restarts, then give up");
+    assert!(msg.contains("changed while it was being analyzed"), "{msg}");
+    assert!(msg.contains("still being written"), "{msg}");
+    assert!(t0.elapsed() < Duration::from_secs(60), "no hang");
+}
+
+#[test]
+fn dump_still_changing_after_the_max_wait_fails_with_a_clear_error() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(500, 1_500);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("endless.hprof");
+    std::fs::write(&path, dump_bytes()).unwrap();
+
+    // A writer that never finishes; it runs throughout the stability wait.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (path, stop) = (path.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let rec = trailing_string_record();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                append(&path, &rec);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    };
+    let t0 = Instant::now();
+    // Grow once inside the analysis too, so the change is detected
+    // deterministically regardless of the writer's timing.
+    let r = analyze_growing(&path, "pass1", &trailing_string_record());
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    writer.join().unwrap();
+
+    let msg = r.expect_err("must not produce a report").to_string();
+    assert!(
+        msg.contains("still changing after"),
+        "expected the max-wait error, got: {msg}"
+    );
+    assert!(
+        t0.elapsed() >= Duration::from_millis(1_500),
+        "waited up to the max"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(30),
+        "and then gave up, no hang"
+    );
+}
+
+#[test]
+fn unchanged_dump_is_analyzed_once_without_waiting() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(5_000, 20_000); // a wait would be obvious
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stable.hprof");
+    std::fs::write(&path, dump_bytes()).unwrap();
+
+    let t0 = Instant::now();
+    let (_, attempts) = analyze_growing(&path, "never-a-phase", &[]).unwrap();
+    assert_eq!(attempts, 0);
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "no stability wait on an unchanged dump"
+    );
+}

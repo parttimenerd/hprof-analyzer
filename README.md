@@ -112,6 +112,8 @@ hprof-analyzer report.json.gz --format html report.html
 
 </details>
 
+**Dumps that are still being written are detected.** If the file changes while it is being analyzed (e.g. a watcher started on a dump the JVM is still writing), the analyzer waits until the file has not changed for 10 s and restarts from scratch, rather than producing wrong results or crashing. See [Troubleshooting](docs/troubleshooting.md#heap-dump-changed-while-it-was-being-analyzed).
+
 ## Try it in the browser
 
 **➡ [Open the browser UI](https://parttimenerd.github.io/hprof-analyzer/)**

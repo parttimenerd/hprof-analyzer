@@ -941,7 +941,7 @@ mod tests {
             return;
         }
 
-        let source = crate::HprofSource::Path(fixture.to_string_lossy().into_owned());
+        let source = crate::HprofSource::path(fixture.to_string_lossy().into_owned());
         let cache = crate::query::run::ReplCache::build(&source, true).expect("ReplCache::build");
         let string_values = cache.build_string_values().expect("build_string_values");
 

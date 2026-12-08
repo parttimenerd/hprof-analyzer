@@ -13,6 +13,153 @@ impl AsRef<[u8]> for ArcBuf {
     }
 }
 
+/// Detects a dump file that changes while it is being analyzed.
+///
+/// Every pass re-opens and re-reads the file. If the JVM is still writing the
+/// dump (a multi-GB dump takes minutes and is written under its final name),
+/// later passes see more data than earlier ones: the reference count and the
+/// edge fill then disagree, which crashed v0.3.5 (`index out of bounds: the
+/// len is N but the index is N`) or hung it in the gzip decoder. The first
+/// `open` records (size, mtime); every later `open` and the final
+/// [`HprofSource::verify_unchanged`] compare against it. Clones share the
+/// record, so all passes of one analysis are checked against the same state.
+#[derive(Clone, Default)]
+pub struct FileGuard(Arc<std::sync::OnceLock<(u64, Option<std::time::SystemTime>)>>);
+
+impl FileGuard {
+    fn check(&self, path: &str) -> io::Result<()> {
+        let md = std::fs::metadata(path)?;
+        let now = (md.len(), md.modified().ok());
+        let first = *self.0.get_or_init(|| now);
+        if first == now {
+            return Ok(());
+        }
+        let size = if first.0 == now.0 {
+            format!(
+                "size unchanged at {} bytes, modification time changed",
+                now.0
+            )
+        } else {
+            format!("size {} -> {} bytes", first.0, now.0)
+        };
+        Err(io::Error::other(DumpChanged(format!(
+            "heap dump changed while it was being analyzed ({path}: {size}). \
+             It is most likely still being written: wait until the JVM has \
+             finished (\"Heap dump file created\" in its log, or the dumping \
+             process has exited), then run the analysis again. Analyzing a \
+             dump that is still being written gives wrong results or crashes."
+        ))))
+    }
+}
+
+/// Error payload for "the dump file changed during analysis" (see
+/// [`FileGuard`]); recognised by [`is_dump_changed`] to take the slow path.
+#[derive(Debug)]
+pub struct DumpChanged(String);
+
+impl std::fmt::Display for DumpChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DumpChanged {}
+
+// Used by the library's analysis entry points; the binary's own module tree
+// compiles this file too without calling it.
+#[allow(dead_code)]
+/// True if `e` reports that the dump changed while it was being analyzed.
+pub fn is_dump_changed(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<DumpChanged>())
+}
+
+// Used by the library's analysis entry points; the binary's own module tree
+// compiles this file too without calling it.
+#[allow(dead_code)]
+/// Restarts after a detected change before giving up with the error.
+const MAX_DUMP_RESTARTS: u32 = 3;
+
+// Used by the library's analysis entry points; the binary's own module tree
+// compiles this file too without calling it.
+#[allow(dead_code)]
+fn env_ms(name: &str, default_ms: u64) -> std::time::Duration {
+    let ms = std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default_ms);
+    std::time::Duration::from_millis(ms)
+}
+
+// Used by the library's analysis entry points; the binary's own module tree
+// compiles this file too without calling it.
+#[allow(dead_code)]
+/// Block until `path` has not changed (size + mtime) for a quiet period.
+///
+/// Quiet period: 10 s (`HPROF_DUMP_STABLE_QUIET_MS`); gives up after 60 min
+/// (`HPROF_DUMP_STABLE_MAX_MS`) with an error. A multi-GB dump is written in
+/// a steady stream, so 10 s without a change means the writer has finished.
+pub fn wait_until_stable(path: &str) -> io::Result<()> {
+    let quiet = env_ms("HPROF_DUMP_STABLE_QUIET_MS", 10_000);
+    let max = env_ms("HPROF_DUMP_STABLE_MAX_MS", 3_600_000);
+    let poll = (quiet / 4).clamp(
+        std::time::Duration::from_millis(10),
+        std::time::Duration::from_secs(1),
+    );
+    let stat = || -> io::Result<(u64, Option<std::time::SystemTime>)> {
+        let md = std::fs::metadata(path)?;
+        Ok((md.len(), md.modified().ok()))
+    };
+    let start = std::time::Instant::now();
+    let mut last = stat()?;
+    let mut stable_since = std::time::Instant::now();
+    loop {
+        if stable_since.elapsed() >= quiet {
+            return Ok(());
+        }
+        if start.elapsed() >= max {
+            return Err(io::Error::other(DumpChanged(format!(
+                "heap dump {path} was still changing after {} s; giving up. \
+                 Run the analysis once the JVM has finished writing it.",
+                max.as_secs()
+            ))));
+        }
+        std::thread::sleep(poll);
+        let now = stat()?;
+        if now != last {
+            last = now;
+            stable_since = std::time::Instant::now();
+        }
+    }
+}
+
+// Used by the library's analysis entry points; the binary's own module tree
+// compiles this file too without calling it.
+#[allow(dead_code)]
+/// Run `analyze` on `source`; if the dump changes underneath it (still being
+/// written), wait until the file is stable and restart with a fresh guard.
+/// Healthy dumps run exactly once (no waiting, no extra cost).
+pub fn with_stable_dump<T>(
+    source: &HprofSource,
+    mut analyze: impl FnMut(&HprofSource) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut restarts = 0;
+    loop {
+        let attempt = source.fresh();
+        match analyze(&attempt) {
+            Err(e) if is_dump_changed(&e) && restarts < MAX_DUMP_RESTARTS => {
+                restarts += 1;
+                eprintln!(
+                    "[warn] {e}\n[warn] waiting until the dump stops changing, then \
+                     restarting the analysis (attempt {})",
+                    restarts + 1
+                );
+                wait_until_stable(source.file_path())?;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Origin of an HPROF byte stream — either a filesystem path or an in-memory
 /// buffer. All parse passes take `&HprofSource` instead of `path: &str` and
 /// call `source.open()` to start a new sequential scan.
@@ -22,8 +169,9 @@ impl AsRef<[u8]> for ArcBuf {
 /// `impl Fn() -> io::Result<HprofReader>` opener closure (multi-scan).
 #[derive(Clone)]
 pub enum HprofSource {
-    /// A filesystem path (CLI / native use).
-    Path(String),
+    /// A filesystem path (CLI / native use), plus a guard that detects the
+    /// file changing between the passes of one analysis (see [`FileGuard`]).
+    Path(String, FileGuard),
     /// An in-memory buffer (WASM / test use).
     ///
     /// `Arc<Vec<u8>>` is used instead of `Arc<[u8]>` so that WASM can call
@@ -33,6 +181,31 @@ pub enum HprofSource {
 }
 
 impl HprofSource {
+    /// Filesystem source with a fresh change guard.
+    pub fn path(p: impl Into<String>) -> Self {
+        HprofSource::Path(p.into(), FileGuard::default())
+    }
+
+    #[allow(dead_code)] // library-only (see with_stable_dump)
+    /// Same source with a fresh change guard (a new analysis attempt).
+    pub fn fresh(&self) -> Self {
+        match self {
+            HprofSource::Path(p, _) => HprofSource::path(p.clone()),
+            other => other.clone(),
+        }
+    }
+
+    #[allow(dead_code)] // library-only (see with_stable_dump)
+    /// Fail if the dump file changed since this source first opened it.
+    /// Called once more after an analysis, so a change during the LAST pass
+    /// (which no later `open` would see) is caught too. No-op for `Bytes`.
+    pub fn verify_unchanged(&self) -> io::Result<()> {
+        match self {
+            HprofSource::Path(p, guard) => guard.check(p),
+            HprofSource::Bytes { .. } => Ok(()),
+        }
+    }
+
     /// Construct an in-memory source from raw bytes and a display name.
     #[allow(dead_code)]
     pub fn from_bytes(data: Vec<u8>, name: impl Into<String>) -> Self {
@@ -46,7 +219,10 @@ impl HprofSource {
     /// Gzip, ZIP, and tar (plain and gzip-wrapped) are auto-detected for both variants.
     pub fn open(&self) -> io::Result<HprofReader> {
         match self {
-            HprofSource::Path(p) => HprofReader::open(p),
+            HprofSource::Path(p, guard) => {
+                guard.check(p)?;
+                HprofReader::open(p)
+            }
             HprofSource::Bytes { data, .. } => {
                 let buf = ArcBuf(Arc::clone(data));
                 // ZIP magic: PK\x03\x04
@@ -79,7 +255,7 @@ impl HprofSource {
     /// Total byte length — exact for `Bytes`, from `fs::metadata` for `Path`.
     pub fn len(&self) -> io::Result<u64> {
         match self {
-            HprofSource::Path(p) => Ok(std::fs::metadata(p)?.len()),
+            HprofSource::Path(p, _) => Ok(std::fs::metadata(p)?.len()),
             HprofSource::Bytes { data, .. } => Ok(data.len() as u64),
         }
     }
@@ -93,7 +269,7 @@ impl HprofSource {
     /// Human-readable name: basename for `Path`, `name` field for `Bytes`.
     pub fn display_name(&self) -> &str {
         match self {
-            HprofSource::Path(p) => std::path::Path::new(p)
+            HprofSource::Path(p, _) => std::path::Path::new(p)
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or(p),
@@ -104,7 +280,7 @@ impl HprofSource {
     /// Full path string for `Path`; same as `display_name` for `Bytes`.
     pub fn file_path(&self) -> &str {
         match self {
-            HprofSource::Path(p) => p,
+            HprofSource::Path(p, _) => p,
             HprofSource::Bytes { name, .. } => name,
         }
     }
@@ -112,7 +288,7 @@ impl HprofSource {
 
 impl From<&str> for HprofSource {
     fn from(p: &str) -> Self {
-        HprofSource::Path(p.to_string())
+        HprofSource::path(p)
     }
 }
 
@@ -195,13 +371,90 @@ fn open_zip_bytes(buf: ArcBuf) -> io::Result<HprofReader> {
 
 impl From<String> for HprofSource {
     fn from(p: String) -> Self {
-        HprofSource::Path(p)
+        HprofSource::path(p)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Minimal valid HPROF header (8-byte IDs), no records.
+    fn tiny_hprof() -> Vec<u8> {
+        let mut b = b"JAVA PROFILE 1.0.2\0".to_vec();
+        b.extend_from_slice(&8u32.to_be_bytes());
+        b.extend_from_slice(&0u64.to_be_bytes());
+        b
+    }
+
+    // Slow path: a change mid-analysis waits for the file to settle and
+    // restarts once; the restarted attempt sees a stable file and succeeds.
+    #[test]
+    fn with_stable_dump_waits_and_restarts_after_a_change() {
+        use std::io::Write;
+        // SAFETY: test-only; no other test reads these variables.
+        unsafe {
+            std::env::set_var("HPROF_DUMP_STABLE_QUIET_MS", "100");
+            std::env::set_var("HPROF_DUMP_STABLE_MAX_MS", "10000");
+        }
+        let mut f = tempfile::Builder::new()
+            .suffix(".hprof")
+            .tempfile()
+            .unwrap();
+        f.write_all(&tiny_hprof()).unwrap();
+        f.flush().unwrap();
+        let src = HprofSource::path(f.path().to_string_lossy().into_owned());
+        let mut attempts = 0;
+        let t0 = std::time::Instant::now();
+        let r = with_stable_dump(&src, |s| {
+            attempts += 1;
+            s.open()?; // pass 1
+            if attempts == 1 {
+                f.write_all(&[0u8; 9]).unwrap(); // still being written
+                f.flush().unwrap();
+            }
+            s.open()?; // pass 2 sees the change on attempt 1
+            s.verify_unchanged()
+        });
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(attempts, 2, "exactly one restart");
+        assert!(
+            t0.elapsed() >= std::time::Duration::from_millis(100),
+            "waited for quiet"
+        );
+        assert!(is_dump_changed(&io::Error::other(DumpChanged("x".into()))));
+        assert!(!is_dump_changed(&io::Error::other("unrelated")));
+    }
+
+    // Root-cause candidate for the v0.3.5 field crash: a dump still being
+    // written grows between passes. The second open must refuse it.
+    #[test]
+    fn file_guard_rejects_dump_that_grows_between_opens() {
+        use std::io::Write;
+        let mut f = tempfile::Builder::new()
+            .suffix(".hprof")
+            .tempfile()
+            .unwrap();
+        f.write_all(&tiny_hprof()).unwrap();
+        f.flush().unwrap();
+        let src = HprofSource::path(f.path().to_string_lossy().into_owned());
+        assert!(src.open().is_ok(), "first open records the fingerprint");
+        assert!(src.open().is_ok(), "unchanged file reopens fine");
+        assert!(src.verify_unchanged().is_ok());
+
+        f.write_all(&[0x2C, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap(); // the JVM keeps writing
+        f.flush().unwrap();
+        let err = src.open().err().expect("grown file must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("changed while it was being analyzed"), "{msg}");
+        assert!(msg.contains("still being written"), "{msg}");
+        assert!(src.verify_unchanged().is_err());
+
+        // A clone shares the guard; a fresh source starts over.
+        assert!(src.clone().open().is_err());
+        let fresh = HprofSource::path(f.path().to_string_lossy().into_owned());
+        assert!(fresh.open().is_ok());
+    }
 
     #[test]
     fn path_display_name_is_basename() {

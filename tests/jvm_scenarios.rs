@@ -93,7 +93,7 @@ fn run_jvm_scenario(dumps_dir: &Path, ann: &JavaAnnotations) {
         return;
     }
 
-    let source = HprofSource::Path(hprof_path.to_string_lossy().into_owned());
+    let source = HprofSource::path(hprof_path.to_string_lossy().into_owned());
     let opts = AnalyzeOptions::default();
 
     let (report, _retained) = hprof_analyzer::analyze_to_report_with_retained(&source, &opts)

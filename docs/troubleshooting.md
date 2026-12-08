@@ -76,6 +76,27 @@ This means the heap dump file is incomplete — the JVM was likely killed mid-du
 
 To get a complete dump, ensure the JVM finishes writing before you copy the file. Use `jcmd <pid> GC.heap_dump /tmp/app.hprof` and wait for completion.
 
+### "Heap dump changed while it was being analyzed"
+
+The analyzer reads a dump several times, once per pass. A large dump takes minutes to write (`jcmd GC.heap_dump`, `-XX:+HeapDumpOnOutOfMemoryError`), and the JVM writes it under its final file name from the start. A script or watcher that picks up `*.hprof` / `*.hprof.gz` files as soon as they appear can therefore start on a file that is still growing. Each later pass then sees more data than the one before, and the results don't add up. In v0.3.5 and earlier this showed up as a crash (`index out of bounds: the len is N but the index is N` in `chunkvec.rs`) or as a hang at 100% CPU.
+
+The analyzer now detects this. It records the file's size and modification time when it first opens the dump, compares them on every later pass and once more at the end, and if they changed:
+
+1. it prints a warning (`[warn] heap dump changed while it was being analyzed …`);
+2. it waits until the file has not changed for 10 seconds;
+3. it restarts the analysis from scratch on the finished file. With the disk cache (`heap …`, MCP `load_dump`), the partial cache is deleted first.
+
+A dump that never changes takes none of these steps; the only cost is one file-metadata read per pass. The analyzer gives up with the error above after 3 restarts, or if the file is still changing after 60 minutes.
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `HPROF_DUMP_STABLE_QUIET_MS` | `10000` | How long the file must stay unchanged before the analysis restarts |
+| `HPROF_DUMP_STABLE_MAX_MS` | `3600000` | Give up if the file is still changing after this long |
+
+**Better:** start the analysis only after the dump is complete, for example after the JVM logs `Heap dump file created [... bytes in ... secs]` or after `jcmd` returns. Or write the dump to a temporary name and rename it when it's done; a rename is atomic, so a watcher never sees a half-written file.
+
+An analyzer crash is a bug in the analyzer, not proof that the dump is invalid. If your wrapper script treats every non-zero exit as "not a valid HPROF file", have it pass on the analyzer's error message instead.
+
 ### Stale results after code changes (developers)
 
 The `heap` subcommand group and MCP server cache analysis results in `<dump>.hprof-cache/`. If you modify triage rules or report logic, the cache may serve stale data.
