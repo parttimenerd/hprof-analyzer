@@ -1831,7 +1831,10 @@ impl FieldDecodeState {
                         .add(non_null, count, want.coll_shallow, 0);
                     map_collision_tracked += 1;
                 }
-                if collect_attribution {
+                // coll_idx is u32::MAX when the collection itself is not in the
+                // IdMap (field decode visits every instance); there is no
+                // container to attribute to, as at the other container sites.
+                if collect_attribution && want.coll_idx != u32::MAX {
                     if let Some(slot_targets) = self.obj_array_wanted_slots.remove(&addr) {
                         if !slot_targets.is_empty() {
                             if coll_values.len() < self.caps.coll_values_group_cap {
@@ -2294,7 +2297,11 @@ fn read_int_field(blob: &[u8], off: u32, ty: HprofType) -> Option<u64> {
                 blob[o + 6],
                 blob[o + 7],
             ]);
-            Some(v.max(0) as u64)
+            // A Java collection's element count is an `int` (`size()`), even
+            // when backed by a `long` counter (ConcurrentHashMap.baseCount).
+            // Clamp so per-kind sums over many objects cannot overflow u64 on
+            // a malformed/odd layout (fuzz finding: `size:long` = 0x1111…).
+            Some(v.clamp(0, i32::MAX as i64) as u64)
         }
         _ => None,
     }
@@ -2351,6 +2358,22 @@ fn decode_prim_value(elem_type: u8, bytes: &[u8]) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Fuzz finding (tests/fuzz_graph.rs): a collection class with a `long` size
+    // field yielded ~0x1111_1111_1111_1111 per object and overflowed the
+    // per-kind u64 size sum. Element counts are Java ints; clamp to i32::MAX.
+    #[test]
+    fn read_int_field_clamps_long_size_to_int_range() {
+        let huge = 0x1111_1111_1111_1111i64.to_be_bytes();
+        assert_eq!(
+            read_int_field(&huge, 0, HprofType::Long),
+            Some(i32::MAX as u64)
+        );
+        let neg = (-5i64).to_be_bytes();
+        assert_eq!(read_int_field(&neg, 0, HprofType::Long), Some(0));
+        let ok = 42i64.to_be_bytes();
+        assert_eq!(read_int_field(&ok, 0, HprofType::Long), Some(42));
+    }
     use crate::collections::builtin_coll_descs;
     use crate::pass1::ClassInfo;
 

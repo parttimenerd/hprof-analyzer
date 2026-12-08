@@ -209,7 +209,8 @@ pub fn compute_unreachable_retained(
     for di in 0..u {
         let node = orig[di] as usize;
         let lo = fwd_off[node] as usize;
-        let hi = fwd_off[node + 1] as usize;
+        // Guard against corrupt fwd_off: clamp hi to actual fwd_tgt length.
+        let hi = (fwd_off[node + 1] as usize).min(fwd_tgt.len());
         let mut deg = 0u32;
         for pos in lo..hi {
             let tgt = fwd_tgt.get(pos);
@@ -229,7 +230,8 @@ pub fn compute_unreachable_retained(
         for di in 0..u {
             let node = orig[di] as usize;
             let lo = fwd_off[node] as usize;
-            let hi = fwd_off[node + 1] as usize;
+            // Guard against corrupt fwd_off: clamp hi to actual fwd_tgt length.
+            let hi = (fwd_off[node + 1] as usize).min(fwd_tgt.len());
             for pos in lo..hi {
                 let tgt = fwd_tgt.get(pos);
                 if (tgt as usize) < n && dfn[tgt as usize] == undef {
@@ -513,20 +515,51 @@ fn compute_idom_chk(
 
     let intersect = |mut a: u32, mut b: u32, idom: &[u32], rpo_num: &[u32]| -> u32 {
         // Walk up in RPO order (higher rpo_num = deeper) until the fingers meet.
+        // Guard: if the walk hits undef (u32::MAX) or an out-of-range index
+        // (possible for cycle nodes whose idom was never set), bail to root
+        // rather than panicking on rpo_num[undef].
+        let len = rpo_num.len();
         while a != b {
-            while rpo_num[a as usize] > rpo_num[b as usize] {
-                a = idom[a as usize];
+            while (a as usize) < len
+                && (b as usize) < len
+                && rpo_num[a as usize] > rpo_num[b as usize]
+            {
+                let next = idom[a as usize];
+                if next == undef || next as usize >= len {
+                    return root;
+                }
+                a = next;
             }
-            while rpo_num[b as usize] > rpo_num[a as usize] {
-                b = idom[b as usize];
+            while (a as usize) < len
+                && (b as usize) < len
+                && rpo_num[b as usize] > rpo_num[a as usize]
+            {
+                let next = idom[b as usize];
+                if next == undef || next as usize >= len {
+                    return root;
+                }
+                b = next;
+            }
+            if a as usize >= len || b as usize >= len {
+                return root;
             }
         }
         a
     };
 
     let mut changed = true;
+    let mut iterations = 0u32;
+    let max_iterations = 2 * u as u32 + 2;
     while changed {
         changed = false;
+        iterations += 1;
+        if iterations > max_iterations {
+            // Safety cap: CHK should converge in O(n) for reducible and O(n²)
+            // for irreducible graphs. If we exceed 2u+2 iterations, the graph
+            // is pathological (likely from corrupt data); break with the
+            // current best-effort idom rather than hanging.
+            break;
+        }
         for &node in &order {
             if !has_pred.get(node as usize) {
                 continue; // garbage root: idom already fixed to `root`.

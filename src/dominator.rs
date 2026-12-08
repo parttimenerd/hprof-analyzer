@@ -520,7 +520,15 @@ fn phase1(
                 why: "delta ran off end",
             })?;
             pos += consumed;
-            let pv = prev.wrapping_add(delta);
+            let pv = match prev.checked_add(delta) {
+                Some(v) => v,
+                None => {
+                    return Err(DesyncErr {
+                        at: i,
+                        why: "predecessor delta overflow",
+                    });
+                }
+            };
             prev = pv;
             // Guard: a valid predecessor pre-order is < count.
             if pv >= cnt_u32 {

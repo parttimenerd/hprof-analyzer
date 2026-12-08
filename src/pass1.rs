@@ -552,6 +552,12 @@ impl Pass1 {
         let elem_count = tmp_elem_count;
         let alloc_stack_serial = tmp_alloc_serial;
 
+        // A corrupt dump can close a superclass cycle (e.g. a class whose
+        // super_id is itself). Every super-chain walker assumes the chain ends
+        // at super_id == 0; a cycle made them recurse until the stack
+        // overflowed (abort) or spin forever. Break cycles once, here.
+        break_superclass_cycles(&mut class_map);
+
         Ok(Pass1 {
             strings,
             class_map,
@@ -689,12 +695,17 @@ fn scan_heap_segment(
                 // (hprof-analyzer: scanClassDumpA1 calls state.appendAddress(classId))
                 tmp_addrs.push(class_addr);
                 {
+                    // Pre-check: reject before the closure so we can return Err.
+                    if class_addr_table.len() >= (1usize << 30)
+                        && !class_addr_to_idx.contains_key(&class_addr)
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "pass1: class_addr_table exceeds 2^30 distinct classes; class index overflows kind bits",
+                        ));
+                    }
                     let idx = *class_addr_to_idx.entry(class_addr).or_insert_with(|| {
                         let n = class_addr_table.len();
-                        // P1-04: only 30 bits available; upper 2 bits are kind flags.
-                        if n >= (1usize << 30) {
-                            panic!("pass1: class_addr_table exceeds 2^30 distinct classes; class index overflows kind bits");
-                        }
                         class_addr_table.push(class_addr);
                         n as u32
                     });
@@ -724,12 +735,16 @@ fn scan_heap_segment(
                 r.skip(data_len)?;
                 tmp_addrs.push(addr);
                 {
+                    if class_addr_table.len() >= (1usize << 30)
+                        && !class_addr_to_idx.contains_key(&class_id)
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "pass1: class_addr_table exceeds 2^30 distinct classes; class index overflows kind bits",
+                        ));
+                    }
                     let idx = *class_addr_to_idx.entry(class_id).or_insert_with(|| {
                         let n = class_addr_table.len();
-                        // P1-04: only 30 bits available; upper 2 bits are kind flags.
-                        if n >= (1usize << 30) {
-                            panic!("pass1: class_addr_table exceeds 2^30 distinct classes; class index overflows kind bits");
-                        }
                         class_addr_table.push(class_id);
                         n as u32
                     });
@@ -759,12 +774,16 @@ fn scan_heap_segment(
                 r.skip(byte_len)?;
                 tmp_addrs.push(addr);
                 {
+                    if class_addr_table.len() >= (1usize << 30)
+                        && !class_addr_to_idx.contains_key(&elem_class_id)
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "pass1: class_addr_table exceeds 2^30 distinct classes; class index overflows kind bits",
+                        ));
+                    }
                     let idx = *class_addr_to_idx.entry(elem_class_id).or_insert_with(|| {
                         let n = class_addr_table.len();
-                        // P1-04: only 30 bits available; upper 2 bits are kind flags.
-                        if n >= (1usize << 30) {
-                            panic!("pass1: class_addr_table exceeds 2^30 distinct classes; class index overflows kind bits");
-                        }
                         class_addr_table.push(elem_class_id);
                         n as u32
                     });
@@ -982,6 +1001,58 @@ fn apply_permutation_in_place(perm: &mut [u32], mut swap: impl FnMut(usize, usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ci(super_id: u64) -> ClassInfo {
+        ClassInfo {
+            super_id,
+            ..Default::default()
+        }
+    }
+
+    fn chain_terminates(m: &HashMap<u64, ClassInfo>, start: u64) -> bool {
+        let mut cur = start;
+        for _ in 0..=m.len() {
+            match m.get(&cur) {
+                None => return true,
+                Some(c) if c.super_id == 0 => return true,
+                Some(c) => cur = c.super_id,
+            }
+        }
+        false
+    }
+
+    // Fuzz finding (tests/fuzz_graph.rs): a superclass cycle made
+    // calculate_size_recursive overflow the stack (release: abort, exit 134).
+    #[test]
+    fn break_superclass_cycles_cuts_every_cycle_and_keeps_normal_chains() {
+        let mut m: HashMap<u64, ClassInfo> = HashMap::new();
+        m.insert(1, ci(0)); // root
+        m.insert(2, ci(1)); // normal: 2 -> 1 -> root
+        m.insert(3, ci(2)); // normal: 3 -> 2 -> 1
+        m.insert(10, ci(10)); // self-cycle
+        m.insert(20, ci(21)); // 3-cycle 20 -> 21 -> 22 -> 20
+        m.insert(21, ci(22));
+        m.insert(22, ci(20));
+        m.insert(30, ci(20)); // tail entering the 3-cycle
+        m.insert(40, ci(999)); // dangling super: already terminates
+        assert_eq!(break_superclass_cycles(&mut m), 2);
+        for &k in m.keys() {
+            assert!(chain_terminates(&m, k), "chain from {k} must terminate");
+        }
+        // Normal and dangling chains are untouched.
+        assert_eq!(m[&2].super_id, 1);
+        assert_eq!(m[&3].super_id, 2);
+        assert_eq!(m[&40].super_id, 999);
+        // Exactly one link of the 3-cycle was cut; the tail still points in.
+        assert_eq!(m[&30].super_id, 20);
+        let cut = [20u64, 21, 22]
+            .iter()
+            .filter(|k| m[k].super_id == 0)
+            .count();
+        assert_eq!(cut, 1);
+        // Idempotent.
+        assert_eq!(break_superclass_cycles(&mut m), 0);
+    }
 
     /// Naive gather reference: out[k] = src[perm[k]].
     fn gather<T: Copy>(src: &[T], perm: &[u32]) -> Vec<T> {
@@ -1320,6 +1391,54 @@ mod tests {
 /// This captures the class/string/stack metadata that is expensive to re-parse
 /// from the dump file. The large per-object arrays (class_ids, kind, etc.) are
 /// NOT included here — they are stored separately in `arrays.bin` by CacheDir.
+/// Cut every superclass cycle in `class_map` by zeroing the `super_id` that
+/// closes it, so all super-chain walks terminate. Linear time: each class is
+/// walked at most once. Returns the number of cycles broken. A dangling
+/// `super_id` (no such class) already terminates walks and is left alone.
+pub(crate) fn break_superclass_cycles(class_map: &mut HashMap<u64, ClassInfo>) -> usize {
+    // 1 = on the current walk's path, 2 = finished (known to terminate).
+    let mut state: HashMap<u64, u8> = HashMap::with_capacity(class_map.len());
+    let mut path: Vec<u64> = Vec::new();
+    let mut broken = 0usize;
+    let starts: Vec<u64> = class_map.keys().copied().collect();
+    for start in starts {
+        path.clear();
+        let mut cur = start;
+        loop {
+            match state.get(&cur) {
+                Some(2) => break,
+                Some(_) => {
+                    // `cur` is on the current path: the last hop closed a cycle.
+                    let closer = *path.last().expect("cycle implies a previous hop");
+                    if let Some(ci) = class_map.get_mut(&closer) {
+                        ci.super_id = 0;
+                    }
+                    broken += 1;
+                    break;
+                }
+                None => {}
+            }
+            let Some(ci) = class_map.get(&cur) else { break };
+            state.insert(cur, 1);
+            path.push(cur);
+            if ci.super_id == 0 {
+                break;
+            }
+            cur = ci.super_id;
+        }
+        for &c in &path {
+            state.insert(c, 2);
+        }
+    }
+    if broken > 0 {
+        eprintln!(
+            "[warn] {broken} superclass cycle(s) in CLASS_DUMP records (corrupt dump); \
+             cut to keep class hierarchy walks finite"
+        );
+    }
+    broken
+}
+
 #[cfg(feature = "native")]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]

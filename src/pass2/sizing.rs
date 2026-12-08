@@ -51,26 +51,41 @@ pub(crate) fn calculate_size_recursive(
     ref_size: usize,
     cache: &mut HashMap<u64, usize>,
 ) -> usize {
+    // Iterative (was recursive): a deep or — on a corrupt dump — cyclic
+    // superclass chain must not overflow the stack. Pass 1 already breaks
+    // cycles; the hop limit is defence in depth for callers with other maps.
     if let Some(&cached) = cache.get(&class_addr) {
         return cached;
     }
-    let result = match class_map.get(&class_addr) {
-        None => ptr_size + ref_size, // unknown class, use minimum
-        Some(ci) => {
-            if ci.super_id == 0 {
-                ptr_size + ref_size
-            } else {
-                let own = own_obj_count(ci) * ref_size + own_prim_bytes(ci, ref_size);
-                let super_size =
-                    calculate_size_recursive(ci.super_id, class_map, ptr_size, ref_size, cache);
-                // F-04: no intermediate alignment per inheritance level — only
-                // instance_shallow_size() aligns the final result to 8 bytes.
-                own + super_size
+    // Walk up until a cached class, an unknown class, or the root.
+    let mut chain: Vec<u64> = Vec::new();
+    let mut cur = class_addr;
+    let mut base = loop {
+        if let Some(&cached) = cache.get(&cur) {
+            break cached;
+        }
+        match class_map.get(&cur) {
+            None => break ptr_size + ref_size, // unknown class, use minimum
+            Some(ci) if ci.super_id == 0 || chain.len() > class_map.len() => {
+                // Root (java.lang.Object): header only. Also the hop-limit exit.
+                cache.insert(cur, ptr_size + ref_size);
+                break ptr_size + ref_size;
+            }
+            Some(ci) => {
+                chain.push(cur);
+                cur = ci.super_id;
             }
         }
     };
-    cache.insert(class_addr, result);
-    result
+    // Unwind: each class adds its own fields on top of its super's size.
+    // F-04: no intermediate alignment per inheritance level — only
+    // instance_shallow_size() aligns the final result to 8 bytes.
+    for &c in chain.iter().rev() {
+        let ci = &class_map[&c];
+        base += own_obj_count(ci) * ref_size + own_prim_bytes(ci, ref_size);
+        cache.insert(c, base);
+    }
+    *cache.get(&class_addr).unwrap_or(&base)
 }
 
 /// MAT instance shallow size: recursive body size aligned up to 8 bytes.

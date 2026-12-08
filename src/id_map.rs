@@ -329,7 +329,9 @@ impl IdMap {
 
     /// Reconstruct the address stored at dense index `i` (inverse of `index_of`).
     pub fn addr_at(&self, i: usize) -> u64 {
-        if self.offsets.is_empty() {
+        // Out of range (e.g. a u32::MAX "not in IdMap" sentinel reaching here)
+        // → 0, the null address, instead of an out-of-bounds panic.
+        if i >= self.offsets.len() {
             return 0;
         }
         // Block whose start index is the greatest <= i.
@@ -768,6 +770,21 @@ mod tests {
         assert_eq!(m.len(), 0);
         assert!(m.is_empty());
         assert_eq!(m.index_of(1), None);
+    }
+
+    #[test]
+    fn addr_at_out_of_range_is_null() {
+        // Fuzz finding (tests/fuzz_graph.rs): a u32::MAX sentinel index
+        // reached addr_at and panicked indexing block_base.
+        let mut m = IdMap::new();
+        for k in 0..3u64 {
+            m.push(0x7f00_0000_0000 + k * 16);
+        }
+        m.sort_and_dedup();
+        assert_eq!(m.addr_at(2), 0x7f00_0000_0020);
+        assert_eq!(m.addr_at(3), 0);
+        assert_eq!(m.addr_at(u32::MAX as usize), 0);
+        assert_eq!(IdMap::new().addr_at(0), 0);
     }
 
     #[test]

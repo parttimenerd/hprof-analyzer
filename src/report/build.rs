@@ -2081,7 +2081,17 @@ fn build_dominator_analysis(
     let undef = u32::MAX;
     let class_count = g.class_names.len();
     let dom_children = |node: usize| -> &[u32] {
-        &dc_targets[dc_offsets[node] as usize..dc_offsets[node + 1] as usize]
+        if node + 1 < dc_offsets.len() {
+            let s = dc_offsets[node] as usize;
+            let e = dc_offsets[node + 1] as usize;
+            if s <= e && e <= dc_targets.len() {
+                &dc_targets[s..e]
+            } else {
+                &[]
+            }
+        } else {
+            &[]
+        }
     };
     let display_of = |i: usize| -> String {
         let ci = g.class_idx[i] as usize;
@@ -3930,7 +3940,17 @@ pub(crate) fn build_leak_suspects(
     // The dominator-children CSR (dc_offsets/dc_targets) is built ONCE in main
     // by retained::build_dom_children_csr and shared with compute_retained.
     let dom_children = |node: usize| -> &[u32] {
-        &dc_targets[dc_offsets[node] as usize..dc_offsets[node + 1] as usize]
+        if node + 1 < dc_offsets.len() {
+            let s = dc_offsets[node] as usize;
+            let e = dc_offsets[node + 1] as usize;
+            if s <= e && e <= dc_targets.len() {
+                &dc_targets[s..e]
+            } else {
+                &[]
+            }
+        } else {
+            &[]
+        }
     };
 
     struct RawSuspect {
@@ -3959,6 +3979,9 @@ pub(crate) fn build_leak_suspects(
     let mut groups: Vec<GroupEntry> = vec![GroupEntry::default(); class_count];
     for &i in dom_children(n) {
         let idx = i as usize;
+        if idx >= g.n {
+            continue;
+        }
         let ret = g.retained[idx];
         let ci = g.class_idx[idx] as usize;
         let sh = g.shallow[idx] as u64;
@@ -4058,11 +4081,17 @@ pub(crate) fn build_leak_suspects(
     let field_name_for = |parent: usize, child: usize| -> Option<String> {
         let pool = g.field_name_pool.as_ref()?;
         let idx_vec = g.fwd_field_name_idx.as_ref()?;
+        if parent + 1 >= g.fwd_offsets.len() {
+            return None;
+        }
         let start = g.fwd_offsets[parent] as usize;
         let end = g.fwd_offsets[parent + 1] as usize;
+        if start > end || end > g.fwd_targets.len() {
+            return None;
+        }
         for pos in start..end {
             if g.fwd_targets.get(pos) as usize == child {
-                let name_idx = idx_vec[pos] as usize;
+                let name_idx = idx_vec.get(pos).copied().unwrap_or(0) as usize;
                 if name_idx < pool.len() && !pool[name_idx].is_empty() {
                     return Some(pool[name_idx].clone());
                 }

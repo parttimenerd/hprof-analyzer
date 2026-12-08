@@ -83,7 +83,12 @@ pub fn rpo_dfs(
             roots.len()
         } else {
             let v = top as usize;
-            fwd_off[v + 1].saturating_sub(fwd_off[v]) as usize
+            // Clamp the end to fwd_tgt.len() (corrupt fwd_off) so BOTH the
+            // slice fast path and the cross-chunk get() fallback, which loops
+            // up to child_count, stay in bounds.
+            (fwd_off[v + 1] as usize)
+                .min(fwd_tgt.len())
+                .saturating_sub(fwd_off[v] as usize)
         };
 
         let mut pushed = false;
@@ -108,7 +113,8 @@ pub fn rpo_dfs(
         } else {
             let v = top as usize;
             let lo = fwd_off[v] as usize;
-            let hi = fwd_off[v + 1] as usize;
+            // Same clamp as child_count above (corrupt fwd_off).
+            let hi = (fwd_off[v + 1] as usize).min(fwd_tgt.len());
             let parent_dfn = dfn[top as usize];
             // Fast path: adjacency list fits in one chunk — iterate the slice
             // directly without per-element shift/mask overhead.

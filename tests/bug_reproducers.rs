@@ -1576,3 +1576,57 @@ fn bug29_fwd_compensating_miscount_is_repaired() {
         diff.join("\n")
     );
 }
+
+// ---------------------------------------------------------------------------
+// BUG-30: superclass cycle → unbounded recursion / infinite loops
+// ---------------------------------------------------------------------------
+// Fuzz finding (tests/fuzz_graph.rs, byte mutation of a super_id): a class
+// whose superclass chain loops back made `calculate_size_recursive` recurse
+// until the stack overflowed — a release-build abort (exit 134) that bypasses
+// the panic hook entirely — and ~11 iterative super-chain walks would spin
+// forever. Pass 1 now cuts cycles once; sizing is iterative.
+fn make_class_dump_with_super(class_id: u64, super_id: u64) -> Vec<u8> {
+    let mut body = vec![0x20u8]; // CLASS_DUMP
+    write_id(&mut body, class_id);
+    body.extend_from_slice(&1u32.to_be_bytes()); // serial
+    write_id(&mut body, super_id);
+    for _ in 0..5 {
+        write_id(&mut body, 0); // loader, signers, domain, reserved x2
+    }
+    body.extend_from_slice(&(ID_SIZE as u32).to_be_bytes()); // instance_size
+    body.extend_from_slice(&0u16.to_be_bytes()); // cp_count
+    body.extend_from_slice(&0u16.to_be_bytes()); // statics
+    body.extend_from_slice(&1u16.to_be_bytes()); // one instance field
+    write_id(&mut body, 0x9999);
+    body.push(2u8); // Object
+    body
+}
+
+#[test]
+fn bug30_superclass_cycles_terminate() {
+    let (self_c, a, b, c, tail) = (0x2001u64, 0x2002u64, 0x2003u64, 0x2004u64, 0x2005u64);
+    let mut sub = Vec::<u8>::new();
+    for cls in [self_c, a, b, c, tail] {
+        sub.extend_from_slice(&make_root_sticky_class(cls));
+    }
+    sub.extend_from_slice(&make_class_dump_with_super(self_c, self_c)); // self-cycle
+    sub.extend_from_slice(&make_class_dump_with_super(a, b)); // a -> b -> c -> a
+    sub.extend_from_slice(&make_class_dump_with_super(b, c));
+    sub.extend_from_slice(&make_class_dump_with_super(c, a));
+    sub.extend_from_slice(&make_class_dump_with_super(tail, a)); // enters the cycle
+    sub.extend_from_slice(&make_instance_dump(0x1001, self_c, 0x1002));
+    sub.extend_from_slice(&make_instance_dump(0x1002, tail, 0x1001));
+
+    let mut bytes = hprof_header();
+    for (i, cls) in [self_c, a, b, c, tail].into_iter().enumerate() {
+        let name_id = 0x9100 + i as u64;
+        bytes.extend_from_slice(&make_string_rec(name_id, &format!("test/C{i}")));
+        bytes.extend_from_slice(&make_load_class(i as u32 + 1, cls, name_id));
+    }
+    bytes.extend_from_slice(&make_heap_dump(&sub));
+
+    let source = HprofSource::from_bytes(bytes, "bug30");
+    let result =
+        hprof_analyzer::analyze_to_report_with_retained(&source, &AnalyzeOptions::default());
+    assert!(result.is_ok(), "analysis must complete: {:?}", result.err());
+}

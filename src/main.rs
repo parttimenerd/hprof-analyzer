@@ -1508,6 +1508,40 @@ fn add_object_index_aliases(v: &mut serde_json::Value) {
 }
 
 /// Parse args and dispatch to the selected subcommand.
+/// Always print a full backtrace on panic.
+///
+/// Release builds use `panic = "abort"`, so a panic cannot be caught with
+/// `catch_unwind` — the process aborts. The hook still runs first, so this is
+/// the one place to capture diagnostics. Without it, a field report only says
+/// "run with RUST_BACKTRACE=1", which nobody can do after a multi-minute
+/// analysis on a customer machine. The backtrace is forced (independent of
+/// RUST_BACKTRACE); a panic is a one-off, so its cost is irrelevant.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "<non-string panic payload>".to_string()
+        };
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "<unknown location>".to_string());
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("<unnamed>");
+        let bt = std::backtrace::Backtrace::force_capture();
+        eprintln!(
+            "\nhprof-analyzer {} internal error: thread '{thread_name}' panicked at {location}:\n\
+             {msg}\n\nstack backtrace:\n{bt}\n\
+             This is a bug in hprof-analyzer, not necessarily a problem with the heap dump.\n\
+             Please report it together with the complete output above.",
+            env!("CARGO_PKG_VERSION"),
+        );
+    }));
+}
+
 fn main() {
     // Restore default SIGPIPE handling so `… | head` (or any reader that closes
     // early) terminates us via the signal like a normal Unix filter, instead of
@@ -1517,6 +1551,8 @@ fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+
+    install_panic_hook();
 
     let cli = Cli::parse();
     match cli.cmd {

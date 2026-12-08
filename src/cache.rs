@@ -242,11 +242,14 @@ impl CacheDir {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        let (snap, _) = bincode::serde::decode_from_slice::<Pass1Snapshot, _>(
+        let (mut snap, _) = bincode::serde::decode_from_slice::<Pass1Snapshot, _>(
             &bytes,
             bincode::config::standard(),
         )
         .map_err(io::Error::other)?;
+        // Snapshots written before cycle-breaking existed may still contain a
+        // superclass cycle; repair on read so every walker terminates.
+        crate::pass1::break_superclass_cycles(&mut snap.class_map);
         Ok(Some(snap))
     }
 

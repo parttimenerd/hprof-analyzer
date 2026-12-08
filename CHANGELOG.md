@@ -6,6 +6,8 @@ All notable changes to hprof-analyzer are documented here.
 
 ### Added
 
+- **Panics always print a full backtrace** — release builds abort on panic, so a field report used to contain only "run with `RUST_BACKTRACE=1`". The panic hook now prints location, message, thread, a forced backtrace, and notes that this is an analyzer bug rather than necessarily an invalid dump.
+- **Graph-level property tests (`tests/fuzz_graph.rs`)** — proptest generates dumps with real reference graphs (field layouts, superclass chains, statics, thread roots/frames, shuffled records across segments, duplicates, undumped classes, wrong instance lengths, byte mutations) and checks no panic; on well-formed dumps it also asserts the 2a/2b counts agree. `PROPTEST_CASES` raises the case count for soak runs.
 - **`load_dump` front-loads the verdict** — inlines the strongest triage signals, accumulation chain, and static-field owner so most leak/OOM questions need zero follow-up tool calls.
 - **Smaller MCP tool/schema descriptions** — trimmed ~13.9k → ~10.5k tokens; no capability removed.
 - **Leak suspects name the static-field GC-root owner** — `owner_static_class`/`owner_static_field` on every suspect across all transports (MCP, JSON, Markdown).
@@ -19,6 +21,14 @@ All notable changes to hprof-analyzer are documented here.
 
 ### Fixed
 
+- **Crash on 2a/2b reference-count divergence** (`index out of bounds: the len is N but the index is N` in `chunkvec.rs`, reported on a 5.3 GB gzip dump from a recent JDK) — when the edge-fill pass disagreed with the counting pass, extra edges silently overwrote neighbouring nodes' slots and the last one indexed past the array. The fill is now verified per node with a weighted checksum (exact, no extra memory, one extra O(n) pass); on a mismatch the forward graph is rebuilt from the fill's own edge semantics (count-only scan + refill) and inbound cursors are re-derived from it, so the report matches a clean run. Healthy dumps pay no RSS and negligible runtime; a repair frees the inconsistent arrays first and never exceeds the normal peak. Inbound edges that still cannot be placed are reported as a warning instead of being dropped silently. The underlying trigger in that dump is still under investigation.
+- **Stack-overflow abort on superclass cycles** — a corrupt dump whose class hierarchy loops back on itself (e.g. a class that is its own superclass) made instance sizing recurse until the stack overflowed: a release-build abort (exit 134) that bypasses the panic hook; about 11 other hierarchy walks would hang. Pass 1 now cuts each cycle once (also on cached snapshots) and sizing is iterative with a hop limit. Found by `tests/fuzz_graph.rs`.
+- **Overflow in collection size totals** — a collection class whose size field is declared `long` (odd or corrupt layout) could overflow the per-kind sums (debug panic, silently wrong totals in release). Sizes are clamped to the Java `int` range. Found by `tests/fuzz_graph.rs`.
+- **Panic with `--collections --ref-paths` on collections outside the object index** — the collection-values fold passed a "not in index" sentinel to `IdMap::addr_at`, indexing out of bounds. The fold now skips such records like the other container sites, and `addr_at` returns the null address for out-of-range indices. Found by `tests/fuzz_graph.rs`.
+- **Lost class edges went undetected** — a rejected write while filling a class object's edges (superclass, loader, statics) was dropped without being counted, so the fill verification could not see it and everything reachable only through that class vanished from retained sizes. Now counted like every other edge write.
+- **Defensive bounds in dominator and report code** — predecessor-delta overflow is a desync error instead of wrapping; dominator-children lookups, forward-edge ranges in the DFS and in unreachable-retained analysis, and field-name lookups are bounds-checked; the unreachable-subgraph dominator iteration is capped; exceeding 2³⁰ classes returns an error instead of panicking.
+- **Inbound Phase-4 hardening** — non-monotonic inbound cursors on corrupt dumps no longer underflow `end - start`; predecessor `dfn` lookups are bounds-checked.
+- **Duplicate-string waste counted once per array** — a repeated `PRIM_ARRAY_DUMP` for the same address no longer double-counts.
 - **Corrupt HPROF robustness** — several panic vectors on malformed dumps eliminated:
   - `CLASS_DUMP` constant-pool and static-field loops return `Err(InvalidData)` on unknown type codes (previously skipped 0 bytes → infinite loop).
   - `ChunkU32::free_below` / `copy_range` / `range_slice` are bounds-safe against freed or OOB chunks.

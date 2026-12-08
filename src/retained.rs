@@ -20,12 +20,14 @@ pub fn build_dom_children_csr(n: usize, idom: &[u32]) -> (Vec<u32>, Vec<u32>) {
     let mut child_off: Vec<u32> = vec![0u32; n + 2];
     for u in 0..n {
         let p = idom[u];
-        if p == undef || p == u as u32 {
+        if p == undef || p == u as u32 || p as usize > n {
             continue;
         }
         child_off[p as usize + 1] += 1;
     }
     // Step 2: prefix-sum in place -> child_off[i] is node i's children START.
+    // Each of the n nodes contributes at most one edge (to a parent <= n,
+    // enforced above), so the sum is <= n and cannot overflow u32.
     for i in 0..=n {
         child_off[i + 1] += child_off[i];
     }
@@ -37,7 +39,7 @@ pub fn build_dom_children_csr(n: usize, idom: &[u32]) -> (Vec<u32>, Vec<u32>) {
     // Range MUST be 1..=n+1 so child_off[n+1] (vroot's child end) is preserved.
     for u in 0..n {
         let p = idom[u];
-        if p == undef || p == u as u32 {
+        if p == undef || p == u as u32 || p as usize > n {
             continue;
         }
         child_tgt[child_off[p as usize] as usize] = u as u32;
