@@ -176,7 +176,7 @@ impl HprofSession {
         // Drop parse_source (refcount 3 → 2) and replace cache.source with a
         // dummy (refcount 2 → 1).  try_unwrap succeeds: Vec reclaimed, no copy.
         drop(parse_source);
-        cache.source = hprof_analyzer::HprofSource::Path(String::new());
+        cache.source = hprof_analyzer::HprofSource::path(String::new());
         let raw_vec: Vec<u8> =
             Arc::try_unwrap(raw_arc).expect("Arc::try_unwrap failed — unexpected extra clone");
 
@@ -364,7 +364,7 @@ impl HprofSession {
         }
         let source_name = match &self.source {
             hprof_analyzer::HprofSource::Bytes { name, .. } => name.clone(),
-            hprof_analyzer::HprofSource::Path(p) => p.clone(),
+            hprof_analyzer::HprofSource::Path(p, _) => p.clone(),
         };
         if let Ok(json) = serde_json::to_string(&report) {
             self.cached_report_html = Some(hprof_analyzer::render_report_html(&source_name, &json));
@@ -413,7 +413,7 @@ impl HprofSession {
         }
         let source_name = match &self.source {
             hprof_analyzer::HprofSource::Bytes { name, .. } => name.clone(),
-            hprof_analyzer::HprofSource::Path(p) => p.clone(),
+            hprof_analyzer::HprofSource::Path(p, _) => p.clone(),
         };
         let json = serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok(hprof_analyzer::render_report_html(&source_name, &json))
@@ -505,7 +505,7 @@ impl HprofSession {
         let field_index = hprof_analyzer::query::complete::ClassFieldIndex::build(&cache.p1);
 
         drop(parse_source);
-        cache.source = hprof_analyzer::HprofSource::Path(String::new());
+        cache.source = hprof_analyzer::HprofSource::path(String::new());
         let raw_vec: Vec<u8> =
             Arc::try_unwrap(raw_arc).expect("Arc::try_unwrap failed — unexpected extra clone");
 
@@ -580,7 +580,7 @@ impl HprofSession {
         }
         let source_name = match &self.source {
             hprof_analyzer::HprofSource::Bytes { name, .. } => name.clone(),
-            hprof_analyzer::HprofSource::Path(p) => p.clone(),
+            hprof_analyzer::HprofSource::Path(p, _) => p.clone(),
         };
         if let Ok(json) = serde_json::to_string(&report) {
             self.cached_report_html = Some(hprof_analyzer::render_report_html(&source_name, &json));
