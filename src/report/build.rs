@@ -2659,9 +2659,12 @@ pub(crate) fn build_thread_overview(g: &Graph, total_shallow: u64) -> ThreadOver
                         .entry(obj.display_class.as_str())
                         .or_insert(0) += obj.retained;
                 }
+                // Ties (equal retained, common for identical virtual threads)
+                // break by class name: HashMap iteration order is random, so
+                // max_by_key alone picked a different class run to run.
                 class_retained
                     .into_iter()
-                    .max_by_key(|(_, r)| *r)
+                    .max_by(|(ca, ra), (cb, rb)| ra.cmp(rb).then_with(|| cb.cmp(ca)))
                     .map(|(cls, _)| cls.to_string())
                     .unwrap_or_default()
             };
