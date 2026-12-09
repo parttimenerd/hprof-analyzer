@@ -350,8 +350,11 @@ fn unchanged_dump_is_analyzed_once_without_waiting() {
 /// which has its own pipeline separate from the library entry points: start it
 /// on a .hprof.gz that a writer is still producing, BEFORE the heap section
 /// exists (the field case; v0.3.5 hung or crashed here, and the CLI used to
-/// fail with "contains no heap objects"). Whatever the timing, it must exit 0
-/// with the same report as a clean run on the finished file.
+/// fail with "contains no heap objects"). Whatever the timing it must exit 0,
+/// never panic or hang, and never present a partial dump as complete: either
+/// it reports the finished dump (a change was seen mid-analysis → wait and
+/// restart), or — when its whole run fit between two writes, which only a
+/// tiny dump allows — the report is flagged `truncated_input`.
 #[test]
 fn cli_on_a_gzip_dump_still_being_written_waits_and_reports_the_finished_dump() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -400,10 +403,12 @@ fn cli_on_a_gzip_dump_still_being_written_waits_and_reports_the_finished_dump() 
         v.as_object_mut().unwrap().remove("generated");
         v
     };
-    let d = json_diff(&load(&out), &load(&clean_out));
+    let got = load(&out);
+    let d = json_diff(&got, &load(&clean_out));
+    let flagged = got["truncated_input"].as_bool().unwrap_or(false);
     assert!(
-        d.is_empty(),
-        "CLI report differs from a clean run:\n{}",
+        d.is_empty() || flagged,
+        "CLI presented a partial dump as complete (not flagged truncated_input):\n{}",
         d.join("\n")
     );
 }

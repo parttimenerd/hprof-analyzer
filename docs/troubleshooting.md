@@ -86,6 +86,8 @@ The analyzer now detects this. It records the file's size and modification time 
 2. it waits until the file has not changed for 10 seconds;
 3. it restarts the analysis from scratch on the finished file. With the disk cache (`heap …`, MCP `load_dump`), the partial cache is deleted first.
 
+**Limit:** only changes that happen *while* the analysis runs can be detected. A dump that is incomplete but not changing at that moment (e.g. a writer that paused, or a very small dump analyzed between two writes) can't be told apart from a genuinely truncated dump. Such a report is flagged `truncated_input: true`; it is never presented as complete.
+
 A dump that never changes takes none of these steps; the only cost is one file-metadata read per pass. The analyzer gives up with the error above after 3 restarts, or if the file is still changing after 60 minutes.
 
 | Environment variable | Default | Meaning |

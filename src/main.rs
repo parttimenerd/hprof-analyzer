@@ -5235,7 +5235,7 @@ fn run_once(
         string_values,
         string_values_truncated,
     ) = pass2::Pass2::build(
-        &source,
+        source,
         p1,
         compress,
         &opts,
