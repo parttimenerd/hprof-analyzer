@@ -1101,7 +1101,7 @@ _Definitions for the heap analysis terms used throughout this report._
 
 /// Render the "System Overview" section (plain Markdown): scalars, GC-roots and
 /// heap-composition breakdowns, and the full class histogram. Byte-exact-tested.
-pub(crate) fn render_system_overview(
+pub fn render_system_overview(
     o: &SystemOverview,
     off_heap_cap: u64,
     category_rollup: &[crate::report::CategoryRollup],
@@ -1672,7 +1672,7 @@ class's retained total already includes its own children's)._\n\n",
 /// dominator-subtree sub-sections are emitted when their fields are present
 /// (root path only for single suspects; subtree only when an accumulation point
 /// exists). Byte-exact-tested.
-pub(crate) fn render_leak_suspects(l: &LeakSuspects, out: &mut String) {
+pub fn render_leak_suspects(l: &LeakSuspects, out: &mut String) {
     out.push_str("## Leak Suspects\n\n");
 
     if l.suspects.is_empty() {
@@ -1850,7 +1850,7 @@ Investigate only if the instance count is unexpectedly high \
 
 /// Render the "Top Consumers" section (plain Markdown): biggest objects,
 /// biggest classes, and the pruned package tree. Byte-exact-tested.
-pub(crate) fn render_top_consumers(t: &TopConsumers, total_shallow: u64, out: &mut String) {
+pub fn render_top_consumers(t: &TopConsumers, total_shallow: u64, out: &mut String) {
     use crate::md::{Align, Table};
     out.push_str("## Top Consumers\n\n");
     out.push_str(
@@ -2056,7 +2056,7 @@ a handful of large objects dominate the heap or memory is scattered across many 
 /// without any frames are already dropped upstream; an empty section prints a
 /// placeholder so the heading is still self-describing. `graphs` adds a
 /// proportional retained-heap bar column to the overview table.
-pub(crate) fn render_threads(t: &ThreadOverview, graphs: bool, out: &mut String) {
+pub fn render_threads(t: &ThreadOverview, graphs: bool, out: &mut String) {
     use crate::md::{Align, Table};
     out.push_str("## Threads\n\n");
     if t.threads.is_empty() {

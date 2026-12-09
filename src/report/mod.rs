@@ -13,7 +13,7 @@
 
 mod anchors;
 mod build;
-pub(crate) mod format;
+pub mod format;
 mod model;
 mod redact_report;
 mod render_graphs;

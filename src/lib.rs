@@ -1,14 +1,18 @@
 //! Library interface for hprof-analyzer, used by the hprof-wasm WASM crate.
 
-mod bitset;
+#[doc(hidden)]
+pub mod bitset;
 #[cfg(feature = "native")]
 pub mod cache;
-mod chunkvec;
+#[doc(hidden)]
+pub mod chunkvec;
 pub mod classify;
-mod collection_config;
+#[doc(hidden)]
+pub mod collection_config;
 pub mod collections;
 pub mod cvec;
-mod dominator;
+#[doc(hidden)]
+pub mod dominator;
 #[cfg(feature = "native")]
 pub mod export_db;
 #[cfg(feature = "native")]
@@ -17,22 +21,28 @@ pub mod gzindex;
 pub mod heap_ops;
 #[cfg(feature = "native")]
 pub mod heap_server;
-mod id_map;
+#[doc(hidden)]
+pub mod id_map;
 #[cfg(feature = "native")]
 pub mod mcp;
-mod md;
+#[doc(hidden)]
+pub mod md;
 #[cfg(test)]
 mod md_test;
 pub mod named_queries;
 #[cfg(feature = "native")]
 pub mod objread;
 pub mod opts;
-mod pass1;
+#[doc(hidden)]
+pub mod pass1;
 pub use pass1::Pass1;
-mod pass2;
-mod progress;
+#[doc(hidden)]
+pub mod pass2;
+#[doc(hidden)]
+pub mod progress;
 pub mod query;
-mod reader;
+#[doc(hidden)]
+pub mod reader;
 pub mod redact;
 pub mod secrets;
 pub mod source;
@@ -40,14 +50,20 @@ pub mod source;
 pub mod testing;
 pub use source::HprofSource;
 pub mod report;
-mod retained;
-mod rpo_dfs;
+#[doc(hidden)]
+pub mod retained;
+#[doc(hidden)]
+pub mod rpo_dfs;
 pub mod run_oql;
-mod sweep;
-mod trace;
+#[doc(hidden)]
+pub mod sweep;
+#[doc(hidden)]
+pub mod trace;
 pub mod types;
-mod unreachable_retained;
-mod vbyte;
+#[doc(hidden)]
+pub mod unreachable_retained;
+#[doc(hidden)]
+pub mod vbyte;
 
 pub use opts::{AnalyzeOptions, DetailLevel, OutputFormat};
 

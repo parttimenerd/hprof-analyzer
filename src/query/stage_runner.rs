@@ -17,13 +17,12 @@ const DOMINATOR_DEPTH_CAP: u32 = 100_000;
 /// A shared empty tail-scalar table, used as the default `refwalk_tails` borrow
 /// when no RefWalk query ran (the common case). `LazyLock` derefs to a `'static`
 /// `&HashMap`, so it can back any `LateCtx` lifetime.
-pub(crate) static EMPTY_REFWALK_TAILS: std::sync::LazyLock<
-    std::collections::HashMap<u32, QueryValue>,
-> = std::sync::LazyLock::new(std::collections::HashMap::new);
+pub static EMPTY_REFWALK_TAILS: std::sync::LazyLock<std::collections::HashMap<u32, QueryValue>> =
+    std::sync::LazyLock::new(std::collections::HashMap::new);
 
 /// A shared empty string-values table, used as the default `string_values` borrow
 /// when no toString(s) query ran (the common case). Zero-cost for non-toString runs.
-pub(crate) static EMPTY_STRING_VALUES: std::sync::LazyLock<std::collections::HashMap<u32, String>> =
+pub static EMPTY_STRING_VALUES: std::sync::LazyLock<std::collections::HashMap<u32, String>> =
     std::sync::LazyLock::new(std::collections::HashMap::new);
 
 /// A shared empty gc-root-tags table, used as the default `gc_root_tags` borrow
@@ -177,7 +176,7 @@ pub struct LateCtx<'a> {
     /// Collection descriptors for `@fillRatio` computation. The forward CSR
     /// (`fwd_off`/`fwd_tgt`/`fwd_field`) must be non-empty for `@fillRatio` to
     /// return meaningful results; otherwise it returns `Null` silently.
-    pub(crate) coll_descs: &'a [crate::collections::CollDesc],
+    pub coll_descs: &'a [crate::collections::CollDesc],
     /// Absolute path to the dump file. Used by `array_index_rows` to seek to
     /// object records for `s[i]` / `s[start:end]` evaluation. `None` when the
     /// late context is constructed without a file reference (e.g. unit tests).

@@ -120,7 +120,7 @@ pub struct AnalyzeOptions {
     pub find_duplicates: bool,
     pub collections: bool,
     pub collection_config: Option<std::path::PathBuf>,
-    pub(crate) coll_descs: Vec<crate::pass2::CollDesc>,
+    pub coll_descs: Vec<crate::pass2::CollDesc>,
     /// Inline OQL query strings (from `--query`, repeatable).
     pub queries: Vec<String>,
     /// Optional file of OQL queries, one per non-empty/non-comment line.
@@ -276,5 +276,20 @@ impl DetailLevel {
             force_unreachable_dominator: false,
             categories: Vec::new(),
         }
+    }
+}
+
+/// clap `ValueEnum` for `--detail` (native builds only; clap is a native dependency).
+#[cfg(feature = "native")]
+impl clap::ValueEnum for DetailLevel {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[DetailLevel::Minimal, DetailLevel::Default, DetailLevel::Max]
+    }
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            DetailLevel::Minimal => clap::builder::PossibleValue::new("minimal"),
+            DetailLevel::Default => clap::builder::PossibleValue::new("default"),
+            DetailLevel::Max => clap::builder::PossibleValue::new("max"),
+        })
     }
 }

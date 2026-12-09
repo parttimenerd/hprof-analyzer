@@ -710,7 +710,7 @@ pub fn id_map_to_addrs(m: &IdMap) -> Vec<u64> {
     (0..m.len()).map(|i| m.addr_at(i)).collect()
 }
 
-pub(crate) fn resume_with_string_values(
+pub fn resume_with_string_values(
     mut state: crate::query::execute::QueryExecState,
     flat: &[(Query, QueryPlan)],
     string_values: std::collections::HashMap<u32, String>,
@@ -3469,7 +3469,7 @@ pub(crate) fn row_dense_index(row: &[QueryValue]) -> Option<u32> {
 /// results are left untouched. This replaces the old value-sniffing prune
 /// (`row_dense_index`), which mis-read a projected `@objectAddress` (a raw heap
 /// address) as a dense index and wrongly dropped every such row.
-pub(crate) fn filter_result_by_src(r: &mut QueryResult, src: &[u32], dfn: &[u32]) {
+pub fn filter_result_by_src(r: &mut QueryResult, src: &[u32], dfn: &[u32]) {
     if r.error.is_some() {
         return;
     }

@@ -79,7 +79,7 @@ struct RawQuery {
 
 /// A named OQL query loaded from config, ready to hand to the query intake.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ConfigQuery {
+pub struct ConfigQuery {
     pub name: Option<String>,
     pub oql: String,
 }
@@ -147,7 +147,7 @@ pub(crate) fn parse_query_entries(src: &str) -> Result<Vec<ConfigQuery>, String>
 /// Load `[[query]]` entries from the config file (same search order as
 /// [`load_collection_descs`]). A parse error is surfaced as a warning and the
 /// entries are dropped, matching the collection-config failure mode.
-pub(crate) fn load_config_queries(explicit_path: Option<&Path>) -> Vec<ConfigQuery> {
+pub fn load_config_queries(explicit_path: Option<&Path>) -> Vec<ConfigQuery> {
     find_config(explicit_path)
         .and_then(|p| {
             std::fs::read_to_string(&p)
@@ -210,9 +210,7 @@ pub(crate) fn parse_category_entries(
 /// the entries are dropped, matching the collection/query config failure
 /// mode — a malformed config degrades to "no user categories", not a hard
 /// failure of the whole analysis.
-pub(crate) fn load_config_categories(
-    explicit_path: Option<&Path>,
-) -> Vec<crate::classify::CategoryDef> {
+pub fn load_config_categories(explicit_path: Option<&Path>) -> Vec<crate::classify::CategoryDef> {
     find_config(explicit_path)
         .and_then(|p| {
             std::fs::read_to_string(&p)
@@ -245,7 +243,7 @@ pub(crate) fn merge_descs(user: Vec<CollDesc>, builtins: Vec<CollDesc>) -> Vec<C
 ///   1. explicit_path if Some
 ///   2. .hprof-analyzer.toml in CWD
 ///   3. $HOME/.config/hprof-analyzer/.hprof-analyzer.toml  (unified name)
-pub(crate) fn load_collection_descs(explicit_path: Option<&Path>) -> Vec<CollDesc> {
+pub fn load_collection_descs(explicit_path: Option<&Path>) -> Vec<CollDesc> {
     let user = find_config(explicit_path)
         .and_then(|p| {
             std::fs::read_to_string(&p)

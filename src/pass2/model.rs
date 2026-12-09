@@ -1121,7 +1121,7 @@ pub struct InboundBuilder {
     pub(crate) id_size: u8,
     pub(crate) n: usize,
     /// Live id_map as constructed by `build`; taken by `compress_id_map`.
-    pub(crate) id_map: Option<crate::id_map::IdMap>,
+    pub id_map: Option<crate::id_map::IdMap>,
     /// Compressed id_map (blob, element_count); set by `compress_id_map`.
     pub(crate) id_map_c: Option<(Vec<u8>, usize)>,
     pub(crate) id_map_codec: crate::cvec::Codec,
@@ -1129,7 +1129,7 @@ pub struct InboundBuilder {
     pub(crate) field_plans_dense: Vec<super::FieldPlan>,
     /// Prefix-summed inbound start cursors (in_degree after prefix-sum), len n.
     pub(crate) in_cursors: Vec<u32>,
-    pub(crate) total_inb: u64,
+    pub total_inb: u64,
     /// Synthetic thread->local edges (src,dst), already deduped.
     pub(crate) synthetic_edges: Vec<(u32, u32)>,
 }

@@ -2453,7 +2453,7 @@ fn thread_state_label(status: i32) -> String {
 /// object has serial 0 (allocation tracking off). Otherwise sorts by object
 /// count desc (tie-break retained_total desc, then stack_serial asc), keeps the
 /// top `top_n`, and resolves frame lines from `g.alloc_frames_by_serial`.
-pub(crate) fn build_alloc_sites(g: &Graph, top_n: usize) -> AllocSites {
+pub fn build_alloc_sites(g: &Graph, top_n: usize) -> AllocSites {
     build_alloc_sites_from(g, top_n, g.alloc_stack_serial.iter().copied())
 }
 
@@ -2462,7 +2462,7 @@ pub(crate) fn build_alloc_sites(g: &Graph, top_n: usize) -> AllocSites {
 /// the top-N `AllocSites`. This lets the big-dump path feed serials as they are
 /// stream-decompressed from a deflate blob (via `CompressedU32::for_each_u32`),
 /// never materialising a second ~2GB buffer alongside the decompressed bytes.
-pub(crate) struct AllocAgg<'g> {
+pub struct AllocAgg<'g> {
     g: &'g Graph,
     top_n: usize,
     idx: usize,
@@ -2471,7 +2471,7 @@ pub(crate) struct AllocAgg<'g> {
 }
 
 impl<'g> AllocAgg<'g> {
-    pub(crate) fn new(g: &'g Graph, top_n: usize) -> Self {
+    pub fn new(g: &'g Graph, top_n: usize) -> Self {
         Self {
             g,
             top_n,
@@ -2481,7 +2481,7 @@ impl<'g> AllocAgg<'g> {
     }
 
     /// Feed the serial for the next object index (in index order).
-    pub(crate) fn push(&mut self, serial: u32) {
+    pub fn push(&mut self, serial: u32) {
         let i = self.idx;
         self.idx += 1;
         if serial == 0 {
@@ -2509,7 +2509,7 @@ impl<'g> AllocAgg<'g> {
         e.2 += self.g.retained[i];
     }
 
-    pub(crate) fn finish(self) -> AllocSites {
+    pub fn finish(self) -> AllocSites {
         if self.agg.is_empty() {
             return AllocSites {
                 traces_present: false,

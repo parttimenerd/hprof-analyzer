@@ -83,14 +83,14 @@ impl<R: Read> Read for StickyEof<R> {
 /// rather than failing with an error when the gzip footer is missing or corrupt.
 /// A warning is printed to stderr on the first such error so the user knows the
 /// report may be partial.
-pub(crate) struct LenientGzDecoder<R: Read> {
+pub struct LenientGzDecoder<R: Read> {
     inner: MultiGzDecoder<R>,
     warned: bool,
     truncated: Arc<AtomicBool>,
 }
 
 impl<R: Read> LenientGzDecoder<R> {
-    pub(crate) fn new(r: R, truncated: Arc<AtomicBool>) -> Self {
+    pub fn new(r: R, truncated: Arc<AtomicBool>) -> Self {
         Self {
             inner: MultiGzDecoder::new(r),
             warned: false,

@@ -21,7 +21,7 @@ use crate::{cvec, dominator, pass1, pass2, retained, rpo_dfs};
 /// `RunFlags` (retain_inbound/retain_forward/outbounds_by_rescan) are needed and
 /// the dense class universe is unavailable (row filtering is done post-pass2 by
 /// class-name match).
-pub(crate) struct NoClassIndex;
+pub struct NoClassIndex;
 impl query::runflags::ClassIndexResolver for NoClassIndex {
     fn class_bits(&self, _pattern: &str, _instanceof: bool) -> Vec<usize> {
         Vec::new()
@@ -34,7 +34,7 @@ impl query::runflags::ClassIndexResolver for NoClassIndex {
 /// True if this query (or any UNION branch) uses an edge feature
 /// (`@inbounds` / `@outbounds` / `path()`).
 #[allow(dead_code)]
-pub(crate) fn query_uses_edges(q: &query::ast::Query) -> bool {
+pub fn query_uses_edges(q: &query::ast::Query) -> bool {
     query::runflags::plan_run(
         std::slice::from_ref(q),
         &NoClassIndex,
@@ -48,7 +48,7 @@ pub(crate) fn query_uses_edges(q: &query::ast::Query) -> bool {
 /// forward store (`@outbounds`/`path`) and a bounded inbound `(in_off, in_tgt)`
 /// CSR (`@inbounds`). Both `None` on a no-edge run.
 #[allow(dead_code)]
-pub(crate) type RetainedEdgeStructs = (
+pub type RetainedEdgeStructs = (
     Option<crate::query::retained_edges::RetainedEdges>,
     Option<(Vec<u32>, Vec<u32>)>,
 );
@@ -120,7 +120,7 @@ impl crate::query::jsonify::JsonifySession for EscalatedJsonifySession<'_> {
 }
 
 #[cfg(feature = "native")]
-pub(crate) fn run_oql_escalated(
+pub fn run_oql_escalated(
     input: &str,
     flat: &[(query::ast::Query, query::plan::QueryPlan)],
     union_groups: &[query::run::UnionGroup],

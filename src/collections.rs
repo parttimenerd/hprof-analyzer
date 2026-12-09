@@ -46,7 +46,7 @@ impl CollKind {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CollDesc {
+pub struct CollDesc {
     pub(crate) class_name: String,
     /// (field_name, declaring_owner_class) for the element-count field.
     pub(crate) size_field: Option<(String, String)>,

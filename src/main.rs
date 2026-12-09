@@ -12,47 +12,35 @@
 //! -> render. Allocation/free/compress ordering here is load-bearing for the
 //! peak-RSS budget on multi-GB dumps; see the inline notes before changing it.
 
-mod bitset;
-mod cache;
-mod chunkvec;
-mod classify;
-mod collection_config;
-mod collections;
-mod cvec;
+use hprof_analyzer::bitset;
+use hprof_analyzer::chunkvec;
+use hprof_analyzer::classify;
+use hprof_analyzer::collection_config;
+use hprof_analyzer::cvec;
 mod diff;
 mod diff_reports;
-mod dominator;
-mod gzindex;
+use hprof_analyzer::dominator;
 mod html;
-mod id_map;
 mod mat;
-mod md;
-#[cfg(test)]
-mod md_test;
-mod named_queries;
-#[allow(dead_code)]
-mod objread;
-mod opts;
-mod pass1;
-mod pass2;
-mod progress;
-mod query;
-mod reader;
-#[allow(dead_code, unused_imports)]
-mod report;
-mod retained;
-mod rpo_dfs;
-mod run_oql;
+use hprof_analyzer::md;
+use hprof_analyzer::named_queries;
+use hprof_analyzer::opts;
+use hprof_analyzer::pass1;
+use hprof_analyzer::pass2;
+use hprof_analyzer::progress;
+use hprof_analyzer::query;
+use hprof_analyzer::reader;
+use hprof_analyzer::report;
+use hprof_analyzer::retained;
+use hprof_analyzer::rpo_dfs;
+use hprof_analyzer::run_oql;
 mod serve;
-mod source;
-mod sweep;
-#[allow(dead_code)] // test-only fault-injection setters are unused by the binary
-mod testing;
-mod trace;
-mod types;
-mod unreachable_retained;
+use hprof_analyzer::source;
+use hprof_analyzer::sweep;
+use hprof_analyzer::trace;
+use hprof_analyzer::unreachable_retained;
 mod update;
-mod vbyte;
+use hprof_analyzer::vbyte;
 
 use std::io::IsTerminal;
 use std::{io, process, time::Instant};
@@ -1050,22 +1038,8 @@ enum QueryFormatArg {
     Json,
 }
 
-/// Output-size preset. `Default` reproduces the historical cap values so
-/// MAT/golden parity is unchanged; `Minimal`/`Max` scale the caps down/up.
-/// Implement clap's `ValueEnum` manually (the type is defined in `opts.rs`
-/// without clap as a dependency, so the derive is not available there).
-impl ValueEnum for DetailLevel {
-    fn value_variants<'a>() -> &'a [Self] {
-        &[DetailLevel::Minimal, DetailLevel::Default, DetailLevel::Max]
-    }
-    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
-        Some(match self {
-            DetailLevel::Minimal => clap::builder::PossibleValue::new("minimal"),
-            DetailLevel::Default => clap::builder::PossibleValue::new("default"),
-            DetailLevel::Max => clap::builder::PossibleValue::new("max"),
-        })
-    }
-}
+// clap's `ValueEnum` for `DetailLevel` lives in opts.rs (orphan rule: both
+// the trait and the type are foreign to the binary crate).
 
 /// When to show the live progress line on stderr.
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
