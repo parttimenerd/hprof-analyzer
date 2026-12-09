@@ -5054,7 +5054,35 @@ fn emit_truncated_header_report(
 /// Run the full `analyze` pipeline end-to-end and write the report.
 /// Phase order and the interleaved allocation/free/compress steps are tuned
 /// for the peak-RSS budget; the inline comments flag the load-bearing points.
+/// Analyze `input` and write the report. If the dump changes while it is
+/// being analyzed (still being written by the JVM), wait until it is stable
+/// and restart; see `source::FileGuard`.
 fn run(
+    input: &str,
+    output: Option<&str>,
+    format: OutputFormat,
+    verbose: bool,
+    compress: cvec::Codec,
+    opts: AnalyzeOptions,
+    mat: Option<mat::MatEmitter>,
+) -> io::Result<()> {
+    crate::source::with_stable_dump(&crate::source::HprofSource::from(input), |source| {
+        run_once(
+            source,
+            input,
+            output,
+            format,
+            verbose,
+            compress,
+            opts.clone(),
+            mat.clone(),
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_once(
+    source: &crate::source::HprofSource,
     input: &str,
     output: Option<&str>,
     format: OutputFormat,
@@ -5082,8 +5110,7 @@ fn run(
 
     let t = Instant::now();
     progress::phase("scanning dump (pass 1)");
-    let source = crate::source::HprofSource::from(input);
-    let p1 = match pass1::Pass1::run(&source, mat.is_some()) {
+    let p1 = match pass1::Pass1::run(source, mat.is_some()) {
         Ok(p1) => p1,
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && could_be_truncated_hprof(input) => {
             // File ended before or during the HPROF header — too truncated to
@@ -6443,6 +6470,10 @@ fn run(
     };
     log(verbose, "report", t.elapsed().as_secs_f64());
     t_dark!("render done");
+
+    // Never write a report built from a dump that changed underneath us
+    // (still being written): with_stable_dump waits and restarts instead.
+    source.verify_unchanged()?;
 
     // Clear the progress line before emitting output, so it does not linger on
     // stderr next to the report (or leak into a piped tail).

@@ -345,3 +345,65 @@ fn unchanged_dump_is_analyzed_once_without_waiting() {
         "no stability wait on an unchanged dump"
     );
 }
+
+/// End-to-end through the CLI (`hprof-analyzer <dump> <out> --format json`),
+/// which has its own pipeline separate from the library entry points: start it
+/// on a .hprof.gz that a writer is still producing, BEFORE the heap section
+/// exists (the field case; v0.3.5 hung or crashed here, and the CLI used to
+/// fail with "contains no heap objects"). Whatever the timing, it must exit 0
+/// with the same report as a clean run on the finished file.
+#[test]
+fn cli_on_a_gzip_dump_still_being_written_waits_and_reports_the_finished_dump() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gz = gzip(&dump_bytes());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.hprof.gz");
+    // Only the first bytes exist when the analyzer starts.
+    std::fs::write(&path, &gz[..gz.len().min(64)]).unwrap();
+
+    let writer = {
+        let (path, gz) = (path.clone(), gz.clone());
+        std::thread::spawn(move || {
+            for chunk in gz[64.min(gz.len())..].chunks(64) {
+                std::thread::sleep(Duration::from_millis(40));
+                append(&path, chunk);
+            }
+        })
+    };
+    let bin = env!("CARGO_BIN_EXE_hprof-analyzer");
+    let out = dir.path().join("live.json");
+    std::thread::sleep(Duration::from_millis(20));
+    let run = std::process::Command::new(bin)
+        .arg(&path)
+        .arg(&out)
+        .args(["--format", "json"])
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "800")
+        .env("HPROF_DUMP_STABLE_MAX_MS", "60000")
+        .output()
+        .unwrap();
+    writer.join().unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "analyzer failed:\n{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+
+    let clean_out = dir.path().join("clean.json");
+    let clean = std::process::Command::new(bin)
+        .arg(&path)
+        .arg(&clean_out)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(clean.status.success());
+    let load = |p: &std::path::Path| {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("generated");
+        v
+    };
+    let d = json_diff(&load(&out), &load(&clean_out));
+    assert!(
+        d.is_empty(),
+        "CLI report differs from a clean run:\n{}",
+        d.join("\n")
+    );
+}

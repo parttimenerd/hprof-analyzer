@@ -112,6 +112,7 @@ impl MatIdMap {
 }
 
 #[allow(dead_code)]
+#[derive(Clone)]
 pub struct MatEmitter {
     dir: PathBuf,
     prefix: String,

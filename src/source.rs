@@ -146,7 +146,13 @@ pub fn with_stable_dump<T>(
     loop {
         let attempt = source.fresh();
         match analyze(&attempt) {
-            Err(e) if is_dump_changed(&e) && restarts < MAX_DUMP_RESTARTS => {
+            // Any failure on a file that changed during the attempt (e.g. "no
+            // heap objects" on a dump whose heap section was not written yet)
+            // is a symptom of reading it too early, so it counts as a change.
+            Err(e)
+                if (is_dump_changed(&e) || attempt.verify_unchanged().is_err())
+                    && restarts < MAX_DUMP_RESTARTS =>
+            {
                 restarts += 1;
                 eprintln!(
                     "[warn] {e}\n[warn] waiting until the dump stops changing, then \

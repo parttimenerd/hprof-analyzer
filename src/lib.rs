@@ -534,10 +534,18 @@ pub fn analyze_with_cache(
     // Slow path for dumps still being written (see source::FileGuard): the
     // cache written so far describes a partial file, so clear it, wait until
     // the dump is stable, and restart.
+    let stat = || {
+        std::fs::metadata(path)
+            .map(|m| (m.len(), m.modified().ok()))
+            .ok()
+    };
     let mut restarts = 0;
     loop {
+        let before = stat();
         match analyze_with_cache_once(path, opts, mode, &mut progress) {
-            Err(e) if crate::source::is_dump_changed(&e) && restarts < 3 => {
+            // Any failure on a file that changed during the attempt is a
+            // symptom of reading it too early (see source::with_stable_dump).
+            Err(e) if (crate::source::is_dump_changed(&e) || stat() != before) && restarts < 3 => {
                 restarts += 1;
                 eprintln!(
                     "[warn] {e}\n[warn] clearing the partial cache, waiting until the dump \
@@ -555,6 +563,7 @@ pub fn analyze_with_cache(
     }
 }
 
+#[cfg(feature = "native")]
 fn analyze_with_cache_once(
     path: &std::path::Path,
     opts: &AnalyzeOptions,
