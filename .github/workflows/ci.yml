@@ -692,6 +692,19 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      # The nightly ships everything under CHANGELOG.md's [Unreleased] heading,
+      # so its notes list what changed since the last tagged release.
+      - name: Extract unreleased changelog
+        id: unreleased
+        run: |
+          UNRELEASED=$(awk '/^## \[Unreleased\]/{found=1; next} found && /^## \[/{exit} found{print}' CHANGELOG.md)
+          [ -n "$(printf '%s' "$UNRELEASED" | tr -d '[:space:]')" ] || UNRELEASED="_No unreleased changes recorded in CHANGELOG.md._"
+          {
+            echo 'notes<<UNRELEASED_EOF'
+            printf '%s\n' "$UNRELEASED"
+            echo 'UNRELEASED_EOF'
+          } >> "$GITHUB_OUTPUT"
+
       - name: Delete existing nightly release and tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -747,3 +760,7 @@ jobs:
             **Windows x86_64** — download [`hprof-analyzer-x86_64-pc-windows-msvc.zip`](https://github.com/parttimenerd/hprof-analyzer/releases/download/nightly/hprof-analyzer-x86_64-pc-windows-msvc.zip) and place `hprof-analyzer.exe` and `hprof-redact.exe` on your `PATH`.
 
             **Only `hprof-redact`** (redact a dump on the machine where it lives, before sharing it): download `hprof-redact-<target>.tar.gz` / `.zip` from the assets below; it contains just the small standalone binary.
+
+            ## Changes since the last release
+
+            ${{ steps.unreleased.outputs.notes }}
