@@ -96,7 +96,7 @@ Compressed dumps are read transparently — no manual decompression needed:
 | `.hprof.zip` | ZIP archive containing the dump |
 | `.hprof.tar.gz`, `.tar.gz`, `.tgz` | Gzip-compressed tar archive; the first `.hprof` entry is used |
 
-**Tip: write compressed dumps directly** with `-XX:HeapDumpGzipLevel=1` (with `-XX:+HeapDumpOnOutOfMemoryError`) or `jcmd <pid> GC.heap_dump -gz=1 heap.hprof.gz`. Gzip-compressed dumps are typically 5–10× smaller than raw `.hprof` files, making them much faster to copy off the production machine before analysis.
+**Tip: write compressed dumps directly.** On demand, on any JDK from 11: `jcmd <pid> GC.heap_dump -gz=1 heap.hprof.gz`. On OutOfMemoryError: add `-XX:HeapDumpGzipLevel=1` next to `-XX:+HeapDumpOnOutOfMemoryError`; the JVM then writes `java_pid<pid>.hprof.gz`. That flag needs a newer JDK (verified on 21, 25, 26): **JDK 11 refuses to start with it** (`Unrecognized VM option`). Gzip-compressed dumps are typically 5–10× smaller than raw `.hprof` files, making them much faster to copy off the production machine before analysis.
 
 **Tip: store a JSON report instead of the dump.** Run the analysis on the production machine and keep only the report — the original dump can then be discarded. The JSON report can be re-rendered into any other format later without the `.hprof` file:
 

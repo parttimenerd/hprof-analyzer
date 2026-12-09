@@ -52,7 +52,7 @@ java -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/dumps ...
 
 The `:live` qualifier triggers a GC before the dump — use it to exclude unreachable objects.
 
-**Tip:** write compressed dumps directly with `-XX:HeapDumpGzipLevel=1` (with `-XX:+HeapDumpOnOutOfMemoryError`) or `jcmd <pid> GC.heap_dump -gz=1 heap.hprof.gz`. Gzip dumps are typically 5–10× smaller, making them faster to copy off the production machine.
+**Tip:** write compressed dumps directly. On demand, on any JDK from 11: `jcmd <pid> GC.heap_dump -gz=1 heap.hprof.gz`. On OutOfMemoryError: add `-XX:HeapDumpGzipLevel=1` next to `-XX:+HeapDumpOnOutOfMemoryError` (the JVM writes `java_pid<pid>.hprof.gz`); that flag needs a newer JDK (verified on 21, 25, 26) — **JDK 11 refuses to start with it**. Gzip dumps are typically 5–10× smaller, making them faster to copy off the production machine.
 
 ## Your first report
 
