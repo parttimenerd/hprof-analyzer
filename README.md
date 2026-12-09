@@ -96,7 +96,7 @@ Compressed dumps are read transparently — no manual decompression needed:
 | `.hprof.zip` | ZIP archive containing the dump |
 | `.hprof.tar.gz`, `.tar.gz`, `.tgz` | Gzip-compressed tar archive; the first `.hprof` entry is used |
 
-**Tip: use `-XX:+HeapDumpGzip` to write compressed dumps directly.** Gzip-compressed dumps are typically 5–10× smaller than raw `.hprof` files, making them much faster to copy off the production machine before analysis.
+**Tip: write compressed dumps directly** with `-XX:HeapDumpGzipLevel=1` (with `-XX:+HeapDumpOnOutOfMemoryError`) or `jcmd <pid> GC.heap_dump -gz=1 heap.hprof.gz`. Gzip-compressed dumps are typically 5–10× smaller than raw `.hprof` files, making them much faster to copy off the production machine before analysis.
 
 **Tip: store a JSON report instead of the dump.** Run the analysis on the production machine and keep only the report — the original dump can then be discarded. The JSON report can be re-rendered into any other format later without the `.hprof` file:
 
@@ -108,11 +108,11 @@ hprof-analyzer heap.hprof.gz report.json.gz
 hprof-analyzer report.json.gz --format html report.html
 ```
 
-**Truncated and corrupt files are detected, not fatal.** If the JVM was killed mid-dump, the file was copied incompletely, the gzip stream ends early, or random bytes follow a valid HPROF header, the analyzer recovers whatever objects were successfully parsed and produces a partial report rather than aborting; `truncated_input: true` is set in the JSON output (the default analyze path prints no stderr warning). `heap summary`, `heap report`, and `heap load` refuse a truncated plain `.hprof` unless you pass `--force`; `heap summary --force` then proceeds with a loud warning on stderr. The gate applies to plain `.hprof` only — gzip/zip/tar inputs are always lenient, and the remaining `heap` subcommands (histogram, query, …) run on partial data without a gate.
+**Truncated and corrupt files are detected, not fatal.** If the JVM was killed mid-dump, the file was copied incompletely, the gzip stream ends early, or random bytes follow a valid HPROF header, the analyzer recovers whatever objects were successfully parsed and produces a partial report rather than aborting; `truncated_input: true` is set in the JSON output (for a cut-off gzip stream a one-line warning is also printed to stderr). `heap summary`, `heap report`, and `heap load` refuse a truncated plain `.hprof` unless you pass `--force`; `heap summary --force` then proceeds with a loud warning on stderr. The gate applies to plain `.hprof` only — gzip/zip/tar inputs are always lenient, and the remaining `heap` subcommands (histogram, query, …) run on partial data without a gate.
+
+**Dumps that are still being written are detected.** If the file changes while it is being analyzed (e.g. a watcher started on a dump the JVM is still writing), the analyzer waits until the file has not changed for 10 s and restarts from scratch, rather than producing wrong results or crashing; a report is never written from a dump that changed underneath it. See [Troubleshooting](docs/troubleshooting.md#heap-dump-changed-while-it-was-being-analyzed).
 
 </details>
-
-**Dumps that are still being written are detected.** If the file changes while it is being analyzed (e.g. a watcher started on a dump the JVM is still writing), the analyzer waits until the file has not changed for 10 s and restarts from scratch, rather than producing wrong results or crashing. See [Troubleshooting](docs/troubleshooting.md#heap-dump-changed-while-it-was-being-analyzed).
 
 ## Try it in the browser
 
