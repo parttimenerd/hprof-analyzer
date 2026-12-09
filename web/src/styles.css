@@ -290,6 +290,13 @@ details > table thead, details > table tbody, details > table tfoot,
   display: table;
   width: 100%;
 }
+/* Opt-in: a real table whose header and body share column widths (the rule
+   above lays thead/tbody out as separate tables, which misaligns columns when
+   cell content widths differ). Wrap in an overflow-x container for scrolling. */
+table.aligned { display: table; width: 100%; }
+table.aligned > thead { display: table-header-group; }
+table.aligned > tbody { display: table-row-group; }
+table.aligned > tfoot { display: table-footer-group; }
 .thread-locals-inline { margin-top: 0.4rem; }
 .thread-locals-label { font-size: 0.82rem; color: var(--muted); margin: 0 0 0.25rem; font-weight: 600; }
 

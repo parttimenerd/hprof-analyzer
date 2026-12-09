@@ -1627,9 +1627,9 @@ function GroupedHistogramTable({ rows, groupBy, pkgDepth, totalShallow }: {
     { id: "classes", name: "Classes", width: "90px", grow: 0, right: true, selector: (g) => g.classes, format: (g) => fmtCount(g.classes), sortable: true },
     { id: "instances", name: "Instances", width: "110px", grow: 0, right: true, selector: (g) => g.instances, format: (g) => fmtCount(g.instances), sortable: true },
     { id: "shallow", name: useKB ? "Shallow (KB)" : "Shallow", width: "116px", grow: 0, right: true, selector: (g) => g.shallow, cell: byteCell((g: HistGroupRow) => g.shallow, fmtB, useKB), sortable: true },
-    { id: "retained", name: <span title={retainedTip}>Retained Σ (upper bound) ⓘ</span>, width: "190px", grow: 0, right: true,
+    { id: "retained", name: <span title={retainedTip}>Retained Σ ⓘ</span>, width: "150px", grow: 0, right: true,
       selector: (g) => g.retainedSum, cell: byteCell((g: HistGroupRow) => g.retainedSum, fmtB, useKB), sortable: true },
-    { id: "pct", name: "% Heap (shallow)", width: "130px", grow: 0, right: true, selector: (g) => g.shallow,
+    { id: "pct", name: <span title="Group shallow bytes as a share of the heap">% Heap</span>, width: "100px", grow: 0, right: true, selector: (g) => g.shallow,
       format: (g) => fmtPct(pctOf(g.shallow, totalShallow)), sortable: true },
   ];
 
@@ -1638,19 +1638,21 @@ function GroupedHistogramTable({ rows, groupBy, pkgDepth, totalShallow }: {
       <p style={{ fontSize: "0.78rem", color: "var(--muted)", margin: "0 0 0.25rem" }}>
         {fmtCount(data.members.length)} classes{data.members.length > 50 ? " (top 50 by retained shown)" : ""}:
       </p>
-      <table className="std" style={{ fontSize: "0.8rem" }}>
-        <thead><tr><th>Class</th><th style={{ textAlign: "right" }}>Instances</th><th style={{ textAlign: "right" }}>Shallow</th><th style={{ textAlign: "right" }}>Retained</th></tr></thead>
+      <div style={{ overflowX: "auto" }}>
+      <table className="std aligned" style={{ fontSize: "0.8rem" }}>
+        <thead><tr><th>Class</th><th style={{ textAlign: "right", whiteSpace: "nowrap" }}>Instances</th><th style={{ textAlign: "right", whiteSpace: "nowrap" }}>Shallow</th><th style={{ textAlign: "right", whiteSpace: "nowrap" }}>Retained</th></tr></thead>
         <tbody>
           {data.members.slice(0, 50).map((r) => (
             <tr key={r.pretty_class + ":" + r.loader_id}>
               <td><code style={{ background: "none", padding: 0 }}>{r.pretty_class}</code> <PivotBtn cls={r.pretty_class} /></td>
-              <td style={{ textAlign: "right" }}>{fmtCount(r.instances)}</td>
-              <td style={{ textAlign: "right" }}>{fmtB(r.shallow)}</td>
-              <td style={{ textAlign: "right" }}>{fmtB(r.retained)}</td>
+              <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{fmtCount(r.instances)}</td>
+              <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{fmtB(r.shallow)}</td>
+              <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{fmtB(r.retained)}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 
@@ -7896,9 +7898,10 @@ function ReferenceChainsSection({ classes }: { classes: import("./types").Refere
             <code>{c.pretty_class}</code> — {fmtCount(c.instances)} instances, {fmtB(c.shallow)},{" "}
             {fmtCount(c.distinct_chains)} distinct {c.distinct_chains === 1 ? "chain" : "chains"}
           </summary>
-          <table className="std" style={{ fontSize: "0.82rem", marginTop: "0.4rem" }}>
+          <div style={{ overflowX: "auto" }}>
+          <table className="std aligned" style={{ fontSize: "0.82rem", marginTop: "0.4rem" }}>
             <thead>
-              <tr><th>Chain</th><th style={{ textAlign: "right" }}>Instances</th><th style={{ textAlign: "right" }}>Share</th><th style={{ textAlign: "right" }}>Shallow</th></tr>
+              <tr><th>Chain</th><th style={{ textAlign: "right", whiteSpace: "nowrap" }}>Instances</th><th style={{ textAlign: "right", whiteSpace: "nowrap" }}>Share</th><th style={{ textAlign: "right", whiteSpace: "nowrap" }}>Shallow</th></tr>
             </thead>
             <tbody>
               {c.clusters.map((k, i) => (
@@ -7913,13 +7916,14 @@ function ReferenceChainsSection({ classes }: { classes: import("./types").Refere
                     ))}
                     {k.root_type && <span className="muted"> (root: {k.root_type})</span>}
                   </td>
-                  <td style={{ textAlign: "right" }}>{fmtCount(k.count)}</td>
-                  <td style={{ textAlign: "right" }}>{fmtPct(k.pct_of_examined)}</td>
-                  <td style={{ textAlign: "right" }} title={fmtExactBytes(k.shallow)}>{fmtB(k.shallow)}</td>
+                  <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{fmtCount(k.count)}</td>
+                  <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{fmtPct(k.pct_of_examined)}</td>
+                  <td style={{ textAlign: "right", whiteSpace: "nowrap" }} title={fmtExactBytes(k.shallow)}>{fmtB(k.shallow)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
         </details>
       ))}
     </section>

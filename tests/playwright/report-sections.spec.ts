@@ -115,3 +115,32 @@ test('reference chains show every cluster of the report', async ({ page }) => {
   // The first class's top chain appears step by step.
   for (const step of classes[0].clusters[0].chain) await expect(section).toContainText(step);
 });
+
+/** Left edges of the header cells and of the first body row's cells. */
+async function columnEdges(table: import('@playwright/test').Locator) {
+  return table.evaluate((tb) => ({
+    th: [...tb.querySelectorAll(':scope > thead th')].map((e) => Math.round(e.getBoundingClientRect().left)),
+    td: [...tb.querySelectorAll(':scope > tbody > tr:first-child > td')].map((e) => Math.round(e.getBoundingClientRect().left)),
+  }));
+}
+
+test('inner tables keep header and body columns aligned', async ({ page }) => {
+  await open(page);
+  // Reference chains: one table per class.
+  const rc = page.locator('[data-testid="reference-chains"] table.std');
+  if ((report.reference_chains ?? []).length > 0) {
+    const { th, td } = await columnEdges(rc.first());
+    expect(th.length).toBe(4);
+    expect(td, 'reference-chain columns aligned').toEqual(th);
+  }
+  // Grouped histogram: expand the first group's member table.
+  const select = page.locator('[data-testid="hist-group-by"]').first();
+  await select.selectOption('package');
+  const grouped = page.locator('[data-testid="hist-grouped"]').first();
+  await grouped.locator('[role="row"] button').first().click();
+  const members = grouped.locator('table.std').first();
+  await expect(members).toBeVisible();
+  const { th, td } = await columnEdges(members);
+  expect(th.length).toBe(4);
+  expect(td, 'group member columns aligned').toEqual(th);
+});
