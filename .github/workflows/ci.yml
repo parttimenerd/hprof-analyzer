@@ -73,8 +73,10 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
+      # Dev profile: lints don't depend on optimisation, and --release would
+      # check everything under the slow shipping profile for no benefit.
       - name: Clippy (deny warnings)
-        run: cargo clippy --release --all-targets --features native -- -D warnings
+        run: cargo clippy --all-targets --features native -- -D warnings
 
       - name: Install web dependencies
         working-directory: web
@@ -89,14 +91,18 @@ jobs:
         with:
           tool: nextest
 
+      # `fast` profile = release optimisation without fat LTO / codegen-units=1.
+      # With --release each of the ~25 test binaries was a separate fat-LTO
+      # build of the whole crate: 46 min compiling vs 2.4 min running tests.
+      # The shipped binary is still built with full LTO in build-release.
       - name: Test (unit + integration + parity)
-        run: cargo nextest run --release --features native
+        run: cargo nextest run --cargo-profile fast --features native
 
       - name: Smoke test — heap docs (no dump required)
         run: |
           set -eo pipefail
-          ./target/release/hprof-analyzer heap docs --topic syntax | grep -q "SELECT"
-          ./target/release/hprof-analyzer heap docs --topic examples | grep -q "GROUP BY"
+          ./target/fast/hprof-analyzer heap docs --topic syntax | grep -q "SELECT"
+          ./target/fast/hprof-analyzer heap docs --topic examples | grep -q "GROUP BY"
 
       - name: Smoke test — MCP tools/list
         run: |
@@ -104,7 +110,7 @@ jobs:
           echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}
           {"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
           {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-            | timeout 10 ./target/release/hprof-analyzer mcp \
+            | timeout 10 ./target/fast/hprof-analyzer mcp \
             | grep -q '"get_session_info"'
 
       # ── Browser smoke test (Playwright) ────────────────────────────────
@@ -113,7 +119,7 @@ jobs:
       # text, data rows in tables, and key section presence.
       - name: Generate HTML report for browser smoke test
         run: |
-          ./target/release/hprof-analyzer tests/fixtures/dump_4_philosophers.hprof \
+          ./target/fast/hprof-analyzer tests/fixtures/dump_4_philosophers.hprof \
             /tmp/smoke-report.html
 
       # npm install (not ci) — the test suite has a single dev dep
@@ -151,7 +157,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: hprof-analyzer-linux
-          path: target/release/hprof-analyzer
+          path: target/fast/hprof-analyzer
           retention-days: 1
 
   # Deploy GitHub Pages only on main push, after build-test passes.
