@@ -3276,6 +3276,12 @@ fn build_system_overview(
                         g.loader_labels.get(&lid).cloned()
                     }
                 },
+                superclass: g
+                    .class_super_idx
+                    .get(ci)
+                    .copied()
+                    .filter(|&s| s != u32::MAX && (s as usize) < g.class_names.len())
+                    .map(|s| pretty_class_name(&g.class_names[s as usize])),
                 root_path: None,
                 category,
             }
@@ -4473,6 +4479,8 @@ pub(crate) fn build_leak_suspects(
                                 g.loader_labels.get(&lid).cloned()
                             }
                         },
+                        // Per-suspect breakdown: superclass grouping isn't offered here.
+                        superclass: None,
                         root_path: None,
                         // Not classified: this is a per-suspect "accumulated
                         // objects" breakdown, not the global class rollup —

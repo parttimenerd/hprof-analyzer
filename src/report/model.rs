@@ -34,6 +34,12 @@ pub struct HistRow {
     /// the histogram-row index is not readily available). Purely descriptive —
     /// NOT parity-gated and never compared numerically.
     pub loader_label: Option<String>,
+    /// Pretty name of the immediate superclass (e.g. `java.util.AbstractMap`).
+    /// `None` for `java.lang.Object`, an unresolved superclass, and synthetic
+    /// rows. Lets viewers regroup the histogram by superclass (MAT's "Group by
+    /// superclass"). Additive; `#[serde(default)]` so older JSON deserializes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superclass: Option<String>,
     /// Dominator chain from the highest-retained instance of this class up to its
     /// GC root. Populated for the top-20 histogram rows by retained heap in the
     /// System Overview. `None` for synthetic rows (no backing objects) and for

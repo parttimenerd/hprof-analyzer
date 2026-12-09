@@ -14,6 +14,8 @@ export interface HistRow {
   // boot loader is "<boot>"). Absent when unresolved. Preferred over the raw
   // numeric loader_id for display.
   loader_label?: string | null;
+  /** Immediate superclass (pretty name). Absent for java.lang.Object / unresolved / older reports. */
+  superclass?: string | null;
   // Dominator chain from the highest-retained instance of this class up to its
   // GC root. Present for the top-20 histogram rows by retained heap.
   // Absent for synthetic rows and rows outside the top-20.
@@ -63,6 +65,10 @@ export interface RetentionSummary {
   top1_bp: number;
   top10_bp: number;
   top100_bp: number;
+  /** Exact retained bytes of the top-1/10/100 top-level dominators (absent in older reports). */
+  top1_retained?: number;
+  top10_retained?: number;
+  top100_retained?: number;
   num_objects_ge_1pct: number;
 }
 
@@ -355,6 +361,8 @@ export interface ObjRow {
   // Stack-frame holding this object (`ClassName#methodName()`). Present only
   // when the object is a significant local and no field owner was found.
   held_via?: string | null;
+  /** First 1-2 dominator-chain hops toward a GC root (class names): [0] = immediate dominator. */
+  holder_chain?: string[];
 }
 
 export interface HolderRow {
@@ -888,6 +896,8 @@ export interface Report {
   // Headline reclaimable-bytes figure folding every quantifiable waste source.
   // Absent when every source is zero.
   waste_summary?: WasteSummary;
+  /** Per-triage-rule waste quantification ("where is my memory going?"). */
+  waste_breakdown?: WasteBreakdownRow[];
   // Fired OOM-triage signals, evaluated once in Rust (order = render order).
   triage?: TriageSignal[];
   // Merged top retainers: Class#field + stack-frame, sorted by retained desc (§813).
@@ -1102,4 +1112,13 @@ export interface SeriesDiffResult {
 export interface SeriesDiffEnvelope {
   kind: "series-diff";
   diff: SeriesDiffResult;
+}
+
+/** One fired triage rule that quantifies reclaimable bytes (Report.waste_breakdown). */
+export interface WasteBreakdownRow {
+  category: string;
+  rule_id: string;
+  title: string;
+  bytes: number;
+  anchor?: string | null;
 }

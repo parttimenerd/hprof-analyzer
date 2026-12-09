@@ -41,6 +41,42 @@ jobs:
 
   # Lint + full test suite (unit + integration + parity). Ubuntu only: the tests
   # are platform-independent and the parity fixtures are the same everywhere.
+  # fmt + clippy in parallel with build-test (was 14-19 min on its critical path).
+  lint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+          components: rustfmt, clippy
+
+      # build.rs bundles web/ (esbuild), so clippy needs node/npm too.
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install mold linker
+        run: sudo apt-get install -y mold
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      # Dev profile: lints don't depend on optimisation.
+      - name: Clippy (deny warnings)
+        run: cargo clippy --all-targets --features native -- -D warnings
+
   build-test:
     needs: changes
     if: needs.changes.outputs.rust == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -70,14 +106,6 @@ jobs:
       - name: Install mold linker
         run: sudo apt-get install -y mold
 
-      - name: Format check
-        run: cargo fmt --all -- --check
-
-      # Dev profile: lints don't depend on optimisation, and --release would
-      # check everything under the slow shipping profile for no benefit.
-      - name: Clippy (deny warnings)
-        run: cargo clippy --all-targets --features native -- -D warnings
-
       - name: Install web dependencies
         working-directory: web
         run: npm ci
@@ -91,18 +119,19 @@ jobs:
         with:
           tool: nextest
 
-      # `fast` profile = release optimisation without fat LTO / codegen-units=1.
-      # With --release each of the ~25 test binaries was a separate fat-LTO
-      # build of the whole crate: 46 min compiling vs 2.4 min running tests.
-      # The shipped binary is still built with full LTO in build-release.
+      # `ci` profile (Cargo.toml): dev settings, optimised dependencies, no
+      # debuginfo. --release made each of the ~25 test binaries a fat-LTO build
+      # (46 min compiling vs 2.4 min running); `fast` (opt-level 3) still spent
+      # ~30 min compiling the crate four times. Shipped binaries are built in
+      # build-release, not here.
       - name: Test (unit + integration + parity)
-        run: cargo nextest run --cargo-profile fast --features native
+        run: cargo nextest run --cargo-profile ci --features native
 
       - name: Smoke test — heap docs (no dump required)
         run: |
           set -eo pipefail
-          ./target/fast/hprof-analyzer heap docs --topic syntax | grep -q "SELECT"
-          ./target/fast/hprof-analyzer heap docs --topic examples | grep -q "GROUP BY"
+          ./target/ci/hprof-analyzer heap docs --topic syntax | grep -q "SELECT"
+          ./target/ci/hprof-analyzer heap docs --topic examples | grep -q "GROUP BY"
 
       - name: Smoke test — MCP tools/list
         run: |
@@ -110,7 +139,7 @@ jobs:
           echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}
           {"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
           {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-            | timeout 10 ./target/fast/hprof-analyzer mcp \
+            | timeout 10 ./target/ci/hprof-analyzer mcp \
             | grep -q '"get_session_info"'
 
       # ── Browser smoke test (Playwright) ────────────────────────────────
@@ -119,8 +148,12 @@ jobs:
       # text, data rows in tables, and key section presence.
       - name: Generate HTML report for browser smoke test
         run: |
-          ./target/fast/hprof-analyzer tests/fixtures/dump_4_philosophers.hprof \
+          ./target/ci/hprof-analyzer tests/fixtures/dump_4_philosophers.hprof \
             /tmp/smoke-report.html
+          # Same analysis as JSON: report-sections.spec.ts checks the page
+          # renders exactly what the model contains.
+          ./target/ci/hprof-analyzer tests/fixtures/dump_4_philosophers.hprof \
+            /tmp/smoke-report.json --format json
 
       # npm install (not ci) — the test suite has a single dev dep
       # (@playwright/test) and no lock file to pin. Acceptable for a smoke test.
@@ -136,7 +169,8 @@ jobs:
         working-directory: tests/playwright
         env:
           HPROF_HTML: /tmp/smoke-report.html
-        run: npx playwright test report-smoke.spec.ts
+          HPROF_JSON: /tmp/smoke-report.json
+        run: npx playwright test report-smoke.spec.ts histogram-grouping.spec.ts report-sections.spec.ts
 
       - name: Run click sweep (5-minute budget)
         working-directory: tests/playwright
@@ -157,18 +191,86 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: hprof-analyzer-linux
-          path: target/fast/hprof-analyzer
+          path: target/ci/hprof-analyzer
           retention-days: 1
 
   # Deploy GitHub Pages only on main push, after build-test passes.
   # Re-uses the binary artifact from build-test to avoid a second full Rust build.
   # On docs-only pushes, build-test is skipped — deploy still runs but rebuilds
   # the binary itself (the wasm/pages build needs it regardless).
+  # WASM half of the Pages build. Needs no native binary, so it starts right
+  # away instead of waiting ~15 min behind build-test (it took 12.7 of
+  # deploy's 14.8 min).
+  pages-wasm:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust nightly + rust-src (for wasm64)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - name: Install Rust toolchain (stable, default)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: pages-wasm
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Install wasm-bindgen-cli (for wasm64 build)
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
+      - name: Build browser REPL
+        run: bash scripts/build-browser.sh
+
+      - name: Build browser REPL (wasm64 experimental)
+        run: bash scripts/build-browser-wasm64.sh
+
+      - name: Install browser REPL as homepage
+        run: cp dist/hprof-analyzer-browser.html docs/index.html
+
+      - name: Install wasm64 assets
+        run: |
+          mkdir -p docs/wasm64
+          cp dist/wasm64/hprof_wasm.js        docs/wasm64/hprof_wasm.js
+          cp dist/wasm64/hprof_wasm_bg.wasm   docs/wasm64/hprof_wasm_bg.wasm
+
+      - name: Build OQL guide
+        run: bash scripts/build-oql-guide.sh
+
+      - name: Build find-leaks page and shared WASM assets
+        run: bash scripts/build-find-leaks.sh
+
+      - name: Upload WASM pages
+        uses: actions/upload-artifact@v7
+        with:
+          name: pages-wasm
+          path: |
+            docs/index.html
+            docs/wasm64/
+            docs/oql/
+            docs/find-leaks/
+            docs/wasm/
+          retention-days: 1
+
   deploy:
-    needs: [changes, build-test]
+    needs: [changes, build-test, pages-wasm]
     # Allow deploy to run even when build-test was skipped (docs-only push).
     # 'skipped' counts as success here; a genuine failure still blocks deploy.
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped')
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.pages-wasm.result == 'success' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -178,11 +280,6 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install Rust nightly + rust-src (for wasm64)
-        uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: rust-src
 
       - name: Install Rust toolchain (stable, default)
         uses: dtolnay/rust-toolchain@stable
@@ -221,27 +318,6 @@ jobs:
       - name: Generate sample reports
         run: BIN=$(pwd)/target/release/hprof-analyzer ./scripts/gen-samples.sh
 
-      - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
-
-      - name: Install wasm-bindgen-cli (for wasm64 build)
-        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
-
-      - name: Build browser REPL
-        run: bash scripts/build-browser.sh
-
-      - name: Build browser REPL (wasm64 experimental)
-        run: bash scripts/build-browser-wasm64.sh
-
-      - name: Install browser REPL as homepage
-        run: cp dist/hprof-analyzer-browser.html docs/index.html
-
-      - name: Install wasm64 assets
-        run: |
-          mkdir -p docs/wasm64
-          cp dist/wasm64/hprof_wasm.js        docs/wasm64/hprof_wasm.js
-          cp dist/wasm64/hprof_wasm_bg.wasm   docs/wasm64/hprof_wasm_bg.wasm
-
       - name: Copy sample hprof fixtures
         run: |
           cp tests/fixtures/dump_1_mnemonics.hprof    docs/samples/dump_1_mnemonics.hprof
@@ -249,11 +325,13 @@ jobs:
           cp tests/fixtures/dump_4_philosophers.hprof docs/samples/dump_4_philosophers.hprof
           cp tests/fixtures/dump_7_gauss-mix.hprof    docs/samples/dump_7_gauss-mix.hprof
 
-      - name: Build OQL guide
-        run: bash scripts/build-oql-guide.sh
-
-      - name: Build find-leaks page and shared WASM assets
-        run: bash scripts/build-find-leaks.sh
+      # Browser REPL, wasm64 assets, OQL guide and find-leaks page, built in
+      # parallel by pages-wasm (they need no native binary).
+      - name: Download WASM pages
+        uses: actions/download-artifact@v8
+        with:
+          name: pages-wasm
+          path: docs
 
       - uses: actions/configure-pages@v5
         with:
@@ -264,81 +342,24 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v5
 
-  # Package the linux-gnu binary from build-test alongside hprof-redact.
-  # Reuses the build-test artifact to avoid a duplicate full Rust build.
-  package-linux-gnu:
-    if: (github.ref == 'refs/heads/main' && github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && needs.build-test.result == 'success'
-    needs: [changes, build-test]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-gnu
-
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: x86_64-unknown-linux-gnu
-
-      - name: Install mold linker
-        run: sudo apt-get install -y mold
-
-      - name: Download hprof-analyzer binary
-        uses: actions/download-artifact@v8
-        with:
-          name: hprof-analyzer-linux
-          path: target/x86_64-unknown-linux-gnu/release
-
-      - name: Make binary executable
-        run: chmod +x target/x86_64-unknown-linux-gnu/release/hprof-analyzer
-
-      - name: Build hprof-redact
-        run: cargo build --release -p hprof-redact --target x86_64-unknown-linux-gnu
-
-      - name: Package
-        run: |
-          staging="hprof-analyzer-x86_64-unknown-linux-gnu"
-          mkdir "$staging"
-          cp target/x86_64-unknown-linux-gnu/release/hprof-analyzer "$staging/"
-          cp target/x86_64-unknown-linux-gnu/release/hprof-redact   "$staging/"
-          cp LICENSE README.md "$staging/"
-          tar czf "$staging.tar.gz" "$staging"
-          # Standalone hprof-redact (small; meant to run where the dump lives).
-          rstaging="hprof-redact-x86_64-unknown-linux-gnu"
-          mkdir "$rstaging"
-          cp target/x86_64-unknown-linux-gnu/release/hprof-redact "$rstaging/"
-          cp LICENSE "$rstaging/"
-          tar czf "$rstaging.tar.gz" "$rstaging"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: x86_64-unknown-linux-gnu
-          path: |
-            hprof-analyzer-x86_64-unknown-linux-gnu.tar.gz
-            hprof-redact-x86_64-unknown-linux-gnu.tar.gz
-
-  # Build release binaries for all non-linux-gnu targets.
   build-release:
     if: (github.ref == 'refs/heads/main' && github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && needs.changes.outputs.rust == 'true'
     needs: changes
     name: build-release (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    # Tagged releases ship the full release profile (fat LTO, 1 codegen unit).
+    # Rolling nightlies use thin LTO + 16 codegen units: 2-3x faster to build
+    # (fat LTO took 28-43 min per target), at a small runtime cost.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/v') && 'true' || 'thin' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '16' }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             archive: tar.gz
@@ -437,15 +458,18 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
+          # release- prefix: the release jobs download only release-* artifacts,
+          # so build-test's binary / Playwright report / Pages files never get
+          # published as release assets.
+          name: release-${{ matrix.target }}
           path: |
             ${{ env.ASSET }}
             ${{ env.ASSET_REDACT }}
 
   # Tagged release: publish archives to the Release for the pushed tag.
   release-tag:
-    needs: [build-release, package-linux-gnu]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-release, build-test, lint]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.lint.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -463,6 +487,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: release-*
           merge-multiple: true
 
       - name: Extract changelog for this release
@@ -527,6 +552,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: release-*
           merge-multiple: true
 
       - name: Compute SHA256 sums
@@ -630,6 +656,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: release-*
           merge-multiple: true
 
 
@@ -679,8 +706,8 @@ jobs:
 
   # Main push / manual: replace the single rolling `nightly` pre-release.
   release-nightly:
-    needs: [build-release, package-linux-gnu]
-    if: ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch') && needs.build-release.result == 'success'
+    needs: [build-release, build-test, lint]
+    if: ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.lint.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -690,6 +717,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: release-*
           merge-multiple: true
 
       # The nightly ships everything under CHANGELOG.md's [Unreleased] heading,

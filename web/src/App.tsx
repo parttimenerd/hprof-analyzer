@@ -330,6 +330,9 @@ function Nav({ report }: { report: Report }) {
   if (report.waste_summary && report.waste_summary.total_bytes > 0) {
     items.push(["waste-summary", "Waste Summary"]);
   }
+  if ((report.waste_breakdown ?? []).some((w) => w.bytes > 0)) {
+    items.push(["waste-breakdown", "Where Is My Memory Going?"]);
+  }
   items.push(
     ["system-overview", "System Overview"],
   );
@@ -369,6 +372,7 @@ function Nav({ report }: { report: Report }) {
   if (hasWasteBudget) addData("collection-waste-budget", "Waste Budget");
   if (report.collection_attribution) addData("container-attribution", "Container Attribution");
   if (report.fields_by_size) addData("fields-by-retained-size", "Fields by Size");
+  if ((report.field_stats?.classes.length ?? 0) > 0) addData("field-stats", "Reference-Field Stats");
   if (report.top_retainers?.length) addData("top-retainers", "Top Retainers");
   const collRetainedRows = report.overview.histogram.filter(h => !h.pretty_class.endsWith("[]") && COLL_NAMES.some(n => h.pretty_class.includes(n)));
   if (collRetainedRows.length > 0) addData("collection-retained-heap", "Collection Retained Heap");
@@ -501,6 +505,8 @@ const SECTION_LABELS: Record<string, string> = {
   "type-ref-graph": "Type Graph",
   "custom-queries": "Custom Queries",
   "waste-summary": "Waste Summary",
+  "waste-breakdown": "Waste Breakdown",
+  "field-stats": "Field Stats",
   "system-overview": "System Overview",
   "allocation-sites": "Allocation Sites",
   "unreachable-objects": "Unreachable Objects",
@@ -959,6 +965,37 @@ function OomTriage({ report }: { report: Report }) {
 }
 
 // ── Waste Summary ─────────────────────────────────────────────────────────
+// Per-triage-rule waste quantification — one row per fired rule that declares a
+// waste category and reclaimable bytes (Report.waste_breakdown). Complements the
+// fixed-source Waste Summary: grows automatically as rules are added.
+function WasteBreakdownSection({ report }: { report: Report }) {
+  const [fmtB, kbBtn, useKB] = useFmtBytes();
+  const rows = (report.waste_breakdown ?? []).filter((w) => w.bytes > 0);
+  if (rows.length === 0) return null;
+  const max = rows.reduce((m, r) => Math.max(m, r.bytes), 0);
+  const total = rows.reduce((s, r) => s + r.bytes, 0);
+  type Row = (typeof rows)[0];
+  const cols: TableColumn<Row>[] = [
+    { id: "category", name: "Category", width: "190px", selector: (r) => r.category, sortable: true },
+    { id: "title", name: "Signal", grow: 1, selector: (r) => r.title, sortable: true,
+      cell: (r) => r.anchor ? <a href={`#${r.anchor}`} title={r.rule_id}>{r.title}</a> : <span title={r.rule_id}>{r.title}</span> },
+    { id: "bytes", name: useKB ? "Reclaimable (KB)" : "Reclaimable", right: true, width: useKB ? "165px" : "130px",
+      cell: (r) => <span title={fmtExactBytes(r.bytes)}>{fmtB(r.bytes)}</span>, selector: (r) => r.bytes, sortable: true },
+    { id: "bar", name: "", width: "100px", cell: (r) => (
+      <span className="bar-bg"><span className="bar-fill" style={{ width: `${max > 0 ? (r.bytes / max) * 100 : 0}%` }} /></span>
+    ) },
+  ];
+  return (
+    <section className="section" id="waste-breakdown" tabIndex={-1} data-testid="waste-breakdown">
+      <h2>Where Is My Memory Going?</h2>
+      <p className="subtitle">
+        Every triage signal that quantifies reclaimable memory, grouped by category ({fmtB(total)} across {fmtCount(rows.length)} {rows.length === 1 ? "signal" : "signals"}). Click a signal to jump to its details. Figures are approximate and can overlap, so they don&apos;t add up to an exact total.
+      </p>
+      <StdTable columns={cols} data={rows} searchKeys={["title", "category", "rule_id"]} fmtBtn={kbBtn} defaultSortFieldId="bytes" defaultSortAsc={false} />
+    </section>
+  );
+}
+
 // One headline "reclaimable N" figure folding every quantifiable waste source,
 // with a per-source breakdown that links into the section detailing each.
 // Sources are approximate and may overlap slightly. Mirrors the Rust md/graphs
@@ -1169,6 +1206,8 @@ function ClassHistogramTable({ rows, totalShallow }: { rows: HistRow[]; totalSha
   const [groupLambdas, setGroupLambdas] = React.useState(true);
   const [highlightedClass, setHighlightedClass] = React.useState<string | null>(null);
   const [catFilter, setCatFilter] = React.useState("all");
+  const [groupBy, setGroupBy] = React.useState<HistGroupBy>("class");
+  const [pkgDepth, setPkgDepth] = React.useState(0); // 0 = full package
 
   const categoryButtons = React.useMemo(() => availableCategoryButtons(rows), [rows]);
 
@@ -1192,8 +1231,8 @@ function ClassHistogramTable({ rows, totalShallow }: { rows: HistRow[]; totalSha
     [rows],
   );
 
-  // Filter by class name text (substring or /regex/) + category + optionally skip tiny rows
-  const filtered = React.useMemo(() => {
+  // Filter by class name text (substring or /regex/) + category
+  const matching = React.useMemo(() => {
     let testFn: (s: string) => boolean = () => true;
     if (filter) {
       const reMatch = filter.match(/^\/(.+)\/([gi]*)$/);
@@ -1213,10 +1252,16 @@ function ClassHistogramTable({ rows, totalShallow }: { rows: HistRow[]; totalSha
     return rows.filter((r) => {
       if (filter && !testFn(r.pretty_class)) return false;
       if (catFilter !== "all" && rowCategory(r) !== catFilter) return false;
-      if (!showAll && pctOf(r.retained, totalShallow) < HIST_MIN_PCT) return false;
       return true;
     });
-  }, [rows, filter, showAll, totalShallow]);
+  }, [rows, filter, catFilter]);
+
+  // Groups must sum over every matching class, so the "< 0.1% of heap" cut-off
+  // applies only to the per-class view.
+  const filtered = React.useMemo(
+    () => (showAll ? matching : matching.filter((r) => pctOf(r.retained, totalShallow) >= HIST_MIN_PCT)),
+    [matching, showAll, totalShallow],
+  );
 
   const LAMBDA_RE = /\$\$Lambda\$\d/;
   const ANON_RE = /\$\d+(?:\/.*)?$/;
@@ -1428,7 +1473,36 @@ function ClassHistogramTable({ rows, totalShallow }: { rows: HistRow[]; totalSha
           onChange={(e) => setFilter(e.target.value)}
           aria-label="Filter histogram by class name or regex"
         />
-        <span className="hint">{fmtCount(displayRows.length)} shown</span>
+        <label className="hint" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          Group by
+          <select
+            value={groupBy}
+            onChange={(e) => setGroupBy(e.target.value as HistGroupBy)}
+            aria-label="Group histogram by"
+            data-testid="hist-group-by"
+          >
+            <option value="class">Class</option>
+            <option value="package">Package</option>
+            <option value="superclass">Superclass</option>
+            <option value="loader">Class loader</option>
+            <option value="category">Category</option>
+          </select>
+        </label>
+        {groupBy === "package" && (
+          <label className="hint" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            Depth
+            <select
+              value={pkgDepth}
+              onChange={(e) => setPkgDepth(Number(e.target.value))}
+              aria-label="Package depth"
+              data-testid="hist-pkg-depth"
+            >
+              <option value={0}>Full</option>
+              {[1, 2, 3, 4, 5].map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+          </label>
+        )}
+        <span className="hint">{groupBy === "class" ? `${fmtCount(displayRows.length)} shown` : `${fmtCount(matching.length)} classes`}</span>
         {hasNonBootLoader && (
           <button className="show-more-btn" onClick={() => setShowLoader(v => !v)}>
             {showLoader ? "Hide Loader" : "Show Loader"}
@@ -1450,6 +1524,10 @@ function ClassHistogramTable({ rows, totalShallow }: { rows: HistRow[]; totalSha
         {kbBtn}
         <CopyTsvBtn rows={histTsvRows} label="Copy as TSV" />
       </div>
+      {groupBy !== "class" ? (
+        <GroupedHistogramTable rows={matching} groupBy={groupBy} pkgDepth={pkgDepth} totalShallow={totalShallow} />
+      ) : (
+      <div data-testid="hist-classes">
       <DataTable
         columns={columns}
         data={displayRows}
@@ -1469,6 +1547,129 @@ function ClassHistogramTable({ rows, totalShallow }: { rows: HistRow[]; totalSha
         expandableRowsHideExpander={false}
         expandableRowDisabled={(row: HistRow) => !row.root_path?.length}
         expandableRowsComponent={ExpandedHistRow as any}
+      />
+      </div>
+      )}
+    </div>
+  );
+}
+
+// ── Histogram regrouping (MAT "Group by package / superclass / loader") ─────
+
+type HistGroupBy = "class" | "package" | "superclass" | "loader" | "category";
+
+/** Package of a pretty class name, optionally truncated to `depth` segments
+ *  (0 = full). Arrays group under their element type's package; primitive
+ *  arrays and default-package classes get explicit labels. */
+export function histPackageOf(prettyClass: string, depth: number): string {
+  const elem = prettyClass.replace(/(\[\])+$/, "");
+  const lastDot = elem.lastIndexOf(".");
+  if (lastDot < 0) {
+    return elem !== prettyClass && /^(byte|short|int|long|float|double|char|boolean)$/.test(elem)
+      ? "(primitive arrays)"
+      : "(default package)";
+  }
+  const pkg = elem.slice(0, lastDot);
+  if (depth <= 0) return pkg;
+  return pkg.split(".").slice(0, depth).join(".");
+}
+
+export function histGroupKey(r: HistRow, groupBy: HistGroupBy, pkgDepth: number): string {
+  switch (groupBy) {
+    case "package": return histPackageOf(r.pretty_class, pkgDepth);
+    case "superclass": return r.superclass ?? "(no superclass / unresolved)";
+    case "loader": return r.loader_label ? fmtLoader(r.loader_label) : "(unknown loader)";
+    case "category": return rowCategory(r);
+    default: return r.pretty_class;
+  }
+}
+
+interface HistGroupRow {
+  key: string;
+  classes: number;
+  instances: number;
+  shallow: number;
+  /** Sum of member retained sizes: an UPPER BOUND, since a member class may
+   *  retain instances of another member (counted twice). */
+  retainedSum: number;
+  members: HistRow[];
+}
+
+function GroupedHistogramTable({ rows, groupBy, pkgDepth, totalShallow }: {
+  rows: HistRow[]; groupBy: HistGroupBy; pkgDepth: number; totalShallow: number;
+}) {
+  const [fmtB, kbBtn, useKB] = useFmtBytes();
+  const groups = React.useMemo(() => {
+    const m = new Map<string, HistGroupRow>();
+    for (const r of rows) {
+      const key = histGroupKey(r, groupBy, pkgDepth);
+      let g = m.get(key);
+      if (!g) { g = { key, classes: 0, instances: 0, shallow: 0, retainedSum: 0, members: [] }; m.set(key, g); }
+      g.classes += 1; g.instances += r.instances; g.shallow += r.shallow; g.retainedSum += r.retained;
+      g.members.push(r);
+    }
+    for (const g of m.values()) g.members.sort((a, b) => b.retained - a.retained);
+    return [...m.values()];
+  }, [rows, groupBy, pkgDepth]);
+
+  const tsv = React.useMemo(() => [
+    ["Group", "Classes", "Instances", "Shallow (bytes)", "Retained sum (bytes, upper bound)"],
+    ...groups.map((g) => [g.key, String(g.classes), String(g.instances), String(g.shallow), String(g.retainedSum)]),
+  ], [groups]);
+
+  const retainedTip = "Sum of the member classes' retained sizes. An upper bound: when one class in the group retains instances of another, those bytes are counted twice. Instances and shallow are exact.";
+  const columns: TableColumn<HistGroupRow>[] = [
+    { id: "key", name: groupBy === "package" ? "Package" : groupBy === "superclass" ? "Superclass" : groupBy === "loader" ? "Class loader" : "Category",
+      grow: 1, minWidth: "160px", selector: (g) => g.key, sortable: true,
+      cell: (g) => <code title={g.key} style={{ background: "none", padding: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.key}</code> },
+    { id: "classes", name: "Classes", width: "90px", grow: 0, right: true, selector: (g) => g.classes, format: (g) => fmtCount(g.classes), sortable: true },
+    { id: "instances", name: "Instances", width: "110px", grow: 0, right: true, selector: (g) => g.instances, format: (g) => fmtCount(g.instances), sortable: true },
+    { id: "shallow", name: useKB ? "Shallow (KB)" : "Shallow", width: "116px", grow: 0, right: true, selector: (g) => g.shallow, cell: byteCell((g: HistGroupRow) => g.shallow, fmtB, useKB), sortable: true },
+    { id: "retained", name: <span title={retainedTip}>Retained Σ (upper bound) ⓘ</span>, width: "190px", grow: 0, right: true,
+      selector: (g) => g.retainedSum, cell: byteCell((g: HistGroupRow) => g.retainedSum, fmtB, useKB), sortable: true },
+    { id: "pct", name: "% Heap (shallow)", width: "130px", grow: 0, right: true, selector: (g) => g.shallow,
+      format: (g) => fmtPct(pctOf(g.shallow, totalShallow)), sortable: true },
+  ];
+
+  const Members = ({ data }: { data: HistGroupRow }) => (
+    <div style={{ padding: "0.4rem 1rem 0.6rem 2rem", background: "var(--bg2, #f8f8f8)" }}>
+      <p style={{ fontSize: "0.78rem", color: "var(--muted)", margin: "0 0 0.25rem" }}>
+        {fmtCount(data.members.length)} classes{data.members.length > 50 ? " (top 50 by retained shown)" : ""}:
+      </p>
+      <table className="std" style={{ fontSize: "0.8rem" }}>
+        <thead><tr><th>Class</th><th style={{ textAlign: "right" }}>Instances</th><th style={{ textAlign: "right" }}>Shallow</th><th style={{ textAlign: "right" }}>Retained</th></tr></thead>
+        <tbody>
+          {data.members.slice(0, 50).map((r) => (
+            <tr key={r.pretty_class + ":" + r.loader_id}>
+              <td><code style={{ background: "none", padding: 0 }}>{r.pretty_class}</code> <PivotBtn cls={r.pretty_class} /></td>
+              <td style={{ textAlign: "right" }}>{fmtCount(r.instances)}</td>
+              <td style={{ textAlign: "right" }}>{fmtB(r.shallow)}</td>
+              <td style={{ textAlign: "right" }}>{fmtB(r.retained)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  return (
+    <div data-testid="hist-grouped">
+      <div className="tools">
+        <span className="hint">{fmtCount(groups.length)} groups · retained per group is an upper bound <span title={retainedTip}>ⓘ</span></span>
+        {kbBtn}
+        <CopyTsvBtn rows={tsv} label="Copy as TSV" />
+      </div>
+      <DataTable
+        columns={columns}
+        data={groups}
+        keyField="key"
+        defaultSortFieldId="shallow"
+        defaultSortAsc={false}
+        dense
+        highlightOnHover
+        customStyles={histogramTableStyles}
+        expandableRows
+        expandableRowsComponent={Members as any}
       />
     </div>
   );
@@ -3522,6 +3723,7 @@ function TopConsumersSection({ report }: { report: Report }) {
   const maxPkgRetained = pkgRoot.children.reduce((m, c) => Math.max(m, c.retained_heap), 0);
 
   const objHasOwner = t.biggest_objects.some((o) => !!o.owner || !!o.held_via);
+  const objHasChain = t.biggest_objects.some((o) => (o.holder_chain?.length ?? 0) > 0);
 
   const hasObjGraph = !!report.obj_graph_flat;
 
@@ -3582,6 +3784,22 @@ function TopConsumersSection({ report }: { report: Report }) {
           {o.held_via && !o.owner && <span className="muted"> (stack)</span>}
         </span>
       ) : <span>—</span>;
+    } } as TableColumn<ObjRow>] : []),
+    ...(objHasChain ? [{ id: "holder_chain", name: "Dominated by", grow: 1, minWidth: "140px", maxWidth: "300px", cell: (o: ObjRow) => {
+      const chain = o.holder_chain ?? [];
+      if (chain.length === 0) return <span className="muted" title="Direct GC root">GC root</span>;
+      const full = chain.join(" ← ");
+      return (
+        <span className="holder-chain" title={`Dominator chain toward the GC root: ${full}`} data-testid="holder-chain"
+          style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", display: "block", fontSize: "0.8rem" }}>
+          {chain.map((c, i) => (
+            <React.Fragment key={i}>
+              {i > 0 && <span className="muted"> ← </span>}
+              <code style={{ background: "none", padding: 0 }}>{c}</code>
+            </React.Fragment>
+          ))}
+        </span>
+      );
     } } as TableColumn<ObjRow>] : []),
   ];
 
@@ -5049,6 +5267,52 @@ function CollectionContentsSection({ data }: { data?: CollectionContents }) {
 // Which holder Class#field retains the most memory summed over its pointees.
 // Absent when --collections was off. Mirrors render_md.rs::render_fields_by_size
 // (HTML has no bar column).
+// Per-class reference-field stats (--field-stats): for each of the top classes,
+// how often each reference field is null vs set, and how much its pointees
+// retain. A field that is almost always null is a cheap field to remove; one
+// whose pointees retain a lot is where the class's memory actually sits.
+function FieldStatsSection({ stats }: { stats: import("./types").FieldStats }) {
+  const [fmtB, kbBtn, useKB] = useFmtBytes();
+  const [filter, setFilter] = React.useState("");
+  type Row = { cls: string; instances: number; field: string; nulls: number; set: number; nullPct: number; retained: number };
+  const rows: Row[] = React.useMemo(() => stats.classes.flatMap((c) => c.ref_fields.map((f) => {
+    const total = f.null_count + f.non_null_count;
+    return { cls: c.class_name, instances: c.instance_count, field: f.field_name, nulls: f.null_count, set: f.non_null_count,
+      nullPct: total > 0 ? (f.null_count / total) * 100 : 0, retained: f.total_retained };
+  })), [stats]);
+  const shown = React.useMemo(() => {
+    const lc = filter.toLowerCase();
+    return lc ? rows.filter((r) => r.cls.toLowerCase().includes(lc) || r.field.toLowerCase().includes(lc)) : rows;
+  }, [rows, filter]);
+  const cols: TableColumn<Row>[] = [
+    { id: "cls", name: "Class", grow: 1, minWidth: "180px", selector: (r) => r.cls, sortable: true,
+      cell: (r) => <span className="copy-cell"><code title={r.cls}>{r.cls}</code><PivotBtn cls={r.cls} /></span> },
+    { id: "field", name: "Field", width: "170px", selector: (r) => r.field, sortable: true, cell: (r) => <code>{r.field}</code> },
+    { id: "set", name: "Non-null", right: true, width: "110px", selector: (r) => r.set, format: (r) => fmtCount(r.set), sortable: true },
+    { id: "nulls", name: "Null", right: true, width: "110px", selector: (r) => r.nulls, format: (r) => fmtCount(r.nulls), sortable: true },
+    { id: "nullPct", name: "% Null", right: true, width: "90px", selector: (r) => r.nullPct, format: (r) => fmtPct(r.nullPct), sortable: true },
+    { id: "retained", name: useKB ? "Pointees retain (KB)" : "Pointees retain", right: true, width: useKB ? "175px" : "150px",
+      cell: (r) => <span title={`Sum of the retained sizes of the non-null pointees: ${fmtExactBytes(r.retained)}`}>{fmtB(r.retained)}</span>,
+      selector: (r) => r.retained, sortable: true },
+  ];
+  return (
+    <section id="field-stats" data-testid="field-stats">
+      <h2>Reference-Field Stats</h2>
+      <p className="subtitle">
+        For the top {fmtCount(stats.classes.length)} classes: how often each reference field is null or set, and how much the objects it points to retain.
+        A field that is almost always null is cheap to remove or make lazy; a field whose pointees retain a lot is where that class&apos;s memory sits.
+        &ldquo;Pointees retain&rdquo; sums retained sizes per pointee, so a pointee shared by several fields counts once per field.
+      </p>
+      <div className="tools">
+        <input type="text" className="filter" placeholder="Filter by class or field…" value={filter}
+          onChange={(e) => setFilter(e.target.value)} aria-label="Filter field stats" />
+        <span className="hint">{fmtCount(shown.length)} fields</span>
+      </div>
+      <StdTable columns={cols} data={shown} searchKeys={[]} fmtBtn={kbBtn} defaultSortFieldId="retained" defaultSortAsc={false} />
+    </section>
+  );
+}
+
 function FieldsBySizeSection({ data }: { data?: FieldsBySize }) {
   const [fmtB, kbBtn, useKB] = useFmtBytes();
   if (!data) return null;
@@ -7494,14 +7758,17 @@ function RetentionConcentrationSection({ report }: { report: Report }) {
       {(() => {
         type RcRow = { scope: string; bp: number; retained: number };
         const rcRows: RcRow[] = [
-          { scope: "Top 1 object", bp: rc.top1_bp, retained: 0 },
-          { scope: "Top 10 objects", bp: rc.top10_bp, retained: 0 },
-          { scope: "Top 100 objects", bp: rc.top100_bp, retained: 0 },
+          // Exact bytes from the report (older reports lack them → 0, shown as —).
+          { scope: "Top 1 object", bp: rc.top1_bp, retained: rc.top1_retained ?? 0 },
+          { scope: "Top 10 objects", bp: rc.top10_bp, retained: rc.top10_retained ?? 0 },
+          { scope: "Top 100 objects", bp: rc.top100_bp, retained: rc.top100_retained ?? 0 },
         ];
         const rcCols: TableColumn<RcRow>[] = [
           { id: "scope", name: "Scope", grow: 1, selector: (r) => r.scope, sortable: true },
           { id: "share", name: "Retained Share", right: true, width: "150px", selector: (r) => r.bp, format: (r) => fmtPct(r.bp / 100), sortable: true },
-          { id: "retained", name: useKB ? "Retained (KB)" : "Retained", right: true, width: useKB ? "135px" : "110px", cell: byteCell(r => r.retained, fmtB, useKB), selector: (r) => r.retained, sortable: true },
+          { id: "retained", name: useKB ? "Retained (KB)" : "Retained", right: true, width: useKB ? "135px" : "110px",
+            cell: (r) => r.retained > 0 ? <span title={fmtExactBytes(r.retained)}>{fmtB(r.retained)}</span> : <span className="muted" title="Not recorded in this (older) report">—</span>,
+            selector: (r) => r.retained, sortable: true },
         ];
         return <StdTable columns={rcCols} data={rcRows} searchKeys={[]} defaultSortFieldId="share" defaultSortAsc={true} fmtBtn={kbBtn} />;
       })()}
@@ -13852,6 +14119,7 @@ export default function App({ report: originalReport }: { report: Report }) {
       <LeakIndicatorsSection data={report.leak_indicators} totalHeap={report.overview.total_shallow} />
       <ExecSummaryCard report={report} />
       <WasteSummarySection report={report} />
+      <WasteBreakdownSection report={report} />
       <KpiStrip report={report} />
       <SystemOverviewSection report={report} />
       <RecordCensusSection report={report} />
@@ -13875,6 +14143,7 @@ export default function App({ report: originalReport }: { report: Report }) {
         <CollectionAttributionSection data={report.collection_attribution} />
       )}
       {report.fields_by_size && <FieldsBySizeSection data={report.fields_by_size} />}
+      {(report.field_stats?.classes.length ?? 0) > 0 && <FieldStatsSection stats={report.field_stats!} />}
       {report.top_retainers && report.top_retainers.length > 0 && (
         <TopRetainersSection rows={report.top_retainers} />
       )}

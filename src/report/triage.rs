@@ -5409,6 +5409,7 @@ mod tests {
             incoming_ref_count: 0,
             loader_id: 0,
             loader_label: None,
+            superclass: None,
             root_path: None,
             category: String::new(),
         }];
@@ -5435,6 +5436,7 @@ mod tests {
             incoming_ref_count: 0,
             loader_id: 0,
             loader_label: None,
+            superclass: None,
             root_path: None,
             category: String::new(),
         }];
@@ -5574,6 +5576,7 @@ mod tests {
             incoming_ref_count: 0,
             loader_id: 0,
             loader_label: None,
+            superclass: None,
             root_path: None,
             category: String::new(),
         }
@@ -7283,6 +7286,7 @@ mod tests {
             incoming_ref_count: 0,
             loader_id: 0,
             loader_label: None,
+            superclass: None,
             root_path: None,
             category: String::new(),
         }];

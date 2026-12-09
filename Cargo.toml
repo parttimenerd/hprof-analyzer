@@ -170,6 +170,21 @@ lto = false
 codegen-units = 256
 panic = "abort"
 
+# CI test profile: the crate is compiled four times for `cargo nextest run`
+# (lib, bin, and both again as test harnesses), so its own optimisation level
+# dominates CI time. Dependencies stay optimised (fixture-based tests stay
+# fast); no debuginfo keeps links quick and the cache small.
+[profile.ci]
+inherits = "dev"
+debug = false
+incremental = false
+
+[profile.ci.package."*"]
+opt-level = 2
+
+[profile.ci.build-override]
+opt-level = 2
+
 # hprof-redact is a size-critical standalone binary.
 [profile.release.package.hprof-redact]
 opt-level = "z"

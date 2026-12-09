@@ -1946,6 +1946,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "superclass": {
+          "description": "Pretty name of the immediate superclass (e.g. `java.util.AbstractMap`).\n`None` for `java.lang.Object`, an unresolved superclass, and synthetic\nrows. Lets viewers regroup the histogram by superclass (MAT's \"Group by\nsuperclass\"). Additive; `#[serde(default)]` so older JSON deserializes.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
