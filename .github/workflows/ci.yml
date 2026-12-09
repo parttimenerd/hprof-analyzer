@@ -165,8 +165,19 @@ jobs:
       # Binary + integration tests only: the library's unit tests run in the
       # parallel unit-tests job, so this job compiles the library once (not
       # also in test mode).
-      - name: Test (integration + parity + binary)
-        run: cargo nextest run --cargo-profile ci --features native --bins --test '*'
+      # Compile once and archive the test binaries; the `test` job runs them
+      # in three parallel partitions (the tests take ~2100 CPU-seconds, ~11.5
+      # min wall on one 4-vCPU runner), and `browser` runs Playwright alongside.
+      - name: Build and archive tests (integration + parity + binary)
+        run: cargo nextest archive --cargo-profile ci --features native --bins --test '*' --archive-file nextest-archive.tar.zst
+
+      - name: Upload test archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: nextest-archive
+          path: nextest-archive.tar.zst
+          compression-level: 0  # already zstd
+          retention-days: 1
 
       - name: Smoke test — heap docs (no dump required)
         run: |
@@ -195,6 +206,87 @@ jobs:
           # renders exactly what the model contains.
           ./target/ci/hprof-analyzer tests/fixtures/dump_4_philosophers.hprof \
             /tmp/smoke-report.json --format json
+
+      - name: Upload smoke-test reports
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-report
+          path: |
+            /tmp/smoke-report.html
+            /tmp/smoke-report.json
+          retention-days: 1
+
+      # Needed by the test partitions (integration tests run it via
+      # CARGO_BIN_EXE_hprof-analyzer) and by deploy.
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: hprof-analyzer-linux
+          path: target/ci/hprof-analyzer
+          retention-days: 1
+
+
+  # Runs build-test's archived test binaries in three partitions. Paths baked
+  # in at compile time (CARGO_BIN_EXE_*, CARGO_MANIFEST_DIR) are the same on
+  # every runner, so the binary is restored to target/ci/ and the fixtures come
+  # from the checkout.
+  test:
+    needs: build-test
+    name: test (${{ matrix.partition }}/3)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Download test archive
+        uses: actions/download-artifact@v8
+        with:
+          name: nextest-archive
+
+      - name: Download binary artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: hprof-analyzer-linux
+          path: target/ci
+
+      - name: Make binary executable
+        run: chmod +x target/ci/hprof-analyzer
+
+      - name: Test (partition ${{ matrix.partition }}/3)
+        run: cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --partition count:${{ matrix.partition }}/3
+
+  # Browser checks of the report build-test generated, in parallel with `test`.
+  browser:
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download smoke-test reports
+        uses: actions/download-artifact@v8
+        with:
+          name: smoke-report
+          path: /tmp
 
       # npm install (not ci) — the test suite has a single dev dep
       # (@playwright/test) and no lock file to pin. Acceptable for a smoke test.
@@ -228,14 +320,6 @@ jobs:
           name: playwright-report
           path: tests/playwright/playwright-report/
           retention-days: 7
-
-      - name: Upload binary artifact
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
-        with:
-          name: hprof-analyzer-linux
-          path: target/ci/hprof-analyzer
-          retention-days: 1
 
   # Deploy GitHub Pages only on main push, after build-test passes.
   # Re-uses the binary artifact from build-test to avoid a second full Rust build.
@@ -460,7 +544,8 @@ jobs:
       - name: Build
         run: |
           cargo build --release --features native --target ${{ matrix.target }}
-          cargo build --release -p hprof-redact --target ${{ matrix.target }}
+          # Own profile: keeps fat LTO even when the nightly overrides release.
+          cargo build --profile redact -p hprof-redact --target ${{ matrix.target }}
 
       - name: Package (unix)
         if: matrix.archive == 'tar.gz'
@@ -469,13 +554,13 @@ jobs:
           staging="hprof-analyzer-${{ matrix.target }}"
           mkdir "$staging"
           cp "target/${{ matrix.target }}/release/hprof-analyzer" "$staging/"
-          cp "target/${{ matrix.target }}/release/hprof-redact" "$staging/"
+          cp "target/${{ matrix.target }}/redact/hprof-redact" "$staging/"
           cp LICENSE README.md "$staging/"
           tar czf "$staging.tar.gz" "$staging"
           echo "ASSET=$staging.tar.gz" >> "$GITHUB_ENV"
           rstaging="hprof-redact-${{ matrix.target }}"
           mkdir "$rstaging"
-          cp "target/${{ matrix.target }}/release/hprof-redact" "$rstaging/"
+          cp "target/${{ matrix.target }}/redact/hprof-redact" "$rstaging/"
           cp LICENSE "$rstaging/"
           tar czf "$rstaging.tar.gz" "$rstaging"
           echo "ASSET_REDACT=$rstaging.tar.gz" >> "$GITHUB_ENV"
@@ -487,13 +572,13 @@ jobs:
           staging="hprof-analyzer-${{ matrix.target }}"
           mkdir "$staging"
           cp "target/${{ matrix.target }}/release/hprof-analyzer.exe" "$staging/"
-          cp "target/${{ matrix.target }}/release/hprof-redact.exe" "$staging/"
+          cp "target/${{ matrix.target }}/redact/hprof-redact.exe" "$staging/"
           cp LICENSE README.md "$staging/"
           7z a "$staging.zip" "$staging"
           echo "ASSET=$staging.zip" >> "$GITHUB_ENV"
           rstaging="hprof-redact-${{ matrix.target }}"
           mkdir "$rstaging"
-          cp "target/${{ matrix.target }}/release/hprof-redact.exe" "$rstaging/"
+          cp "target/${{ matrix.target }}/redact/hprof-redact.exe" "$rstaging/"
           cp LICENSE "$rstaging/"
           7z a "$rstaging.zip" "$rstaging"
           echo "ASSET_REDACT=$rstaging.zip" >> "$GITHUB_ENV"
@@ -511,8 +596,8 @@ jobs:
 
   # Tagged release: publish archives to the Release for the pushed tag.
   release-tag:
-    needs: [build-release, build-test, unit-tests, lint]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.unit-tests.result == 'success' && needs.lint.result == 'success'
+    needs: [build-release, build-test, test, browser, unit-tests, lint]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.test.result == 'success' && needs.browser.result == 'success' && needs.unit-tests.result == 'success' && needs.lint.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -749,8 +834,8 @@ jobs:
 
   # Main push / manual: replace the single rolling `nightly` pre-release.
   release-nightly:
-    needs: [build-release, build-test, unit-tests, lint]
-    if: ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.unit-tests.result == 'success' && needs.lint.result == 'success'
+    needs: [build-release, build-test, test, browser, unit-tests, lint]
+    if: ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.test.result == 'success' && needs.browser.result == 'success' && needs.unit-tests.result == 'success' && needs.lint.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
