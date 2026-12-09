@@ -401,7 +401,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment-retry.outputs.page_url }}
     concurrency:
       group: pages
       cancel-in-progress: false
@@ -466,7 +466,18 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
+      # deploy-pages intermittently fails with "Fetching artifact metadata
+      # failed" (5a23abe8, b5c642f8; the next run deployed fine). Re-running
+      # the job cannot recover (a second github-pages artifact is then found),
+      # so retry once in-job against the same artifact.
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - name: Wait before retrying the Pages deployment
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+      - id: deployment-retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5
 
   build-release:
