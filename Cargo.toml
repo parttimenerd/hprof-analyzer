@@ -176,6 +176,9 @@ panic = "abort"
 # fast); no debuginfo keeps links quick and the cache small.
 [profile.ci]
 inherits = "dev"
+# opt-level 1: at 0 the 3957 tests took 10.1 min on CI (2.4 min at opt-level
+# 3); level 1 recovers most of that runtime for much less compile cost than 3.
+opt-level = 1
 debug = false
 incremental = false
 
