@@ -21,6 +21,7 @@ _All sizes are binary (1 KB = 1024 bytes, 1 MB = 1024 KB, and so on)._
 - [Collections](#collections)
 - [Collection Waste Budget](#collection-waste-budget)
 - [Top Retainers](#top-retainers)
+- [Reference Chains](#reference-chains)
 - [References](#references)
 - [Unreachable Objects](#unreachable-objects)
 - [Allocation Sites](#allocation-sites)
@@ -1745,6 +1746,106 @@ _Combined ranking of `Class#field` references and stack-frame locals by retained
 | java.util.concurrent.locks.LockSupport#parkNanos()                            | Stack Frame |     24 B |
 | jdk.internal.ref.CleanerImpl#run()                                            | Stack Frame |     24 B |
 | java.lang.ref.Finalizer$FinalizerThread#run()                                 | Stack Frame |     16 B |
+
+## Reference Chains
+
+_For the classes holding the most memory: their instances grouped by the chain of classes that keeps them alive (the dominator chain, from the top-level holder down to the class itself; `Class×` marks a class repeated along the chain, e.g. list nodes). Shares are of the instances examined._
+
+### `cafesat.sat.Literal` (125,219 instances, 4.8 MB, 18 distinct chains)
+
+| Chain                                                                                                                                                                                                                                                                                                                                                                                                                                                | Instances | Share |  Shallow |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.Set$Set2 → cafesat.sat.Literal _(root: Thread)_                       |    67,218 | 53.7% |   2.6 MB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.Set$Set3 → cafesat.sat.Literal _(root: Thread)_                       |    19,986 | 16.0% | 780.7 KB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.Set$Set2 → cafesat.sat.Literal _(root: Thread)_                                                                                              |    17,408 | 13.9% | 680.0 KB |
+| … → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → cafesat.sat.Literal |     6,793 |  5.4% | 265.4 KB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.Set$Set3 → cafesat.sat.Literal _(root: Thread)_                                                                                              |     5,049 |  4.0% | 197.2 KB |
+
+### `cafesat.sat.Solver$Clause[]` (36,615 instances, 3.4 MB, 2 distinct chains)
+
+| Chain                                                                                                                            | Instances |  Share | Shallow |
+| -------------------------------------------------------------------------------------------------------------------------------- | --------: | -----: | ------: |
+| java.lang.Thread → cafesat.sat.Solver → cafesat.sat.Vector[] → cafesat.sat.Vector → cafesat.sat.Solver$Clause[] _(root: Thread)_ |    36,614 | 100.0% |  3.4 MB |
+| java.lang.Thread → cafesat.sat.Solver → cafesat.sat.Solver$Clause[] _(root: Thread)_                                             |         1 |   0.0% | 71.5 KB |
+
+### `scala.collection.immutable.$colon$colon` (146,151 instances, 3.3 MB, 18 distinct chains)
+
+| Chain                                                                                                                                   | Instances | Share |  Shallow |
+| --------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| … → scala.collection.immutable.$colon$colon×                                                                                            |    83,319 | 57.0% |   1.9 MB |
+| java.lang.Thread → cafesat.asts.core.Trees$ConnectiveApplication → scala.collection.immutable.$colon$colon× _(root: Thread)_            |     9,416 |  6.4% | 220.7 KB |
+| … → scala.collection.immutable.$colon$colon× → cafesat.asts.core.Trees$ConnectiveApplication → scala.collection.immutable.$colon$colon× |     9,352 |  6.4% | 219.2 KB |
+| java.lang.Thread → cafesat.asts.core.Trees$ConnectiveApplication → scala.collection.immutable.$colon$colon _(root: Thread)_             |     8,909 |  6.1% | 208.8 KB |
+| … → scala.collection.immutable.$colon$colon× → cafesat.asts.core.Trees$ConnectiveApplication → scala.collection.immutable.$colon$colon  |     8,819 |  6.0% | 206.7 KB |
+
+### `int[]` (89,265 instances, 2.6 MB, 59 distinct chains)
+
+| Chain                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Instances | Share |  Shallow |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| … → scala.collection.immutable.$colon$colon× → cafesat.sat.Solver$Clause → int[]                                                                                                                                                                                                                                                                                                                                                                                    |    65,535 | 73.4% |   1.6 MB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → int[] _(root: Thread)_                                                                                                               |    15,704 | 17.6% | 423.5 KB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → int[] _(root: Thread)_                                        |     1,310 |  1.5% |  30.8 KB |
+| … → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → int[] |     1,026 |  1.1% |  44.6 KB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → int[] _(root: Thread)_                                                                                                                                                                                      |     1,024 |  1.1% |  58.6 KB |
+
+### `java.lang.Object` (133,780 instances, 2.0 MB, 38 distinct chains)
+
+| Chain                                                                                                                                                                                                          | Instances | Share | Shallow |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | ------: |
+| java.lang.Class → java.lang.Object[] → java.lang.Object                                                                                                                                                        |   131,072 | 98.0% |  2.0 MB |
+| java.net.URLClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node → java.lang.Object                              |       877 |  0.7% | 13.7 KB |
+| jdk.internal.loader.ClassLoaders$AppClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node → java.lang.Object      |       638 |  0.5% | 10.0 KB |
+| jdk.internal.loader.ClassLoaders$PlatformClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node → java.lang.Object |       485 |  0.4% |  7.6 KB |
+| java.net.URLClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node× → java.lang.Object                             |       242 |  0.2% |  3.8 KB |
+
+### `byte[]` (24,721 instances, 2.0 MB, 163 distinct chains)
+
+| Chain                                                                                                                                                                             | Instances | Share |  Shallow |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| java.lang.String → byte[]                                                                                                                                                         |     9,096 | 36.8% | 392.1 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.lang.String → byte[]  |     4,096 | 16.6% | 248.8 KB |
+| java.lang.Class → java.lang.String → byte[] _(root: Sticky Class)_                                                                                                                |     1,705 |  6.9% |  58.8 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node× → java.lang.String → byte[] |     1,682 |  6.8% | 106.2 KB |
+| java.lang.Thread → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.lang.String → byte[] _(root: Thread)_                                             |     1,175 |  4.8% |  56.0 KB |
+
+### `cafesat.sat.Solver$Clause` (65,565 instances, 2.0 MB, 6 distinct chains)
+
+| Chain                                                                                                                              | Instances | Share | Shallow |
+| ---------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | ------: |
+| … → scala.collection.immutable.$colon$colon× → cafesat.sat.Solver$Clause                                                           |    65,532 | 99.9% |  2.0 MB |
+| java.lang.Thread → scala.collection.immutable.$colon$colon× → cafesat.sat.Solver$Clause _(root: Thread)_                           |        20 |  0.0% |   640 B |
+| java.lang.Thread → scala.runtime.ObjectRef → scala.collection.immutable.$colon$colon× → cafesat.sat.Solver$Clause _(root: Thread)_ |         9 |  0.0% |   288 B |
+| java.lang.Thread → scala.collection.immutable.$colon$colon → cafesat.sat.Solver$Clause _(root: Thread)_                            |         2 |  0.0% |    64 B |
+| java.lang.Thread → scala.runtime.ObjectRef → scala.collection.immutable.$colon$colon → cafesat.sat.Solver$Clause _(root: Thread)_  |         1 |  0.0% |    32 B |
+
+### `java.lang.Object[]` (25,579 instances, 1.5 MB, 198 distinct chains)
+
+| Chain                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Instances | Share |  Shallow |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] _(root: Thread)_                                                                                                               |    15,995 | 62.5% | 433.6 KB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] _(root: Thread)_                                        |     1,351 |  5.3% |  31.8 KB |
+| … → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] |     1,026 |  4.0% |  48.6 KB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] _(root: Thread)_                                                                                                                                                                                      |     1,024 |  4.0% | 121.2 KB |
+| … → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] |     1,018 |  4.0% |  24.4 KB |
+
+### `scala.collection.immutable.Set$Set2` (44,628 instances, 1.0 MB, 4 distinct chains)
+
+| Chain                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Instances | Share |  Shallow |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.Set$Set2 _(root: Thread)_                                                                          |    33,609 | 75.3% | 787.7 KB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.Set$Set2 _(root: Thread)_                                                                                                                                                 |     8,704 | 19.5% | 204.0 KB |
+| java.lang.Thread → scala.collection.immutable.HashSet → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.Set$Set2 _(root: Thread)_   |     2,242 |  5.0% |  52.5 KB |
+| … → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.BitmapIndexedSetNode → java.lang.Object[] → scala.collection.immutable.Set$Set2 |        73 |  0.2% |   1.7 KB |
+
+### `cafesat.asts.core.Trees$ConnectiveApplication` (43,982 instances, 1.0 MB, 6 distinct chains)
+
+| Chain                                                                                                                                                                                   | Instances | Share |  Shallow |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| java.lang.Thread → cafesat.asts.core.Trees$ConnectiveApplication _(root: Thread)_                                                                                                       |     8,909 | 20.3% | 208.8 KB |
+| … → scala.collection.immutable.$colon$colon× → cafesat.asts.core.Trees$ConnectiveApplication                                                                                            |     8,818 | 20.0% | 206.7 KB |
+| java.lang.Thread → cafesat.asts.core.Trees$ConnectiveApplication → scala.collection.immutable.$colon$colon× → cafesat.asts.core.Trees$ConnectiveApplication _(root: Thread)_            |     8,757 | 19.9% | 205.2 KB |
+| java.lang.Thread → cafesat.asts.core.Trees$ConnectiveApplication → scala.collection.immutable.$colon$colon → cafesat.asts.core.Trees$ConnectiveApplication _(root: Thread)_             |     8,749 | 19.9% | 205.1 KB |
+| … → scala.collection.immutable.$colon$colon× → cafesat.asts.core.Trees$ConnectiveApplication → scala.collection.immutable.$colon$colon× → cafesat.asts.core.Trees$ConnectiveApplication |     8,748 | 19.9% | 205.0 KB |
 
 ## References
 

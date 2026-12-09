@@ -16,6 +16,7 @@ mod build;
 pub mod format;
 mod model;
 mod redact_report;
+mod refchains;
 mod render_graphs;
 pub mod render_md;
 mod triage;

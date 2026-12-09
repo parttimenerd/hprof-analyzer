@@ -902,6 +902,8 @@ export interface Report {
   triage?: TriageSignal[];
   // Merged top retainers: Class#field + stack-frame, sorted by retained desc (§813).
   top_retainers?: RetainerRow[];
+  /** JXRay-style clusters: instances grouped by the dominator chain that keeps them alive. */
+  reference_chains?: ReferenceChainClass[];
   // Custom OQL query results. Absent/empty when no queries were run.
   queries?: QueryResult[];
   // Which opt-in passes were enabled. Absent on older reports (all flags default false).
@@ -1121,4 +1123,23 @@ export interface WasteBreakdownRow {
   title: string;
   bytes: number;
   anchor?: string | null;
+}
+
+export interface ReferenceChainCluster {
+  /** Classes from the top-level holder down to the class itself; trailing "×" = repeated. */
+  chain: string[];
+  truncated: boolean;
+  root_type?: string | null;
+  count: number;
+  shallow: number;
+  pct_of_examined: number;
+}
+
+export interface ReferenceChainClass {
+  pretty_class: string;
+  instances: number;
+  shallow: number;
+  examined: number;
+  distinct_chains: number;
+  clusters: ReferenceChainCluster[];
 }

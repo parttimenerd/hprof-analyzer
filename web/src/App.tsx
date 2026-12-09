@@ -374,6 +374,7 @@ function Nav({ report }: { report: Report }) {
   if (report.fields_by_size) addData("fields-by-retained-size", "Fields by Size");
   if ((report.field_stats?.classes.length ?? 0) > 0) addData("field-stats", "Reference-Field Stats");
   if (report.top_retainers?.length) addData("top-retainers", "Top Retainers");
+  if (report.reference_chains?.length) addData("reference-chains", "Reference Chains");
   const collRetainedRows = report.overview.histogram.filter(h => !h.pretty_class.endsWith("[]") && COLL_NAMES.some(n => h.pretty_class.includes(n)));
   if (collRetainedRows.length > 0) addData("collection-retained-heap", "Collection Retained Heap");
   const resourceRows = report.overview.histogram.filter(h => { const c = h.pretty_class; return !c.endsWith("[]") && !c.includes("Weak") && !c.includes("Reference") && !c.includes("Buffered") && RESOURCE_NAMES.some(n => c.includes(n)); });
@@ -511,6 +512,7 @@ const SECTION_LABELS: Record<string, string> = {
   "allocation-sites": "Allocation Sites",
   "unreachable-objects": "Unreachable Objects",
   "top-retainers": "Top Retainers",
+  "reference-chains": "Reference Chains",
   "fields-by-retained-size": "Fields by Size",
   "container-attribution": "Container Attribution",
   "collection-waste-budget": "Waste Budget",
@@ -7875,6 +7877,55 @@ function LeakIndicatorsSection({ data, totalHeap = 0 }: { data?: LeakIndicators;
 
 // ── Top Retainers (§813) ───────────────────────────────────────────────────────
 // Merged Class#field + stack-frame retainers, sorted by retained desc.
+// JXRay-style reference-chain clusters: for the classes holding the most
+// memory, which chains of classes keep their instances alive.
+function ReferenceChainsSection({ classes }: { classes: import("./types").ReferenceChainClass[] }) {
+  const [fmtB, kbBtn] = useFmtBytes();
+  return (
+    <section id="reference-chains" data-testid="reference-chains">
+      <h2>Reference Chains</h2>
+      <p className="subtitle">
+        For the classes holding the most memory: their instances grouped by the chain of classes that keeps them alive
+        (the dominator chain, from the top-level holder down to the class). <code>Class×</code> marks a class repeated
+        along the chain, e.g. list or tree nodes. &ldquo;Share&rdquo; is of the instances examined.
+      </p>
+      <div className="tools">{kbBtn}</div>
+      {classes.map((c) => (
+        <details key={c.pretty_class} open={classes.indexOf(c) < 3} className="refchain-class">
+          <summary>
+            <code>{c.pretty_class}</code> — {fmtCount(c.instances)} instances, {fmtB(c.shallow)},{" "}
+            {fmtCount(c.distinct_chains)} distinct {c.distinct_chains === 1 ? "chain" : "chains"}
+          </summary>
+          <table className="std" style={{ fontSize: "0.82rem", marginTop: "0.4rem" }}>
+            <thead>
+              <tr><th>Chain</th><th style={{ textAlign: "right" }}>Instances</th><th style={{ textAlign: "right" }}>Share</th><th style={{ textAlign: "right" }}>Shallow</th></tr>
+            </thead>
+            <tbody>
+              {c.clusters.map((k, i) => (
+                <tr key={i} data-testid="refchain-row">
+                  <td>
+                    {k.truncated && <span className="muted">… → </span>}
+                    {k.chain.map((step, j) => (
+                      <React.Fragment key={j}>
+                        {j > 0 && <span className="muted"> → </span>}
+                        <code style={{ background: "none", padding: 0, fontWeight: j === k.chain.length - 1 ? 600 : undefined }}>{step}</code>
+                      </React.Fragment>
+                    ))}
+                    {k.root_type && <span className="muted"> (root: {k.root_type})</span>}
+                  </td>
+                  <td style={{ textAlign: "right" }}>{fmtCount(k.count)}</td>
+                  <td style={{ textAlign: "right" }}>{fmtPct(k.pct_of_examined)}</td>
+                  <td style={{ textAlign: "right" }} title={fmtExactBytes(k.shallow)}>{fmtB(k.shallow)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      ))}
+    </section>
+  );
+}
+
 function TopRetainersSection({ rows }: { rows?: import("./types").RetainerRow[] }) {
   const [fmtB, kbBtn, useKB] = useFmtBytes();
   if (!rows || rows.length === 0) return null;
@@ -14146,6 +14197,9 @@ export default function App({ report: originalReport }: { report: Report }) {
       {(report.field_stats?.classes.length ?? 0) > 0 && <FieldStatsSection stats={report.field_stats!} />}
       {report.top_retainers && report.top_retainers.length > 0 && (
         <TopRetainersSection rows={report.top_retainers} />
+      )}
+      {(report.reference_chains?.length ?? 0) > 0 && (
+        <ReferenceChainsSection classes={report.reference_chains!} />
       )}
       <CollectionRetainedHeapSection histogram={report.overview.histogram} />
       <ResourceHandlesSection histogram={report.overview.histogram} />

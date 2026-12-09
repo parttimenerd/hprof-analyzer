@@ -34,6 +34,7 @@ pub fn render_markdown_graphs(r: &Report) -> String {
     render_fields_by_size(&r.fields_by_size, true, &mut out);
     render_biggest_collections(&r.biggest_collections, true, &mut out);
     render_top_retainers(&r.top_retainers, &mut out);
+    render_reference_chains(&r.reference_chains, &mut out);
     render_collection_contents(&r.collection_contents, true, &mut out);
     render_references(&r.references, true, &mut out);
     render_unreachable_histogram(&r.overview, true, &mut out);

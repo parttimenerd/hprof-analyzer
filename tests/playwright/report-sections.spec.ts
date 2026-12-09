@@ -99,3 +99,19 @@ test('field stats section appears exactly when the report has field stats', asyn
     await expect(section).toContainText(firstWithField.ref_fields[0].field_name);
   }
 });
+
+test('reference chains show every cluster of the report', async ({ page }) => {
+  await open(page);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const classes: any[] = report.reference_chains ?? [];
+  const section = page.locator('[data-testid="reference-chains"]');
+  if (classes.length === 0) {
+    await expect(section).toHaveCount(0);
+    return;
+  }
+  await expect(section).toBeVisible();
+  const total = classes.reduce((n, c) => n + c.clusters.length, 0);
+  await expect(section.locator('[data-testid="refchain-row"]')).toHaveCount(total);
+  // The first class's top chain appears step by step.
+  for (const step of classes[0].clusters[0].chain) await expect(section).toContainText(step);
+});

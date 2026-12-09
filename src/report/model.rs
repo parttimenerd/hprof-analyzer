@@ -2214,6 +2214,12 @@ pub struct Report {
     /// JSON loadable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub category_rollup: Vec<CategoryRollup>,
+    /// JXRay-style reference-chain clusters: for the classes holding the most
+    /// shallow memory, their instances grouped by the dominator chain (as
+    /// classes) that keeps them alive. Additive; empty when no class has
+    /// enough instances.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_chains: Vec<ReferenceChainClass>,
     /// Per-class breakdown of live `java.lang.ref.Finalizer` instances by
     /// referent class (P2). Empty when no Finalizers are present. Sorted by
     /// count descending, capped at 50. Additive; `#[serde(default)]` keeps
@@ -2279,4 +2285,44 @@ mod model_completeness {
         let _ = flat.inbound_truncated;
         let _ = &flat.capture_params;
     }
+}
+
+/// One class's instances grouped by the chain that keeps them alive
+/// (`Report.reference_chains`).
+#[derive(
+    Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct ReferenceChainClass {
+    pub pretty_class: String,
+    /// Reachable instances of the class.
+    pub instances: u64,
+    /// Their total shallow bytes.
+    pub shallow: u64,
+    /// Instances actually examined (capped on huge heaps); cluster shares are
+    /// relative to this.
+    pub examined: u64,
+    /// Number of distinct chains among the examined instances.
+    pub distinct_chains: u64,
+    /// Largest clusters first.
+    pub clusters: Vec<ReferenceChainCluster>,
+}
+
+/// Instances of one class that share the same dominator chain.
+#[derive(
+    Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct ReferenceChainCluster {
+    /// Classes from the top-level dominator down to the class itself. A
+    /// trailing `×` marks a class repeated along the chain (lists, trees).
+    pub chain: Vec<String>,
+    /// True when the chain was cut at its root end (deeper than the walk limit).
+    pub truncated: bool,
+    /// GC root type of the top object, when it is a GC root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_type: Option<String>,
+    pub count: u64,
+    /// Exact shallow bytes of the instances in this cluster.
+    pub shallow: u64,
+    /// `count` as a percentage of the class's examined instances.
+    pub pct_of_examined: f64,
 }

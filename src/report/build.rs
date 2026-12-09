@@ -623,6 +623,8 @@ pub fn build_model(
         precomputed_total_shallow,
     );
     t_bm!("leak_suspects");
+    let reference_chains = super::refchains::build_reference_chains(g);
+    t_bm!("reference_chains");
     crate::trace::probe("build_model: after leak_suspects aggregates");
     let classifier = crate::classify::build_classifier(opts.categories.clone());
     let dominator_analysis = build_dominator_analysis(
@@ -794,6 +796,7 @@ pub fn build_model(
         primary_culprits: Vec::new(),
         self_referential_classes,
         category_rollup,
+        reference_chains,
         finalizer_classes,
         pool_snapshots,
     };

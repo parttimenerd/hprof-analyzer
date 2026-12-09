@@ -11566,6 +11566,108 @@ _Combined ranking of `Class#field` references and stack-frame locals by retained
 | scala.concurrent.stm.ccstm.TxnSlotManager#beginLookup()                              | Stack Frame |   8.3 KB |
 | scala.concurrent.stm.ccstm.TxnSlotManager#lookup()                                   | Stack Frame |   8.3 KB |
 
+## Reference Chains
+
+_For the classes holding the most memory: their instances grouped by the chain of classes that keeps them alive (the dominator chain, from the top-level holder down to the class itself; `Class×` marks a class repeated along the chain, e.g. list nodes). Shares are of the instances examined._
+
+### `byte[]` (24,078 instances, 2.6 MB, 148 distinct chains)
+
+| Chain                                                                                                                                                                             | Instances | Share |  Shallow |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| java.lang.String → byte[]                                                                                                                                                         |     9,392 | 39.0% | 406.1 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.lang.String → byte[]  |     3,956 | 16.4% | 237.6 KB |
+| java.lang.Class → java.lang.String → byte[] _(root: Sticky Class)_                                                                                                                |     1,706 |  7.1% |  58.8 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node× → java.lang.String → byte[] |     1,513 |  6.3% |  94.9 KB |
+| java.lang.Thread → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.lang.String → byte[] _(root: Thread)_                                             |     1,175 |  4.9% |  56.0 KB |
+
+### `java.lang.Object` (134,275 instances, 2.0 MB, 39 distinct chains)
+
+| Chain                                                                                                                                                                                                          | Instances | Share | Shallow |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | ------: |
+| java.lang.Class → java.lang.Object[] → java.lang.Object                                                                                                                                                        |   131,072 | 97.6% |  2.0 MB |
+| java.net.URLClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node → java.lang.Object                              |       888 |  0.7% | 13.9 KB |
+| jdk.internal.loader.ClassLoaders$AppClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node → java.lang.Object      |       749 |  0.6% | 11.7 KB |
+| jdk.internal.loader.ClassLoaders$PlatformClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node → java.lang.Object |       656 |  0.5% | 10.2 KB |
+| java.net.URLClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node× → java.lang.Object                             |       255 |  0.2% |  4.0 KB |
+
+### `java.lang.Object[]` (2,237 instances, 1.3 MB, 140 distinct chains)
+
+| Chain                                                                                                                    | Instances | Share |  Shallow |
+| ------------------------------------------------------------------------------------------------------------------------ | --------: | ----: | -------: |
+| java.lang.Class → java.lang.Object[] _(root: Sticky Class)_                                                              |       737 | 32.9% |  61.3 KB |
+| java.net.URLClassLoader → java.util.ArrayList → java.lang.Object[] → java.lang.Class → java.lang.Object[]                |       288 | 12.9% |  21.8 KB |
+| java.lang.invoke.LambdaForm → java.lang.invoke.LambdaForm$Name[] → java.lang.invoke.LambdaForm$Name → java.lang.Object[] |       199 |  8.9% |   5.6 KB |
+| java.lang.Class → java.lang.Object[]                                                                                     |       139 |  6.2% | 521.9 KB |
+| java.lang.Object[]× _(root: JNI Global)_                                                                                 |       128 |  5.7% |  16.8 KB |
+
+### `int[]` (1,346 instances, 875.9 KB, 26 distinct chains)
+
+| Chain                                                                                                                               | Instances | Share |  Shallow |
+| ----------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| java.lang.Object[]× → jdk.internal.math.FDBigInteger[] → jdk.internal.math.FDBigInteger → int[] _(root: JNI Global)_                |       340 | 25.3% |  24.2 KB |
+| java.net.URLClassLoader → java.util.ArrayList → java.lang.Object[] → java.lang.Class → int[]                                        |       307 | 22.8% |   4.8 KB |
+| java.lang.Class → int[] _(root: Sticky Class)_                                                                                      |       276 | 20.5% |  15.4 KB |
+| scala.concurrent.stm.ccstm.InTxnImpl → int[]                                                                                        |       188 | 14.0% | 473.7 KB |
+| org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread → scala.concurrent.stm.ccstm.InTxnImpl → int[] _(root: Thread)_ |        68 |  5.1% | 171.3 KB |
+
+### `java.lang.String` (23,331 instances, 546.8 KB, 119 distinct chains)
+
+| Chain                                                                                                                                                                    | Instances | Share |  Shallow |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------: | ----: | -------: |
+| java.lang.String                                                                                                                                                         |     9,406 | 40.3% | 220.5 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.lang.String  |     3,956 | 17.0% |  92.7 KB |
+| java.lang.Class → java.lang.String _(root: Sticky Class)_                                                                                                                |     1,710 |  7.3% |  40.1 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node× → java.lang.String |     1,513 |  6.5% |  35.5 KB |
+| java.lang.Thread → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.lang.String _(root: Thread)_                                             |     1,249 |  5.4% |  29.3 KB |
+
+### `java.util.LinkedHashMap` (5,517 instances, 344.8 KB, 11 distinct chains)
+
+| Chain                                                                                                                                                                                                                                                        | Instances | Share |  Shallow |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------: | ----: | -------: |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.util.jar.Attributes → java.util.LinkedHashMap                                                    |     3,956 | 71.7% | 247.2 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node× → java.util.jar.Attributes → java.util.LinkedHashMap                                                   |     1,513 | 27.4% |  94.6 KB |
+| java.lang.Thread → org.renaissance.core.ModuleLoader → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.util.LinkedHashSet → java.util.LinkedHashMap _(root: Thread)_                                                            |        14 |  0.3% |    896 B |
+| java.lang.Thread → org.renaissance.core.BenchmarkSuite → java.util.Optional → org.renaissance.core.ModuleLoader → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.util.LinkedHashSet → java.util.LinkedHashMap _(root: Thread)_ |        14 |  0.3% |    896 B |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.jar.Attributes → java.util.LinkedHashMap                                                                                                                            |         8 |  0.1% |    512 B |
+
+### `java.util.HashMap$Node` (9,876 instances, 308.6 KB, 57 distinct chains)
+
+| Chain                                                                                                                                                                                                                                        | Instances | Share |  Shallow |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | -------: |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node                                                                                         |     3,956 | 40.1% | 123.6 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node×                                                                                        |     1,513 | 15.3% |  47.3 KB |
+| java.lang.Thread → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node _(root: Thread)_                                                                                                                                    |       639 |  6.5% |  20.0 KB |
+| java.lang.Class → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node _(root: Sticky Class)_                                                                                                                               |       577 |  5.8% |  18.0 KB |
+| java.lang.Class → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → sun.text.resources.cldr.FormatData → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node _(root: Sticky Class)_ |       470 |  4.8% |  14.7 KB |
+
+### `java.util.concurrent.ConcurrentHashMap$Node` (7,160 instances, 223.8 KB, 58 distinct chains)
+
+| Chain                                                                                                                                                                                       | Instances | Share | Shallow |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | ------: |
+| java.lang.Class → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node _(root: Sticky Class)_               |       968 | 13.5% | 30.2 KB |
+| java.net.URLClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node                              |       960 | 13.4% | 30.0 KB |
+| jdk.internal.loader.ClassLoaders$AppClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node      |       790 | 11.0% | 24.7 KB |
+| jdk.internal.loader.ClassLoaders$PlatformClassLoader → java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node |       698 |  9.7% | 21.8 KB |
+| java.util.concurrent.ConcurrentHashMap → java.util.concurrent.ConcurrentHashMap$Node[] → java.util.concurrent.ConcurrentHashMap$Node                                                        |       639 |  8.9% | 20.0 KB |
+
+### `java.util.jar.Attributes` (5,477 instances, 85.6 KB, 3 distinct chains)
+
+| Chain                                                                                                                                                                            | Instances | Share | Shallow |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | ------: |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.util.jar.Attributes  |     3,956 | 72.2% | 61.8 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node× → java.util.jar.Attributes |     1,513 | 27.6% | 23.6 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.jar.Attributes                                                                          |         8 |  0.1% |   128 B |
+
+### `java.util.LinkedHashMap$Entry` (1,199 instances, 46.8 KB, 8 distinct chains)
+
+| Chain                                                                                                                                                                                                                                                                                         | Instances | Share | Shallow |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | ----: | ------: |
+| java.lang.Thread → org.renaissance.core.ModuleLoader → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.util.LinkedHashSet → java.util.LinkedHashMap → java.util.LinkedHashMap$Entry _(root: Thread)_                                                             |       362 | 30.2% | 14.1 KB |
+| java.lang.Thread → org.renaissance.core.BenchmarkSuite → java.util.Optional → org.renaissance.core.ModuleLoader → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node → java.util.LinkedHashSet → java.util.LinkedHashMap → java.util.LinkedHashMap$Entry _(root: Thread)_  |       362 | 30.2% | 14.1 KB |
+| java.lang.Thread → org.renaissance.core.ModuleLoader → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node× → java.util.LinkedHashSet → java.util.LinkedHashMap → java.util.LinkedHashMap$Entry _(root: Thread)_                                                            |       183 | 15.3% |  7.1 KB |
+| java.lang.Thread → org.renaissance.core.BenchmarkSuite → java.util.Optional → org.renaissance.core.ModuleLoader → java.util.HashMap → java.util.HashMap$Node[] → java.util.HashMap$Node× → java.util.LinkedHashSet → java.util.LinkedHashMap → java.util.LinkedHashMap$Entry _(root: Thread)_ |       183 | 15.3% |  7.1 KB |
+| java.util.jar.JarFile → java.lang.ref.SoftReference → java.util.jar.Manifest → java.util.jar.Attributes → java.util.LinkedHashMap → java.util.LinkedHashMap$Entry                                                                                                                             |        85 |  7.1% |  3.3 KB |
+
 ## References
 
 _Soft, weak, and phantom references — referents, retention status, and null-referent counts._

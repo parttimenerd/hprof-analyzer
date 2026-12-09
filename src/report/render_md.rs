@@ -352,6 +352,7 @@ pub fn render_markdown(r: &Report) -> String {
     render_fields_by_size(&r.fields_by_size, false, &mut out);
     render_biggest_collections(&r.biggest_collections, false, &mut out);
     render_top_retainers(&r.top_retainers, &mut out);
+    render_reference_chains(&r.reference_chains, &mut out);
     render_collection_contents(&r.collection_contents, false, &mut out);
     render_references(&r.references, false, &mut out);
     render_unreachable_histogram(&r.overview, false, &mut out);
@@ -585,6 +586,9 @@ fn render_toc(r: &Report, out: &mut String) {
     }
     if !r.top_retainers.is_empty() {
         out.push_str(&SectionId::TopRetainers.toc_bullet());
+    }
+    if !r.reference_chains.is_empty() {
+        out.push_str(&SectionId::ReferenceChains.toc_bullet());
     }
     out.push_str(&SectionId::References.toc_bullet());
     out.push_str(&SectionId::UnreachableObjects.toc_bullet());
@@ -4576,6 +4580,55 @@ pub(crate) fn render_header_overhead(
     }
     t.render(out);
     out.push('\n');
+}
+
+/// Render the reference-chain clusters: per class, the dominator chains that
+/// keep most of its instances alive. No-op when empty.
+pub(crate) fn render_reference_chains(
+    classes: &[crate::report::model::ReferenceChainClass],
+    out: &mut String,
+) {
+    use crate::md::{Align, Table};
+    if classes.is_empty() {
+        return;
+    }
+    out.push_str("## Reference Chains\n\n");
+    out.push_str(
+        "_For the classes holding the most memory: their instances grouped by the chain of \
+classes that keeps them alive (the dominator chain, from the top-level holder down to the class \
+itself; `Class×` marks a class repeated along the chain, e.g. list nodes). Shares are of the \
+instances examined._\n\n",
+    );
+    for c in classes {
+        out.push_str(&format!(
+            "### `{}` ({} instances, {}, {} distinct chains)\n\n",
+            c.pretty_class,
+            fmt_count(c.instances),
+            format_bytes(c.shallow),
+            fmt_count(c.distinct_chains)
+        ));
+        let mut t = Table::new(
+            &["Chain", "Instances", "Share", "Shallow"],
+            &[Align::Left, Align::Right, Align::Right, Align::Right],
+        );
+        for k in &c.clusters {
+            let mut chain = k.chain.join(" → ");
+            if k.truncated {
+                chain = format!("… → {chain}");
+            }
+            if let Some(rt) = &k.root_type {
+                chain = format!("{chain} _(root: {rt})_");
+            }
+            t.row([
+                chain,
+                fmt_count(k.count),
+                format!("{:.1}%", k.pct_of_examined),
+                format_bytes(k.shallow),
+            ]);
+        }
+        t.render(out);
+        out.push('\n');
+    }
 }
 
 pub(crate) fn render_top_retainers(rows: &[crate::report::model::RetainerRow], out: &mut String) {

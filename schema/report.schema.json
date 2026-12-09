@@ -3252,6 +3252,101 @@
       ],
       "type": "object"
     },
+    "ReferenceChainClass": {
+      "description": "One class's instances grouped by the chain that keeps them alive\n(`Report.reference_chains`).",
+      "properties": {
+        "clusters": {
+          "description": "Largest clusters first.",
+          "items": {
+            "$ref": "#/$defs/ReferenceChainCluster"
+          },
+          "type": "array"
+        },
+        "distinct_chains": {
+          "description": "Number of distinct chains among the examined instances.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "examined": {
+          "description": "Instances actually examined (capped on huge heaps); cluster shares are\nrelative to this.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "instances": {
+          "description": "Reachable instances of the class.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pretty_class": {
+          "type": "string"
+        },
+        "shallow": {
+          "description": "Their total shallow bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pretty_class",
+        "instances",
+        "shallow",
+        "examined",
+        "distinct_chains",
+        "clusters"
+      ],
+      "type": "object"
+    },
+    "ReferenceChainCluster": {
+      "description": "Instances of one class that share the same dominator chain.",
+      "properties": {
+        "chain": {
+          "description": "Classes from the top-level dominator down to the class itself. A\ntrailing `×` marks a class repeated along the chain (lists, trees).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pct_of_examined": {
+          "description": "`count` as a percentage of the class's examined instances.",
+          "format": "double",
+          "type": "number"
+        },
+        "root_type": {
+          "description": "GC root type of the top object, when it is a GC root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shallow": {
+          "description": "Exact shallow bytes of the instances in this cluster.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "True when the chain was cut at its root end (deeper than the walk limit).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "chain",
+        "truncated",
+        "count",
+        "shallow",
+        "pct_of_examined"
+      ],
+      "type": "object"
+    },
     "ReferenceStats": {
       "description": "Statistics for one reference kind (Soft/Weak/Phantom). `kind` is the\nlabel. `referent_histogram` = classes of referents grouped/counted.\n`only_weakly_retained` = referent classes reachable ONLY through the weak\nedge (idom == u32::MAX). Additive.",
       "properties": {
@@ -5144,6 +5239,13 @@
     "redacted_report": {
       "description": "True when this report was rendered with `--redact` (`redact_report`):\ndata values (string contents, system-property values, constant-array\nvalues) are suppressed while class names, counts, sizes, and structure\nare preserved. Distinct from `redacted_input` (which refers to the dump).",
       "type": "boolean"
+    },
+    "reference_chains": {
+      "description": "JXRay-style reference-chain clusters: for the classes holding the most\nshallow memory, their instances grouped by the dominator chain (as\nclasses) that keeps them alive. Additive; empty when no class has\nenough instances.",
+      "items": {
+        "$ref": "#/$defs/ReferenceChainClass"
+      },
+      "type": "array"
     },
     "references": {
       "$ref": "#/$defs/ReferencesAnalysis",

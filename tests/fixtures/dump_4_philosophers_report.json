@@ -98680,6 +98680,746 @@
     "unreachable_retained": 836392,
     "unreachable_shallow": 836392
   },
+  "reference_chains": [
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.lang.String",
+            "byte[]"
+          ],
+          "count": 9392,
+          "pct_of_examined": 39.006562006811194,
+          "shallow": 415808,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.lang.String",
+            "byte[]"
+          ],
+          "count": 3956,
+          "pct_of_examined": 16.429936041199436,
+          "shallow": 243288,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Class",
+            "java.lang.String",
+            "byte[]"
+          ],
+          "count": 1706,
+          "pct_of_examined": 7.08530608854556,
+          "root_type": "Sticky Class",
+          "shallow": 60224,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node×",
+            "java.lang.String",
+            "byte[]"
+          ],
+          "count": 1513,
+          "pct_of_examined": 6.28374449705125,
+          "shallow": 97144,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Thread",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.lang.String",
+            "byte[]"
+          ],
+          "count": 1175,
+          "pct_of_examined": 4.879973419719246,
+          "root_type": "Thread",
+          "shallow": 57336,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 148,
+      "examined": 24078,
+      "instances": 24078,
+      "pretty_class": "byte[]",
+      "shallow": 2674632
+    },
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.lang.Class",
+            "java.lang.Object[]",
+            "java.lang.Object"
+          ],
+          "count": 131072,
+          "pct_of_examined": 97.61459690932789,
+          "shallow": 2097152,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.net.URLClassLoader",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "java.util.concurrent.ConcurrentHashMap$Node",
+            "java.lang.Object"
+          ],
+          "count": 888,
+          "pct_of_examined": 0.6613293613852169,
+          "shallow": 14208,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "jdk.internal.loader.ClassLoaders$AppClassLoader",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "java.util.concurrent.ConcurrentHashMap$Node",
+            "java.lang.Object"
+          ],
+          "count": 749,
+          "pct_of_examined": 0.5578104636008192,
+          "shallow": 11984,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "jdk.internal.loader.ClassLoaders$PlatformClassLoader",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "java.util.concurrent.ConcurrentHashMap$Node",
+            "java.lang.Object"
+          ],
+          "count": 656,
+          "pct_of_examined": 0.4885496183206106,
+          "shallow": 10496,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.net.URLClassLoader",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "java.util.concurrent.ConcurrentHashMap$Node×",
+            "java.lang.Object"
+          ],
+          "count": 255,
+          "pct_of_examined": 0.1899087693167008,
+          "shallow": 4080,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 39,
+      "examined": 134275,
+      "instances": 134275,
+      "pretty_class": "java.lang.Object",
+      "shallow": 2148400
+    },
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.lang.Class",
+            "java.lang.Object[]"
+          ],
+          "count": 737,
+          "pct_of_examined": 32.94590970049173,
+          "root_type": "Sticky Class",
+          "shallow": 62784,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.net.URLClassLoader",
+            "java.util.ArrayList",
+            "java.lang.Object[]",
+            "java.lang.Class",
+            "java.lang.Object[]"
+          ],
+          "count": 288,
+          "pct_of_examined": 12.874385337505588,
+          "shallow": 22320,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.invoke.LambdaForm",
+            "java.lang.invoke.LambdaForm$Name[]",
+            "java.lang.invoke.LambdaForm$Name",
+            "java.lang.Object[]"
+          ],
+          "count": 199,
+          "pct_of_examined": 8.89584264640143,
+          "shallow": 5712,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Class",
+            "java.lang.Object[]"
+          ],
+          "count": 139,
+          "pct_of_examined": 6.2136790344211,
+          "shallow": 534392,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Object[]×"
+          ],
+          "count": 128,
+          "pct_of_examined": 5.721949038891372,
+          "root_type": "JNI Global",
+          "shallow": 17216,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 140,
+      "examined": 2237,
+      "instances": 2237,
+      "pretty_class": "java.lang.Object[]",
+      "shallow": 1346184
+    },
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.lang.Object[]×",
+            "jdk.internal.math.FDBigInteger[]",
+            "jdk.internal.math.FDBigInteger",
+            "int[]"
+          ],
+          "count": 340,
+          "pct_of_examined": 25.26002971768202,
+          "root_type": "JNI Global",
+          "shallow": 24784,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.net.URLClassLoader",
+            "java.util.ArrayList",
+            "java.lang.Object[]",
+            "java.lang.Class",
+            "int[]"
+          ],
+          "count": 307,
+          "pct_of_examined": 22.808320950965825,
+          "shallow": 4912,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Class",
+            "int[]"
+          ],
+          "count": 276,
+          "pct_of_examined": 20.50520059435364,
+          "root_type": "Sticky Class",
+          "shallow": 15720,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "scala.concurrent.stm.ccstm.InTxnImpl",
+            "int[]"
+          ],
+          "count": 188,
+          "pct_of_examined": 13.967310549777118,
+          "shallow": 485040,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread",
+            "scala.concurrent.stm.ccstm.InTxnImpl",
+            "int[]"
+          ],
+          "count": 68,
+          "pct_of_examined": 5.052005943536404,
+          "root_type": "Thread",
+          "shallow": 175440,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 26,
+      "examined": 1346,
+      "instances": 1346,
+      "pretty_class": "int[]",
+      "shallow": 896960
+    },
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.lang.String"
+          ],
+          "count": 9406,
+          "pct_of_examined": 40.31546011744032,
+          "shallow": 225744,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.lang.String"
+          ],
+          "count": 3956,
+          "pct_of_examined": 16.955981312416956,
+          "shallow": 94944,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Class",
+            "java.lang.String"
+          ],
+          "count": 1710,
+          "pct_of_examined": 7.329304359007329,
+          "root_type": "Sticky Class",
+          "shallow": 41040,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node×",
+            "java.lang.String"
+          ],
+          "count": 1513,
+          "pct_of_examined": 6.484934207706485,
+          "shallow": 36312,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Thread",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.lang.String"
+          ],
+          "count": 1249,
+          "pct_of_examined": 5.353392482105353,
+          "root_type": "Thread",
+          "shallow": 29976,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 119,
+      "examined": 23331,
+      "instances": 23331,
+      "pretty_class": "java.lang.String",
+      "shallow": 559944
+    },
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.util.jar.Attributes",
+            "java.util.LinkedHashMap"
+          ],
+          "count": 3956,
+          "pct_of_examined": 71.70563712162406,
+          "shallow": 253184,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node×",
+            "java.util.jar.Attributes",
+            "java.util.LinkedHashMap"
+          ],
+          "count": 1513,
+          "pct_of_examined": 27.42432481421062,
+          "shallow": 96832,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Thread",
+            "org.renaissance.core.ModuleLoader",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.util.LinkedHashSet",
+            "java.util.LinkedHashMap"
+          ],
+          "count": 14,
+          "pct_of_examined": 0.2537611020482146,
+          "root_type": "Thread",
+          "shallow": 896,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Thread",
+            "org.renaissance.core.BenchmarkSuite",
+            "java.util.Optional",
+            "org.renaissance.core.ModuleLoader",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.util.LinkedHashSet",
+            "java.util.LinkedHashMap"
+          ],
+          "count": 14,
+          "pct_of_examined": 0.2537611020482146,
+          "root_type": "Thread",
+          "shallow": 896,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.jar.Attributes",
+            "java.util.LinkedHashMap"
+          ],
+          "count": 8,
+          "pct_of_examined": 0.1450063440275512,
+          "shallow": 512,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 11,
+      "examined": 5517,
+      "instances": 5517,
+      "pretty_class": "java.util.LinkedHashMap",
+      "shallow": 353088
+    },
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node"
+          ],
+          "count": 3956,
+          "pct_of_examined": 40.05670311867153,
+          "shallow": 126592,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node×"
+          ],
+          "count": 1513,
+          "pct_of_examined": 15.319967598217902,
+          "shallow": 48416,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Thread",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node"
+          ],
+          "count": 639,
+          "pct_of_examined": 6.4702308626974485,
+          "root_type": "Thread",
+          "shallow": 20448,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Class",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node"
+          ],
+          "count": 577,
+          "pct_of_examined": 5.8424463345484,
+          "root_type": "Sticky Class",
+          "shallow": 18464,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Class",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "sun.text.resources.cldr.FormatData",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node"
+          ],
+          "count": 470,
+          "pct_of_examined": 4.759011745646011,
+          "root_type": "Sticky Class",
+          "shallow": 15040,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 57,
+      "examined": 9876,
+      "instances": 9876,
+      "pretty_class": "java.util.HashMap$Node",
+      "shallow": 316032
+    },
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.lang.Class",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "java.util.concurrent.ConcurrentHashMap$Node"
+          ],
+          "count": 968,
+          "pct_of_examined": 13.519553072625698,
+          "root_type": "Sticky Class",
+          "shallow": 30976,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.net.URLClassLoader",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "java.util.concurrent.ConcurrentHashMap$Node"
+          ],
+          "count": 960,
+          "pct_of_examined": 13.40782122905028,
+          "shallow": 30720,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "jdk.internal.loader.ClassLoaders$AppClassLoader",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "java.util.concurrent.ConcurrentHashMap$Node"
+          ],
+          "count": 790,
+          "pct_of_examined": 11.033519553072626,
+          "shallow": 25280,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "jdk.internal.loader.ClassLoaders$PlatformClassLoader",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "java.util.concurrent.ConcurrentHashMap$Node"
+          ],
+          "count": 698,
+          "pct_of_examined": 9.748603351955309,
+          "shallow": 22336,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentHashMap$Node[]",
+            "java.util.concurrent.ConcurrentHashMap$Node"
+          ],
+          "count": 639,
+          "pct_of_examined": 8.924581005586592,
+          "shallow": 20448,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 58,
+      "examined": 7160,
+      "instances": 7160,
+      "pretty_class": "java.util.concurrent.ConcurrentHashMap$Node",
+      "shallow": 229120
+    },
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.util.jar.Attributes"
+          ],
+          "count": 3956,
+          "pct_of_examined": 72.2293226218733,
+          "shallow": 63296,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node×",
+            "java.util.jar.Attributes"
+          ],
+          "count": 1513,
+          "pct_of_examined": 27.62461201387621,
+          "shallow": 24208,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.jar.Attributes"
+          ],
+          "count": 8,
+          "pct_of_examined": 0.1460653642505021,
+          "shallow": 128,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 3,
+      "examined": 5477,
+      "instances": 5477,
+      "pretty_class": "java.util.jar.Attributes",
+      "shallow": 87632
+    },
+    {
+      "clusters": [
+        {
+          "chain": [
+            "java.lang.Thread",
+            "org.renaissance.core.ModuleLoader",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.util.LinkedHashSet",
+            "java.util.LinkedHashMap",
+            "java.util.LinkedHashMap$Entry"
+          ],
+          "count": 362,
+          "pct_of_examined": 30.191826522101753,
+          "root_type": "Thread",
+          "shallow": 14480,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Thread",
+            "org.renaissance.core.BenchmarkSuite",
+            "java.util.Optional",
+            "org.renaissance.core.ModuleLoader",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node",
+            "java.util.LinkedHashSet",
+            "java.util.LinkedHashMap",
+            "java.util.LinkedHashMap$Entry"
+          ],
+          "count": 362,
+          "pct_of_examined": 30.191826522101753,
+          "root_type": "Thread",
+          "shallow": 14480,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Thread",
+            "org.renaissance.core.ModuleLoader",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node×",
+            "java.util.LinkedHashSet",
+            "java.util.LinkedHashMap",
+            "java.util.LinkedHashMap$Entry"
+          ],
+          "count": 183,
+          "pct_of_examined": 15.262718932443702,
+          "root_type": "Thread",
+          "shallow": 7320,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.lang.Thread",
+            "org.renaissance.core.BenchmarkSuite",
+            "java.util.Optional",
+            "org.renaissance.core.ModuleLoader",
+            "java.util.HashMap",
+            "java.util.HashMap$Node[]",
+            "java.util.HashMap$Node×",
+            "java.util.LinkedHashSet",
+            "java.util.LinkedHashMap",
+            "java.util.LinkedHashMap$Entry"
+          ],
+          "count": 183,
+          "pct_of_examined": 15.262718932443702,
+          "root_type": "Thread",
+          "shallow": 7320,
+          "truncated": false
+        },
+        {
+          "chain": [
+            "java.util.jar.JarFile",
+            "java.lang.ref.SoftReference",
+            "java.util.jar.Manifest",
+            "java.util.jar.Attributes",
+            "java.util.LinkedHashMap",
+            "java.util.LinkedHashMap$Entry"
+          ],
+          "count": 85,
+          "pct_of_examined": 7.089241034195163,
+          "shallow": 3400,
+          "truncated": false
+        }
+      ],
+      "distinct_chains": 8,
+      "examined": 1199,
+      "instances": 1199,
+      "pretty_class": "java.util.LinkedHashMap$Entry",
+      "shallow": 47960
+    }
+  ],
   "references": {
     "phantom": {
       "kind": "Phantom",
