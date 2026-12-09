@@ -77,6 +77,44 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy --all-targets --features native -- -D warnings
 
+  # Library unit tests (~1,650), in parallel with build-test: compiling the
+  # library in test mode is a full crate compile of its own, so splitting it
+  # off halves build-test's compile work.
+  unit-tests:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+
+      # build.rs bundles web/ (esbuild), so node/npm are needed to compile.
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install mold linker
+        run: sudo apt-get install -y mold
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Library unit tests
+        run: cargo nextest run --cargo-profile ci --features native --lib
+
   build-test:
     needs: changes
     if: needs.changes.outputs.rust == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -124,8 +162,11 @@ jobs:
       # (46 min compiling vs 2.4 min running); `fast` (opt-level 3) still spent
       # ~30 min compiling the crate four times. Shipped binaries are built in
       # build-release, not here.
-      - name: Test (unit + integration + parity)
-        run: cargo nextest run --cargo-profile ci --features native
+      # Binary + integration tests only: the library's unit tests run in the
+      # parallel unit-tests job, so this job compiles the library once (not
+      # also in test mode).
+      - name: Test (integration + parity + binary)
+        run: cargo nextest run --cargo-profile ci --features native --bins --test '*'
 
       - name: Smoke test — heap docs (no dump required)
         run: |
@@ -470,8 +511,8 @@ jobs:
 
   # Tagged release: publish archives to the Release for the pushed tag.
   release-tag:
-    needs: [build-release, build-test, lint]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.lint.result == 'success'
+    needs: [build-release, build-test, unit-tests, lint]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.unit-tests.result == 'success' && needs.lint.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -708,8 +749,8 @@ jobs:
 
   # Main push / manual: replace the single rolling `nightly` pre-release.
   release-nightly:
-    needs: [build-release, build-test, lint]
-    if: ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.lint.result == 'success'
+    needs: [build-release, build-test, unit-tests, lint]
+    if: ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch') && needs.build-release.result == 'success' && needs.build-test.result == 'success' && needs.unit-tests.result == 'success' && needs.lint.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

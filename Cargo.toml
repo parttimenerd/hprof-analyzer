@@ -133,6 +133,10 @@ ptr_arg = "allow"
 collapsible_if = "allow"
 too_many_arguments = "allow"
 redundant_closure_call = "allow"
+# `let mut o = Options::default(); o.x = ..` is the idiom for AnalyzeOptions in
+# tests; the lint only started firing once main.rs used the library (all
+# AnalyzeOptions fields public).
+field_reassign_with_default = "allow"
 
 # ── Dev profile: optimise for compile speed ──────────────────────────────
 # After the first build, deps are cached at opt-level=2 and only your code
@@ -176,9 +180,8 @@ panic = "abort"
 # fast); no debuginfo keeps links quick and the cache small.
 [profile.ci]
 inherits = "dev"
-# opt-level 1: at 0 the 3957 tests took 10.1 min on CI (2.4 min at opt-level
-# 3); level 1 recovers most of that runtime for much less compile cost than 3.
-opt-level = 1
+# opt-level 0: measured on CI, opt-level 1 made the crate compile 9 min slower
+# (32m45 vs 23m45) for a smaller test-runtime gain.
 debug = false
 incremental = false
 
