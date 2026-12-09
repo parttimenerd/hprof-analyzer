@@ -172,11 +172,13 @@ jobs:
           HPROF_JSON: /tmp/smoke-report.json
         run: npx playwright test report-smoke.spec.ts histogram-grouping.spec.ts report-sections.spec.ts
 
-      - name: Run click sweep (5-minute budget)
+      # The sweep runs for exactly its budget, so the budget is pure wall time
+      # on build-test's critical path (was 300 s).
+      - name: Run click sweep (2-minute budget)
         working-directory: tests/playwright
         env:
           HPROF_HTML: /tmp/smoke-report.html
-        run: npx ts-node click-sweep.ts --budget 300
+        run: npx ts-node click-sweep.ts --budget 120
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v7
