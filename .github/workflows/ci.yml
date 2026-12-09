@@ -314,12 +314,20 @@ jobs:
           cp target/x86_64-unknown-linux-gnu/release/hprof-redact   "$staging/"
           cp LICENSE README.md "$staging/"
           tar czf "$staging.tar.gz" "$staging"
+          # Standalone hprof-redact (small; meant to run where the dump lives).
+          rstaging="hprof-redact-x86_64-unknown-linux-gnu"
+          mkdir "$rstaging"
+          cp target/x86_64-unknown-linux-gnu/release/hprof-redact "$rstaging/"
+          cp LICENSE "$rstaging/"
+          tar czf "$rstaging.tar.gz" "$rstaging"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: x86_64-unknown-linux-gnu
-          path: hprof-analyzer-x86_64-unknown-linux-gnu.tar.gz
+          path: |
+            hprof-analyzer-x86_64-unknown-linux-gnu.tar.gz
+            hprof-redact-x86_64-unknown-linux-gnu.tar.gz
 
   # Build release binaries for all non-linux-gnu targets.
   build-release:
@@ -401,6 +409,12 @@ jobs:
           cp LICENSE README.md "$staging/"
           tar czf "$staging.tar.gz" "$staging"
           echo "ASSET=$staging.tar.gz" >> "$GITHUB_ENV"
+          rstaging="hprof-redact-${{ matrix.target }}"
+          mkdir "$rstaging"
+          cp "target/${{ matrix.target }}/release/hprof-redact" "$rstaging/"
+          cp LICENSE "$rstaging/"
+          tar czf "$rstaging.tar.gz" "$rstaging"
+          echo "ASSET_REDACT=$rstaging.tar.gz" >> "$GITHUB_ENV"
 
       - name: Package (windows)
         if: matrix.archive == 'zip'
@@ -413,12 +427,20 @@ jobs:
           cp LICENSE README.md "$staging/"
           7z a "$staging.zip" "$staging"
           echo "ASSET=$staging.zip" >> "$GITHUB_ENV"
+          rstaging="hprof-redact-${{ matrix.target }}"
+          mkdir "$rstaging"
+          cp "target/${{ matrix.target }}/release/hprof-redact.exe" "$rstaging/"
+          cp LICENSE "$rstaging/"
+          7z a "$rstaging.zip" "$rstaging"
+          echo "ASSET_REDACT=$rstaging.zip" >> "$GITHUB_ENV"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          path: ${{ env.ASSET }}
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET_REDACT }}
 
   # Tagged release: publish archives to the Release for the pushed tag.
   release-tag:
@@ -569,7 +591,7 @@ jobs:
             end
 
             def install
-              bin.install "hprof-analyzer"
+              bin.install "hprof-analyzer", "hprof-redact"
             end
 
             def caveats
@@ -640,6 +662,7 @@ jobs:
             depends_on arch: :arm64
 
             binary "hprof-analyzer-aarch64-apple-darwin/hprof-analyzer"
+            binary "hprof-analyzer-aarch64-apple-darwin/hprof-redact"
 
             caveats do
               "Uninstall the stable hprof-analyzer formula first if both are needed on the same box: `brew uninstall hprof-analyzer`"
@@ -693,32 +716,34 @@ jobs:
             ```sh
             hprof-analyzer update nightly
             ```
-            (Homebrew installs defer to the tap: `brew upgrade hprof-analyzer-nightly`.)
+            (Homebrew installs defer to the tap: `brew upgrade --cask hprof-analyzer@nightly`.)
 
             **First install** — pick your platform below, then use `hprof-analyzer update nightly` to stay current.
 
             **Linux x86_64 (glibc)**
             ```sh
             curl -L https://github.com/parttimenerd/hprof-analyzer/releases/download/nightly/hprof-analyzer-x86_64-unknown-linux-gnu.tar.gz | tar xz
-            sudo mv hprof-analyzer-x86_64-unknown-linux-gnu/hprof-analyzer /usr/local/bin/
+            sudo mv hprof-analyzer-x86_64-unknown-linux-gnu/hprof-analyzer hprof-analyzer-x86_64-unknown-linux-gnu/hprof-redact /usr/local/bin/
             ```
 
             **Linux x86_64 (static musl — minimal containers, older distros)**
             ```sh
             curl -L https://github.com/parttimenerd/hprof-analyzer/releases/download/nightly/hprof-analyzer-x86_64-unknown-linux-musl.tar.gz | tar xz
-            sudo mv hprof-analyzer-x86_64-unknown-linux-musl/hprof-analyzer /usr/local/bin/
+            sudo mv hprof-analyzer-x86_64-unknown-linux-musl/hprof-analyzer hprof-analyzer-x86_64-unknown-linux-musl/hprof-redact /usr/local/bin/
             ```
 
             **Linux aarch64 (glibc)**
             ```sh
             curl -L https://github.com/parttimenerd/hprof-analyzer/releases/download/nightly/hprof-analyzer-aarch64-unknown-linux-gnu.tar.gz | tar xz
-            sudo mv hprof-analyzer-aarch64-unknown-linux-gnu/hprof-analyzer /usr/local/bin/
+            sudo mv hprof-analyzer-aarch64-unknown-linux-gnu/hprof-analyzer hprof-analyzer-aarch64-unknown-linux-gnu/hprof-redact /usr/local/bin/
             ```
 
             **macOS (Apple Silicon)**
             ```sh
             curl -L https://github.com/parttimenerd/hprof-analyzer/releases/download/nightly/hprof-analyzer-aarch64-apple-darwin.tar.gz | tar xz
-            sudo mv hprof-analyzer-aarch64-apple-darwin/hprof-analyzer /usr/local/bin/
+            sudo mv hprof-analyzer-aarch64-apple-darwin/hprof-analyzer hprof-analyzer-aarch64-apple-darwin/hprof-redact /usr/local/bin/
             ```
 
-            **Windows x86_64** — download [`hprof-analyzer-x86_64-pc-windows-msvc.zip`](https://github.com/parttimenerd/hprof-analyzer/releases/download/nightly/hprof-analyzer-x86_64-pc-windows-msvc.zip) and place `hprof-analyzer.exe` on your `PATH`.
+            **Windows x86_64** — download [`hprof-analyzer-x86_64-pc-windows-msvc.zip`](https://github.com/parttimenerd/hprof-analyzer/releases/download/nightly/hprof-analyzer-x86_64-pc-windows-msvc.zip) and place `hprof-analyzer.exe` and `hprof-redact.exe` on your `PATH`.
+
+            **Only `hprof-redact`** (redact a dump on the machine where it lives, before sharing it): download `hprof-redact-<target>.tar.gz` / `.zip` from the assets below; it contains just the small standalone binary.
