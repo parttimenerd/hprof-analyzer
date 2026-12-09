@@ -195,3 +195,17 @@ opt-level = 2
 [profile.release.package.hprof-redact]
 opt-level = "z"
 strip = true
+
+# Profile the release CI builds hprof-redact with. LTO and codegen units are
+# pinned here so the nightly's CARGO_PROFILE_RELEASE_LTO=thin /
+# CODEGEN_UNITS=16 overrides (which only target `release`) don't apply: thin
+# LTO made the binary 19% larger (403 -> 477 KB on aarch64-apple-darwin).
+[profile.redact]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.redact.package.hprof-redact]
+opt-level = "z"
