@@ -605,9 +605,11 @@ const SAMPLE_DUMPS = [
 // Redact the selected file in-memory via WASM and trigger a browser download.
 async function runRedact(file) {
   const statusEl = document.getElementById('wasm-load-status');
-  statusEl.textContent = 'Reading file…';
-  statusEl.style.display = '';
+  const mode = await _askRedactMode(file);
+  if (!mode) return;
 
+  statusEl.textContent = `Reading ${file.name}…`;
+  statusEl.style.display = '';
   let bytes;
   try {
     bytes = new Uint8Array(await file.arrayBuffer());
@@ -616,76 +618,20 @@ async function runRedact(file) {
     return;
   }
 
-  // Ask user which mode to use via a small inline prompt overlay.
-  const mode = await new Promise(resolve => {
-    const overlay = document.createElement('div');
-    overlay.style.cssText =
-      'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;' +
-      'justify-content:center;z-index:9999;font-family:inherit';
-    overlay.innerHTML = `
-      <div style="background:#1a1a2e;border:1px solid #444;border-radius:10px;padding:28px 32px;
-                  max-width:420px;width:90%;color:#e8e8f0;box-shadow:0 8px 32px rgba(0,0,0,.6)">
-        <h3 style="margin:0 0 8px;font-size:1.1rem">Choose redaction depth</h3>
-        <p style="margin:0 0 20px;font-size:.85rem;color:#aaa;line-height:1.5">
-          Both modes zero all primitive array elements
-          (<code>byte[]</code>, <code>int[]</code>, <code>long[]</code>, …).
-        </p>
-        <label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:14px;cursor:pointer">
-          <input type="radio" name="redact-mode" value="lean" checked style="margin-top:3px">
-          <span>
-            <strong>Lean</strong> <span style="color:#aaa;font-size:.82rem">(default, faster)</span><br>
-            <span style="font-size:.82rem;color:#bbb">Single pass. Arrays zeroed. Instance scalar fields left intact.</span>
-          </span>
-        </label>
-        <label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:22px;cursor:pointer">
-          <input type="radio" name="redact-mode" value="complete" style="margin-top:3px">
-          <span>
-            <strong>Complete</strong> <span style="color:#aaa;font-size:.82rem">(two-pass)</span><br>
-            <span style="font-size:.82rem;color:#bbb">Also zeros int/long/… scalar fields on objects and static fields.</span>
-          </span>
-        </label>
-        <div style="display:flex;gap:10px;justify-content:flex-end">
-          <button id="redact-cancel"
-            style="padding:7px 18px;background:#333;color:#ccc;border:1px solid #555;
-                   border-radius:6px;cursor:pointer;font-size:.9rem">Cancel</button>
-          <button id="redact-ok"
-            style="padding:7px 18px;background:#5a8dee;color:#fff;border:none;
-                   border-radius:6px;cursor:pointer;font-size:.9rem">Redact</button>
-        </div>
-      </div>`;
-    document.body.appendChild(overlay);
-    overlay.querySelector('#redact-ok').onclick = () => {
-      const sel = overlay.querySelector('input[name="redact-mode"]:checked');
-      document.body.removeChild(overlay);
-      resolve(sel ? sel.value : 'lean');
-    };
-    overlay.querySelector('#redact-cancel').onclick = () => {
-      document.body.removeChild(overlay);
-      resolve(null);
-    };
-  });
-
-  if (!mode) {
-    statusEl.style.display = 'none';
-    return;
-  }
-
-  statusEl.textContent = mode === 'complete' ? 'Redacting (pass 1)…' : 'Redacting…';
+  // Redaction runs synchronously in WASM; give the browser a frame to paint
+  // the status first, or the page just freezes without feedback.
+  statusEl.textContent = mode === 'complete' ? 'Redacting (complete, two passes)…' : 'Redacting…';
+  await new Promise(r => setTimeout(r, 30));
   let result;
   try {
-    result = await new Promise((resolve, reject) => {
-      try {
-        const out = activeHprof.redact_with_progress(bytes, file.name, mode, (phase, frac) => {
-          statusEl.textContent = `Redacting (${phase} ${Math.round(frac * 100)}%)…`;
-        });
-        resolve(out);
-      } catch (e) {
-        reject(e);
-      }
+    result = activeHprof.redact_with_progress(bytes, file.name, mode, (phase, frac) => {
+      statusEl.textContent = `Redacting (${phase} ${Math.round(frac * 100)}%)…`;
     });
   } catch (e) {
     statusEl.textContent = `Redaction failed: ${e}`;
     return;
+  } finally {
+    bytes = null;
   }
 
   // Derive output filename: strip extensions, add -redacted.hprof
@@ -702,7 +648,71 @@ async function runRedact(file) {
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 
-  statusEl.textContent = `Redacted file downloaded as ${outName}`;
+  statusEl.textContent =
+    `Redacted (${mode}) — downloaded ${outName} (${(result.length / 1024 / 1024).toFixed(1)} MB).`;
+}
+
+// Redaction-depth dialog. Resolves 'lean', 'complete', or null (cancelled).
+// Wording follows `hprof-analyzer redact --help`, including what is NOT removed.
+function _askRedactMode(file) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.id = 'redact-dialog';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'redact-dialog-title');
+    overlay.innerHTML = `
+      <div class="redact-dialog-inner">
+        <h3 id="redact-dialog-title">Redact ${escHtml(file.name)}</h3>
+        <p class="redact-dialog-lead">
+          Zeros data values so the dump can be shared for diagnosing a memory issue.
+          Everything runs in your browser; the file is not uploaded.
+        </p>
+        <label class="redact-option">
+          <input type="radio" name="redact-mode" value="lean" checked>
+          <span>
+            <strong>Lean</strong> <span class="redact-tag">default, one pass</span><br>
+            Zeros all primitive arrays (<code>byte[]</code>, <code>char[]</code>, <code>int[]</code>, …,
+            so String contents too) and static primitive fields.
+            Instance scalar fields and the JVM symbol table stay.
+          </span>
+        </label>
+        <label class="redact-option">
+          <input type="radio" name="redact-mode" value="complete">
+          <span>
+            <strong>Complete</strong> <span class="redact-tag">two passes</span><br>
+            Also zeros scalar instance fields and non-structural symbol-table
+            strings (annotation values such as <code>@Value("…")</code>, config keys).
+          </span>
+        </label>
+        <p class="redact-warning">
+          <strong>Always kept:</strong> class, field, method and thread names, and the
+          object graph. The result can still reveal the application's structure:
+          fine for colleagues or vendors, not for publishing.
+        </p>
+        <div class="redact-actions">
+          <button type="button" id="redact-cancel" class="redact-btn-secondary">Cancel</button>
+          <button type="button" id="redact-ok">Redact &amp; download</button>
+        </div>
+      </div>`;
+    const done = value => {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); done(null); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    overlay.addEventListener('click', e => { if (e.target === overlay) done(null); });
+    overlay.querySelector('#redact-cancel').onclick = () => done(null);
+    overlay.querySelector('#redact-ok').onclick = () => {
+      const sel = overlay.querySelector('input[name="redact-mode"]:checked');
+      done(sel ? sel.value : 'lean');
+    };
+    document.body.appendChild(overlay);
+    overlay.querySelector('#redact-ok').focus();
+  });
 }
 
 // Fetch a sample fixture by URL and open a mode-selection popup

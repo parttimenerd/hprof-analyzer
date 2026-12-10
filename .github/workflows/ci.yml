@@ -397,7 +397,10 @@ jobs:
   # WASM browser shell): click a sample dump, run Analysis, expect a
   # populated report. Deploy waits for it, so a broken page is not published.
   browser-shell:
-    needs: pages-wasm
+    # build-test supplies the CLI for the byte-for-byte redact comparison; it is
+    # skipped on docs-only pushes, so run whenever pages-wasm succeeded.
+    needs: [pages-wasm, build-test]
+    if: ${{ !cancelled() && needs.pages-wasm.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -414,6 +417,13 @@ jobs:
           name: pages-wasm
           path: docs
 
+      - name: Download CLI binary (for the redact comparison)
+        if: needs.build-test.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: hprof-analyzer-linux
+          path: cli
+
       - name: Install Playwright dependencies
         working-directory: tests/playwright
         run: npm install
@@ -422,11 +432,16 @@ jobs:
         working-directory: tests/playwright
         run: npx playwright install --with-deps chromium
 
-      - name: Sample dump analysis in the browser shell
+      - name: Sample analysis and redaction in the browser shell
         working-directory: tests/playwright
         env:
           HPROF_SHELL_HTML: ${{ github.workspace }}/docs/index.html
-        run: npx playwright test browser-sample-analysis.spec.ts
+        run: |
+          if [ -f ../../cli/hprof-analyzer ]; then
+            chmod +x ../../cli/hprof-analyzer
+            export HPROF_BIN=$GITHUB_WORKSPACE/cli/hprof-analyzer
+          fi
+          npx playwright test browser-sample-analysis.spec.ts browser-redact.spec.ts
 
   deploy:
     needs: [changes, build-test, pages-wasm, browser-shell]

@@ -1238,3 +1238,30 @@ th.rpt-sort-desc::after { content: ' ↓'; opacity: .8; font-size: .75em; }
   color: var(--fg); font-size: .9rem; transition: border-color .15s, box-shadow .15s;
 }
 .mode-btn-compact:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+
+/* ── Redact dialog (runRedact) ──────────────────────────────────────────────── */
+#redact-dialog {
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(0, 0, 0, .45);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.redact-dialog-inner {
+  background: var(--bg); color: var(--fg);
+  border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, .25);
+  padding: 24px 28px; max-width: 480px; width: 100%;
+  font-size: .88rem; line-height: 1.5;
+}
+.redact-dialog-inner h3 { margin: 0 0 6px; font-size: 1.1rem; overflow-wrap: anywhere; }
+.redact-dialog-inner code { background: var(--bg2); padding: 0 4px; border-radius: 3px; font-size: .8rem; }
+.redact-dialog-lead { margin: 0 0 16px; color: var(--muted); }
+.redact-option { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 12px; cursor: pointer; color: var(--fg); }
+.redact-option input { margin-top: 4px; }
+.redact-tag { color: var(--muted); font-size: .8rem; }
+.redact-warning {
+  margin: 14px 0 18px; padding: 8px 12px; border-radius: 8px;
+  background: var(--bg2); border-left: 3px solid #d97706; color: var(--fg); font-size: .82rem;
+}
+.redact-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.redact-btn-secondary { background: var(--bg2); color: var(--fg); border: 1px solid var(--border); }
+.redact-btn-secondary:hover { background: var(--border); }
