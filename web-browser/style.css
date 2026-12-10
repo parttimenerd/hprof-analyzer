@@ -899,6 +899,22 @@ button:hover { background: var(--accent-hover); }
   margin: 0 auto;
   width: 100%;
 }
+/* Full HTML report shown inline (renderHtmlReportInline): the frame fills the
+   screen below the top bar and scrolls itself. */
+#report-container.report-framed {
+  padding: 0;
+  max-width: none;
+  overflow: hidden;
+}
+#report-container.report-framed #report-message { display: none; }
+/* The framed report has its own toolbar (with the shell's navigation). */
+#report-screen.report-framed #report-topbar { display: none; }
+#report-frame {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: var(--bg, #fff);
+}
 #report-message {
   color: var(--muted);
   font-size: 1rem;

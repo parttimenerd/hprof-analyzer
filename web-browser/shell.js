@@ -1193,14 +1193,14 @@ async function loadWasmSessionWithReport(file, opts = {}) {
     wasmSession.run_full_analysis_with_options_and_progress(
       !!(opts.findDuplicates), !!(opts.collections), onAnalPhase);
     _etaRecord('dominator', domEtaMs, performance.now() - tDom0);
-    // showReport() renders the report object; the HTML version is only for
-    // the "Full Report" / "Download" buttons.
-    const report = JSON.parse(wasmSession.get_report_json());
+    // The same self-contained HTML report that "Full Report" opens; shown
+    // inline in a frame so both views are identical.
+    const reportHtml = wasmSession.get_report_html();
     setStage('Opening report…', 92);
     await new Promise(r => setTimeout(r, 16));
     hasRetained = true;
     classNames = JSON.parse(wasmSession.class_names());
-    showReport(report, file.name);
+    showReport(reportHtml, file.name);
   } catch (e) {
     msg.innerHTML = _errorHtml('Analysis', file.name, e);
   }
@@ -1473,6 +1473,7 @@ function openReportTab(html) {
 
 function renderWasmReport(report, fileName) {
   const container = document.getElementById('report-container');
+  container.classList.remove('report-framed');
   // Remove all children except report-message, then clear its text
   while (container.lastChild && container.lastChild.id !== 'report-message') {
     container.removeChild(container.lastChild);
@@ -1899,12 +1900,48 @@ function updateReportTopbar() {
   if (openBtn) openBtn.style.display = hasReport ? '' : 'none';
 }
 
+// Show the full HTML report (the document "Full Report" opens) inside the
+// report screen. A blob: URL keeps the report's own styles, scripts, theme
+// and #section links isolated from the shell page.
+let _inlineReportUrl = null;
+function renderHtmlReportInline(html) {
+  const container = document.getElementById('report-container');
+  for (const el of [...container.children]) if (el.id !== 'report-message') el.remove();
+  const msg = document.getElementById('report-message');
+  if (msg) msg.textContent = '';
+  if (_inlineReportUrl) URL.revokeObjectURL(_inlineReportUrl);
+  // Embedded mode: the report shows its own "New file / OQL Shell / New tab"
+  // bar wired to the shell, so the shell's top bar is hidden (one toolbar).
+  // The hooks are defined only inside a frame: "Save HTML" serialises the
+  // page, and a saved report opened on its own must not show them.
+  const hooks = '<script>if (window.parent !== window) {' +
+    'window.__hprofGoBack = function () { parent.__hprofGoBack(); };' +
+    'window.__hprofGoShell = function () { parent.__hprofGoShell(); };' +
+    'window.__hprofOpenTab = function () { parent.__hprofOpenTab(); };' +
+    '}</script>';
+  const withHooks = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, m => m + hooks) : hooks + html;
+  _inlineReportUrl = URL.createObjectURL(new Blob([withHooks], { type: 'text/html' }));
+  const frame = document.createElement('iframe');
+  frame.id = 'report-frame';
+  frame.title = 'Heap dump report';
+  frame.src = _inlineReportUrl;
+  container.classList.add('report-framed');
+  container.appendChild(frame);
+}
+
 function showReport(report, fileName) {
   prevScreen = wasmSession ? 'shell-screen' : (serverUrl ? 'shell-screen' : null);
   // Expose nav callbacks so the embedded React report can show its own topbar.
   window.__hprofGoBack = () => document.getElementById('btn-new-file').click();
   window.__hprofGoShell = () => document.getElementById('btn-to-shell').click();
-  renderWasmReport(report, fileName);
+  window.__hprofOpenTab = () => document.getElementById('btn-open-report').click();
+  // A string is the self-contained HTML report (WASM session): show it as is.
+  // An object is a report JSON (remote server mode), rendered by the
+  // lightweight renderer below.
+  const framed = typeof report === 'string';
+  if (framed) renderHtmlReportInline(report);
+  else renderWasmReport(report, fileName);
+  document.getElementById('report-screen').classList.toggle('report-framed', framed);
   showScreen('report-screen');
   updateReportTopbar();
 }
@@ -1915,6 +1952,7 @@ document.getElementById('btn-new-file').addEventListener('click', () => {
   prevScreen = null;
   window.__hprofGoBack = undefined;
   window.__hprofGoShell = undefined;
+  window.__hprofOpenTab = undefined;
   showScreen('upload-screen');
 });
 

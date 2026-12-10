@@ -14092,6 +14092,9 @@ export default function App({ report: originalReport }: { report: Report }) {
           <button className="wasm-nav-btn" onClick={() => (window as any).__hprofGoBack?.()}>↩ New file</button>
           <span className="wasm-nav-sep">|</span>
           <button className="wasm-nav-btn wasm-nav-btn-accent" onClick={() => (window as any).__hprofGoShell?.()}>⌨ OQL Shell</button>
+          {!!(window as any).__hprofOpenTab && (
+            <button className="wasm-nav-btn" title="Open this report in a new browser tab" onClick={() => (window as any).__hprofOpenTab?.()}>⧉ New tab</button>
+          )}
           <span className="wasm-nav-title">{report.overview?.source_name ?? ""}</span>
         </div>
       )}

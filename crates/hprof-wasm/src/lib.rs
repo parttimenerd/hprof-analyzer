@@ -104,8 +104,6 @@ pub struct HprofSession {
     retained_c: Option<hprof_analyzer::cvec::CompressedU64>,
     cache: Option<hprof_analyzer::query::run::ReplCache>,
     cached_report_html: Option<String>,
-    /// The same report as JSON, for the inline viewer (`get_report_json()`).
-    cached_report_json: Option<String>,
     exploration: Option<ExplorationHolder>,
     /// Cached attribution map from `find_secrets_prepare()`.
     cached_attribution: Option<std::collections::HashMap<u32, Vec<(String, String)>>>,
@@ -204,7 +202,6 @@ impl HprofSession {
             retained_c: None,
             cache: Some(cache),
             cached_report_html: None,
-            cached_report_json: None,
             exploration: None,
             cached_attribution: None,
             cached_string_values: None,
@@ -371,7 +368,6 @@ impl HprofSession {
         };
         if let Ok(json) = serde_json::to_string(&report) {
             self.cached_report_html = Some(hprof_analyzer::render_report_html(&source_name, &json));
-            self.cached_report_json = Some(json);
         }
         Ok(())
     }
@@ -380,13 +376,6 @@ impl HprofSession {
     /// Returns an empty string if `run_full_analysis()` has not been called.
     pub fn get_report_html(&self) -> String {
         self.cached_report_html.clone().unwrap_or_default()
-    }
-
-    /// Return the cached report generated during `run_full_analysis()` as
-    /// JSON (what the shell's inline report view renders). Returns an empty
-    /// string if `run_full_analysis()` has not been called.
-    pub fn get_report_json(&self) -> String {
-        self.cached_report_json.clone().unwrap_or_default()
     }
 
     /// Run the full analysis pipeline and return the report as a JSON string.
@@ -544,7 +533,6 @@ impl HprofSession {
             retained_c: None,
             cache: Some(cache),
             cached_report_html: None,
-            cached_report_json: None,
             exploration: None,
             cached_attribution: None,
             cached_string_values: None,
@@ -596,7 +584,6 @@ impl HprofSession {
         };
         if let Ok(json) = serde_json::to_string(&report) {
             self.cached_report_html = Some(hprof_analyzer::render_report_html(&source_name, &json));
-            self.cached_report_json = Some(json);
         }
         Ok(())
     }

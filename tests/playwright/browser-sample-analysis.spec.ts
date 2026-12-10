@@ -5,8 +5,9 @@
  *
  *   HPROF_SHELL_HTML=dist/hprof-analyzer-browser.html npx playwright test browser-sample-analysis.spec.ts
  *
- * Regression: the inline report was handed the HTML report string instead of
- * the JSON report object, so every value rendered as 0 (c2c9aa93).
+ * Regressions: the inline report was handed the HTML report string instead of
+ * the JSON report object, so every value rendered as 0 (c2c9aa93); and it was
+ * a separate, simpler renderer that looked different from "Full Report".
  *
  * The page is served with tests/fixtures/ as its samples/ directory, exactly
  * how GitHub Pages serves docs/samples/.
@@ -46,15 +47,13 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
-/** KPI tile value by its label ("Objects", "GC roots", ...). */
-async function kpi(page: import('@playwright/test').Page, label: string): Promise<string> {
-  const tile = page.locator('#report-container .rpt-kpi').filter({
-    has: page.locator('.rpt-kpi-label', { hasText: new RegExp(`^${label}$`) }),
-  });
-  return (await tile.locator('.rpt-kpi-value').innerText()).trim();
+/** "Total Objects" from a report's System Overview summary grid. */
+async function totalObjects(root: import('@playwright/test').Locator): Promise<number> {
+  const dd = root.locator('dl.summary-grid dt', { hasText: /^Total Objects$/ }).locator('xpath=following-sibling::dd[1]');
+  return Number((await dd.innerText()).replace(/[^0-9]/g, ''));
 }
 
-test('sample dump → Analysis shows a populated report', async ({ page }) => {
+test('sample dump → Analysis shows the full report inline, with one toolbar', async ({ page }) => {
   test.setTimeout(240_000);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -65,16 +64,36 @@ test('sample dump → Analysis shows a populated report', async ({ page }) => {
   await expect(page.locator('#mode-buttons')).toBeVisible({ timeout: 60_000 });
   await page.locator('#btn-analyze-report').click();
 
-  await expect(page.locator('#report-screen')).toBeVisible({ timeout: 200_000 });
-  await expect(page.locator('#report-container .rpt-kpi').first()).toBeVisible();
+  // The inline report is the same HTML document "Full Report" opens, in a frame.
+  const frame = page.frameLocator('#report-frame');
+  const overview = frame.locator('#system-overview');
+  await expect(overview).toBeVisible({ timeout: 200_000 });
 
-  // The real dump has thousands of objects and GC roots; 0 means the viewer
-  // got no report data.
-  const objects = Number((await kpi(page, 'Objects')).replace(/,/g, ''));
-  const roots = Number((await kpi(page, 'GC roots')).replace(/,/g, ''));
-  expect(objects, 'Objects tile').toBeGreaterThan(1000);
-  expect(roots, 'GC roots tile').toBeGreaterThan(0);
-  expect(await kpi(page, 'Total reachable heap')).not.toMatch(/^0(\.0)?\s*B$/);
-  await expect(page.locator('#report-container')).toContainText('java.lang.String');
+  // The real dump has thousands of objects; 0 means the viewer got no data.
+  const objects = await totalObjects(overview);
+  expect(objects, 'Total Objects').toBeGreaterThan(1000);
+  await expect(frame.locator('[data-testid="hist-classes"]').first()).toContainText('java.lang.String');
+
+  // One toolbar: the shell's bar is hidden, the report's embedded bar
+  // carries the shell navigation.
+  await expect(page.locator('#report-screen #report-topbar')).toBeHidden();
+  const nav = frame.locator('.wasm-nav-bar');
+  await expect(nav).toBeVisible();
+
+  // "New tab" opens the same report.
+  const [tab] = await Promise.all([
+    page.context().waitForEvent('page'),
+    nav.getByRole('button', { name: /New tab/ }).click(),
+  ]);
+  await tab.waitForSelector('#system-overview', { timeout: 60_000 });
+  expect(await totalObjects(tab.locator('#system-overview'))).toBe(objects);
+  // Opened on its own (not in a frame), the report has no embedded bar.
+  await expect(tab.locator('.wasm-nav-bar')).toHaveCount(0);
+  await tab.close();
+
+  // "OQL Shell" switches the shell to its query screen.
+  await nav.getByRole('button', { name: /OQL Shell/ }).click();
+  await expect(page.locator('#shell-screen')).toBeVisible();
+
   expect(errors).toEqual([]);
 });
