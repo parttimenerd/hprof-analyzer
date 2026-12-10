@@ -1193,12 +1193,14 @@ async function loadWasmSessionWithReport(file, opts = {}) {
     wasmSession.run_full_analysis_with_options_and_progress(
       !!(opts.findDuplicates), !!(opts.collections), onAnalPhase);
     _etaRecord('dominator', domEtaMs, performance.now() - tDom0);
-    const reportHtml = wasmSession.get_report_html();
+    // showReport() renders the report object; the HTML version is only for
+    // the "Full Report" / "Download" buttons.
+    const report = JSON.parse(wasmSession.get_report_json());
     setStage('Opening report…', 92);
     await new Promise(r => setTimeout(r, 16));
     hasRetained = true;
     classNames = JSON.parse(wasmSession.class_names());
-    showReport(reportHtml, file.name);
+    showReport(report, file.name);
   } catch (e) {
     msg.innerHTML = _errorHtml('Analysis', file.name, e);
   }

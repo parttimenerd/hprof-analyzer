@@ -393,11 +393,46 @@ jobs:
             docs/wasm/
           retention-days: 1
 
+  # End-to-end check of the page pages-wasm built (docs/index.html is the
+  # WASM browser shell): click a sample dump, run Analysis, expect a
+  # populated report. Deploy waits for it, so a broken page is not published.
+  browser-shell:
+    needs: pages-wasm
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download WASM pages
+        uses: actions/download-artifact@v8
+        with:
+          name: pages-wasm
+          path: docs
+
+      - name: Install Playwright dependencies
+        working-directory: tests/playwright
+        run: npm install
+
+      - name: Install Playwright browsers
+        working-directory: tests/playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Sample dump analysis in the browser shell
+        working-directory: tests/playwright
+        env:
+          HPROF_SHELL_HTML: ${{ github.workspace }}/docs/index.html
+        run: npx playwright test browser-sample-analysis.spec.ts
+
   deploy:
-    needs: [changes, build-test, pages-wasm]
+    needs: [changes, build-test, pages-wasm, browser-shell]
     # Allow deploy to run even when build-test was skipped (docs-only push).
     # 'skipped' counts as success here; a genuine failure still blocks deploy.
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.pages-wasm.result == 'success' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped')
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.pages-wasm.result == 'success' && needs.browser-shell.result == 'success' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
