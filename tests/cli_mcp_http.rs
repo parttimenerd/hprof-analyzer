@@ -35,19 +35,39 @@ fn start_mcp_http(hprof: &str) -> (Child, u16) {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
 
-    let child = Command::new(BIN)
+    // stderr goes to a file (a pipe nobody reads could fill and block the
+    // child) so a failure to start can say why.
+    let log =
+        std::env::temp_dir().join(format!("hprof-mcp-http-{port}-{}.log", std::process::id()));
+    let mut child = Command::new(BIN)
         .args(["mcp", "--dump", hprof, "--http-port", &port.to_string()])
         .stdin(Stdio::piped()) // keep open: closing it would EOF the MCP loop
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(&log).expect("create mcp stderr log"))
         .spawn()
         .expect("failed to spawn mcp --http-port");
+    let stderr_tail = || {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(30)..].join("\n")
+    };
 
     let url = format!("http://127.0.0.1:{port}/status");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
+        // Fail at once if the server died, instead of polling for 120 s.
+        if let Ok(Some(status)) = child.try_wait() {
+            panic!(
+                "mcp --http-port {port} exited ({status}) before serving; stderr:\n{}",
+                stderr_tail()
+            );
+        }
         if std::time::Instant::now() > deadline {
-            panic!("mcp HTTP server on port {port} did not come up within 120 s");
+            child.kill().ok();
+            panic!(
+                "mcp HTTP server on port {port} did not come up within 120 s; stderr:\n{}",
+                stderr_tail()
+            );
         }
         let ok = Command::new("curl")
             .args(["-s", "--max-time", "1", &url])
@@ -61,6 +81,7 @@ fn start_mcp_http(hprof: &str) -> (Child, u16) {
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+    std::fs::remove_file(&log).ok();
     (child, port)
 }
 
