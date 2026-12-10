@@ -477,6 +477,15 @@ dialog.text-modal::backdrop {
 .report-footer { margin-top: 4rem; padding: 1.5rem 0 2.5rem; border-top: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); text-align: center; }
 .report-footer a { color: var(--accent); text-decoration: none; }
 .report-footer a:hover { text-decoration: underline; }
+/* Browser-shell footer, shown at the end of the report when embedded. */
+.embed-footer { margin-top: 4rem; display: flex; flex-direction: column; align-items: center; gap: 1rem; }
+.embed-install-btn { background: none; border: 1px solid var(--border); color: var(--muted); font-size: 0.84rem; cursor: pointer; border-radius: 999px; padding: 6px 18px; }
+.embed-install-btn:hover { border-color: var(--accent); color: var(--accent); }
+.embed-footer-links { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: center; font-size: 0.8rem; color: var(--muted); }
+.embed-footer-links a { color: var(--accent); text-decoration: none; }
+.embed-footer-links a:hover { opacity: 0.75; }
+.embed-footer-links .sep { opacity: 0.3; }
+.embed-footer + .report-footer { margin-top: 1.5rem; }
 
 /* ── Object Graph Explorer (V3 + V4) ────────────────────────────────────── */
 .obj-explorer { display: flex; gap: 1rem; flex-wrap: wrap; }

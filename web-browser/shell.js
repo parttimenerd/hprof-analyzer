@@ -212,6 +212,9 @@ function _closeSetupModal() {
     const btnClose = document.getElementById('btn-close-setup');
     const footerLink = document.getElementById('footer-setup-link');
     const modal = document.getElementById('setup-modal');
+    // The dialog's markup sits inside #upload-screen; move it to <body> so it
+    // can also open over the report screen (the report's footer opens it).
+    if (modal && modal.parentElement !== document.body) document.body.appendChild(modal);
     if (btnOpen) btnOpen.addEventListener('click', open);
     if (btnClose) btnClose.addEventListener('click', close);
     if (footerLink) footerLink.addEventListener('click', e => { e.preventDefault(); open(); });
@@ -1918,6 +1921,7 @@ function renderHtmlReportInline(html) {
     'window.__hprofGoBack = function () { parent.__hprofGoBack(); };' +
     'window.__hprofGoShell = function () { parent.__hprofGoShell(); };' +
     'window.__hprofOpenTab = function () { parent.__hprofOpenTab(); };' +
+    'window.__hprofOpenSetup = function () { parent.__hprofOpenSetup(); };' +
     '}</script>';
   const withHooks = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, m => m + hooks) : hooks + html;
   _inlineReportUrl = URL.createObjectURL(new Blob([withHooks], { type: 'text/html' }));
@@ -1935,6 +1939,7 @@ function showReport(report, fileName) {
   window.__hprofGoBack = () => document.getElementById('btn-new-file').click();
   window.__hprofGoShell = () => document.getElementById('btn-to-shell').click();
   window.__hprofOpenTab = () => document.getElementById('btn-open-report').click();
+  window.__hprofOpenSetup = () => _openSetupModal();
   // A string is the self-contained HTML report (WASM session): show it as is.
   // An object is a report JSON (remote server mode), rendered by the
   // lightweight renderer below.
@@ -1953,6 +1958,7 @@ document.getElementById('btn-new-file').addEventListener('click', () => {
   window.__hprofGoBack = undefined;
   window.__hprofGoShell = undefined;
   window.__hprofOpenTab = undefined;
+  window.__hprofOpenSetup = undefined;
   showScreen('upload-screen');
 });
 

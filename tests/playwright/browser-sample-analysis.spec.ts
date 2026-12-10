@@ -87,9 +87,20 @@ test('sample dump → Analysis shows the full report inline, with one toolbar', 
   ]);
   await tab.waitForSelector('#system-overview', { timeout: 60_000 });
   expect(await totalObjects(tab.locator('#system-overview'))).toBe(objects);
-  // Opened on its own (not in a frame), the report has no embedded bar.
+  // Opened on its own (not in a frame), the report has no embedded bar or footer.
   await expect(tab.locator('.wasm-nav-bar')).toHaveCount(0);
+  await expect(tab.locator('[data-testid="embed-footer"]')).toHaveCount(0);
   await tab.close();
+
+  // The report ends with the shell's footer; its install button opens the
+  // shell's Setup & Usage dialog over the report.
+  const footer = frame.locator('[data-testid="embed-footer"]');
+  await expect(footer).toContainText('or install it locally');
+  for (const t of ['GitHub', 'MIT License', 'Setup & Usage', 'Theme']) await expect(footer).toContainText(t);
+  await footer.getByRole('button', { name: /install it locally/ }).click();
+  await expect(page.locator('#setup-modal')).toBeVisible();
+  await page.locator('#btn-close-setup').click();
+  await expect(page.locator('#setup-modal')).toBeHidden();
 
   // "OQL Shell" switches the shell to its query screen.
   await nav.getByRole('button', { name: /OQL Shell/ }).click();
