@@ -468,8 +468,19 @@ impl Pass1 {
             ));
         }
         let mut order: Vec<u32> = (0..n as u32).collect();
+        if std::env::var_os("HPROF_TIMING").is_some() {
+            // How sorted the record order already is: number of ascending runs.
+            let runs = 1 + tmp_addrs.windows(2).filter(|w| w[1] < w[0]).count();
+            eprintln!("[timing] pass1 address order: n={n} ascending_runs={runs}");
+        }
         crate::trace::probe("pass1: before order.sort_unstable_by_key");
-        order.sort_unstable_by_key(|&i| tmp_addrs[i as usize]);
+        // Stable merge sort: HPROF writes objects in long ascending address
+        // runs (74 K runs over 514 M objects on the 34 GB reference dump), and
+        // it merges natural runs — O(n log runs) with sequential key reads,
+        // instead of the unstable sort's partitioning with random ones. Needs
+        // n/2 u32 of scratch, below this pass's peak. Equal addresses keep
+        // record order.
+        order.sort_by_key(|&i| tmp_addrs[i as usize]);
         crate::trace::probe("pass1: after order.sort_unstable_by_key");
 
         // Permute all four parallel arrays into address-sorted order in place
