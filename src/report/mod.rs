@@ -352,8 +352,7 @@ mod tests {
         }
         let r = build_model(
             g,
-            dc_off.to_vec(),
-            dc_tgt.to_vec(),
+            crate::retained::DomChildren::compact(dc_off.to_vec(), dc_tgt.to_vec()),
             cap,
             &depth_counts,
             &crate::AnalyzeOptions::default(),
@@ -1207,7 +1206,15 @@ mod tests {
             .filter(|&i| g.idom[i] != u32::MAX)
             .map(|i| g.shallow[i] as u64)
             .sum();
-        let l = build_leak_suspects(&g, &dc_off, &dc_tgt, DOMINATED_CAP, 30, 5000, 20, total_sh);
+        let l = build_leak_suspects(
+            &g,
+            &crate::retained::DomChildren::compact(dc_off.to_vec(), dc_tgt.to_vec()),
+            DOMINATED_CAP,
+            30,
+            5000,
+            20,
+            total_sh,
+        );
         // Two singles: A (1000) then E (800), retained-desc.
         assert_eq!(l.suspects.len(), 2);
         let a = &l.suspects[0];
@@ -1256,13 +1263,29 @@ mod tests {
             .filter(|&i| g.idom[i] != u32::MAX)
             .map(|i| g.shallow[i] as u64)
             .sum();
-        let l1 = build_leak_suspects(&g, &dc_off, &dc_tgt, 1, 30, 5000, 20, total_sh);
+        let l1 = build_leak_suspects(
+            &g,
+            &crate::retained::DomChildren::compact(dc_off.to_vec(), dc_tgt.to_vec()),
+            1,
+            30,
+            5000,
+            20,
+            total_sh,
+        );
         assert_eq!(l1.suspects.len(), 1);
         assert_eq!(l1.suspects[0].accumulation_obj_1based, Some(1)); // A itself
         assert_eq!(l1.suspects[0].dominated.len(), 1);
         assert_eq!(l1.suspects[0].dominated[0].obj_index_1based, 2); // B, largest
         // Default cap -> all three children listed.
-        let l2 = build_leak_suspects(&g, &dc_off, &dc_tgt, DOMINATED_CAP, 30, 5000, 20, total_sh);
+        let l2 = build_leak_suspects(
+            &g,
+            &crate::retained::DomChildren::compact(dc_off.to_vec(), dc_tgt.to_vec()),
+            DOMINATED_CAP,
+            30,
+            5000,
+            20,
+            total_sh,
+        );
         assert_eq!(l2.suspects[0].dominated.len(), 3);
     }
 

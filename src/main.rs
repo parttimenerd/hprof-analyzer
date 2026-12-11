@@ -3920,6 +3920,10 @@ fn analyze_to_report_inner(
     drop(inb_data);
 
     let (dc_off, dc_tgt) = retained::build_dom_children_csr(g.n, &g.idom);
+    let dc = retained::DomChildren::Dense {
+        off: dc_off,
+        tgt: dc_tgt,
+    };
 
     if compress != cvec::Codec::None {
         g.shallow = shallow_c.restore()?;
@@ -3936,8 +3940,7 @@ fn analyze_to_report_inner(
         class_count,
         &g.class_obj_class_idx,
         g.jlc_idx,
-        &dc_off,
-        &dc_tgt,
+        &dc,
     );
     g.retained = retained;
     g.has_same_class_ancestor = has_same;
@@ -3971,8 +3974,7 @@ fn analyze_to_report_inner(
 
     let mut report = report::build_model(
         &mut g,
-        dc_off,
-        dc_tgt,
+        dc,
         opts.leak_children_cap,
         &depth_counts,
         opts,
@@ -6180,6 +6182,22 @@ fn run_once(
     let t = Instant::now();
     progress::phase("computing retained sizes");
     let class_count = g.class_names.len();
+    // Most objects dominate nothing: for a plain analysis (no OQL query and no
+    // MAT emission, which read the dense CSR) keep offsets only for nodes with
+    // children. Frees ~1.5 GB at 514 M objects before the retained array is
+    // allocated — this window (retained → build_model) was the binding RSS
+    // peak of basic analysis on the 34 GB reference dump.
+    let dc = if flat_queries.is_empty() && mat.is_none() {
+        let dc = retained::DomChildren::compact(dc_off, dc_tgt);
+        crate::trace::trim();
+        crate::trace::probe("main: after compacting dominator-children CSR");
+        dc
+    } else {
+        retained::DomChildren::Dense {
+            off: dc_off,
+            tgt: dc_tgt,
+        }
+    };
     let (retained, has_same, depth_counts) = retained::compute_retained(
         g.n,
         &g.shallow,
@@ -6187,8 +6205,7 @@ fn run_once(
         class_count,
         &g.class_obj_class_idx,
         g.jlc_idx,
-        &dc_off,
-        &dc_tgt,
+        &dc,
     );
     g.retained = retained;
     g.has_same_class_ancestor = has_same;
@@ -6283,8 +6300,8 @@ fn run_once(
         &query::stage_runner::LateCtx {
             retained: &g.retained,
             idom: &g.idom,
-            dc_off: &dc_off,
-            dc_tgt: &dc_tgt,
+            dc_off: dc.dense_parts().0,
+            dc_tgt: dc.dense_parts().1,
             shallow: &g.shallow,
             id_map: &id_map,
             fwd_off: rw_off,
@@ -6452,8 +6469,7 @@ fn run_once(
 
     if opts.skip_report {
         // mat caches mode: no report needed, skip build_model + render entirely.
-        drop(dc_off);
-        drop(dc_tgt);
+        drop(dc);
         log(verbose, "total", t_total.elapsed().as_secs_f64());
         return Ok(());
     }
@@ -6468,8 +6484,7 @@ fn run_once(
     // separate ~2GB per-object memo scan).
     let mut report = report::build_model(
         &mut g,
-        dc_off,
-        dc_tgt,
+        dc,
         opts.leak_children_cap,
         &depth_counts,
         &opts,

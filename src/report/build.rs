@@ -98,8 +98,7 @@ const MERGED_PATH_MAX_NODES: usize = 60;
 /// `ObjGraphCapture` snapshot taken earlier.
 fn build_obj_graph_flat(
     g: &Graph,
-    dc_offsets: &[u32],
-    dc_targets: &[u32],
+    dc: &crate::retained::DomChildren,
     edge_cap: usize,
     size_tier: &str,
     total_shallow: u64,
@@ -114,11 +113,7 @@ fn build_obj_graph_flat(
 
     let dom_children_of = |node: u32| -> &[u32] {
         let idx = node as usize;
-        if idx + 1 < dc_offsets.len() {
-            &dc_targets[dc_offsets[idx] as usize..dc_offsets[idx + 1] as usize]
-        } else {
-            &[]
-        }
+        dc.children(idx)
     };
 
     // BFS from vroot children to collect significant nodes
@@ -128,11 +123,7 @@ fn build_obj_graph_flat(
 
     // Find direct children of vroot with retained >= root_floor
     let vroot_usize = vroot as usize;
-    let vroot_children: Vec<u32> = if vroot_usize + 1 < dc_offsets.len() {
-        dc_targets[dc_offsets[vroot_usize] as usize..dc_offsets[vroot_usize + 1] as usize].to_vec()
-    } else {
-        Vec::new()
-    };
+    let vroot_children: Vec<u32> = dc.children(vroot_usize).to_vec();
 
     let mut queue: VecDeque<u32> = VecDeque::new();
     for &root in &vroot_children {
@@ -278,8 +269,8 @@ fn build_obj_graph_flat(
             }
             // DFS through dom children, pruning at nested significant nodes.
             let sn = sig_node as usize;
-            if sn + 1 < dc_offsets.len() {
-                for &child in &dc_targets[dc_offsets[sn] as usize..dc_offsets[sn + 1] as usize] {
+            if sn < dc.rows() {
+                for &child in dc.children(sn) {
                     if (child as usize) < n && !sig_set.get(child as usize) {
                         dfs.push(child);
                     }
@@ -295,10 +286,8 @@ fn build_obj_graph_flat(
                     e.0 += 1;
                     e.1 += sh;
                 }
-                if idx + 1 < dc_offsets.len() {
-                    for &child in
-                        &dc_targets[dc_offsets[idx] as usize..dc_offsets[idx + 1] as usize]
-                    {
+                if idx < dc.rows() {
+                    for &child in dc.children(idx) {
                         if (child as usize) < n && !sig_set.get(child as usize) {
                             dfs.push(child);
                         }
@@ -450,8 +439,7 @@ fn build_obj_graph_flat(
         .map(|&root| {
             let tree = build_dom_subtree(
                 root as usize,
-                dc_offsets,
-                dc_targets,
+                dc,
                 &display_of,
                 g,
                 200, // max_nodes
@@ -563,8 +551,7 @@ fn build_type_ref_graph(g: &Graph) -> Vec<TypeEdge> {
 /// `build_references`, the last consumer of it.
 pub fn build_model(
     g: &mut Graph,
-    dc_offsets: Vec<u32>,
-    dc_targets: Vec<u32>,
+    dc: crate::retained::DomChildren,
     leak_children_cap: usize,
     depth_counts: &[u64],
     opts: &crate::AnalyzeOptions,
@@ -626,8 +613,7 @@ pub fn build_model(
     // can run here too, before overview is available for thread/top_components.)
     let leaks = build_leak_suspects(
         g,
-        &dc_offsets,
-        &dc_targets,
+        &dc,
         leak_children_cap,
         opts.root_path_max_depth,
         opts.dominator_tree_max_nodes,
@@ -641,8 +627,7 @@ pub fn build_model(
     let classifier = crate::classify::build_classifier(opts.categories.clone());
     let dominator_analysis = build_dominator_analysis(
         g,
-        &dc_offsets,
-        &dc_targets,
+        &dc,
         depth_counts.len() as u32,
         precomputed_total_shallow,
         &classifier,
@@ -652,8 +637,7 @@ pub fn build_model(
     let obj_graph_flat = if opts.obj_graph {
         Some(build_obj_graph_flat(
             g,
-            &dc_offsets,
-            &dc_targets,
+            &dc,
             opts.report_size.edge_cap(),
             opts.report_size.tier_name(),
             total_shallow_all,
@@ -665,8 +649,7 @@ pub fn build_model(
     // dc_offsets and dc_targets are not used after this point. Drop them now
     // (~4 GB on large dumps) before build_system_overview, so the ~4 GB dc
     // arrays are off the RSS budget during that O(n) scan.
-    drop(dc_offsets);
-    drop(dc_targets);
+    drop(dc);
     crate::trace::trim();
     crate::trace::probe("build_model: after drop(dc) — before system_overview");
     crate::trace::probe("build_model: before system_overview aggregates");
@@ -2086,8 +2069,7 @@ fn build_top_components(overview: &SystemOverview) -> TopComponents {
 /// capped output row Vecs.
 fn build_dominator_analysis(
     g: &Graph,
-    dc_offsets: &[u32],
-    dc_targets: &[u32],
+    dc: &crate::retained::DomChildren,
     longest_chain_depth: u32,
     total_shallow: u64,
     classifier: &crate::classify::Classifier,
@@ -2095,19 +2077,7 @@ fn build_dominator_analysis(
     let n = g.n;
     let undef = u32::MAX;
     let class_count = g.class_names.len();
-    let dom_children = |node: usize| -> &[u32] {
-        if node + 1 < dc_offsets.len() {
-            let s = dc_offsets[node] as usize;
-            let e = dc_offsets[node + 1] as usize;
-            if s <= e && e <= dc_targets.len() {
-                &dc_targets[s..e]
-            } else {
-                &[]
-            }
-        } else {
-            &[]
-        }
-    };
+    let dom_children = |node: usize| -> &[u32] { dc.children(node) };
     let display_of = |i: usize| -> String {
         let ci = g.class_idx[i] as usize;
         if ci < class_count {
@@ -3854,8 +3824,7 @@ fn build_system_overview(
 /// stays small regardless of heap shape.
 fn build_dom_subtree(
     root: usize,
-    dc_offsets: &[u32],
-    dc_targets: &[u32],
+    dc: &crate::retained::DomChildren,
     display_of: &dyn Fn(usize) -> String,
     g: &Graph,
     max_nodes: usize,
@@ -3872,8 +3841,7 @@ fn build_dom_subtree(
 
     // Sort a node's dominator children retained-desc, tie-break obj idx asc.
     let sorted_children = |idx: usize| -> Vec<u32> {
-        let mut kids: Vec<u32> =
-            dc_targets[dc_offsets[idx] as usize..dc_offsets[idx + 1] as usize].to_vec();
+        let mut kids: Vec<u32> = dc.children(idx).to_vec();
         kids.sort_unstable_by(|&a, &b| {
             g.retained[b as usize]
                 .cmp(&g.retained[a as usize])
@@ -3948,8 +3916,7 @@ fn build_dom_subtree(
 /// subtree (bounded by `dom_max_nodes`/`dom_max_depth`).
 pub(crate) fn build_leak_suspects(
     g: &Graph,
-    dc_offsets: &[u32],
-    dc_targets: &[u32],
+    dc: &crate::retained::DomChildren,
     cap: usize,
     root_path_max_depth: usize,
     dom_max_nodes: usize,
@@ -3963,19 +3930,7 @@ pub(crate) fn build_leak_suspects(
 
     // The dominator-children CSR (dc_offsets/dc_targets) is built ONCE in main
     // by retained::build_dom_children_csr and shared with compute_retained.
-    let dom_children = |node: usize| -> &[u32] {
-        if node + 1 < dc_offsets.len() {
-            let s = dc_offsets[node] as usize;
-            let e = dc_offsets[node + 1] as usize;
-            if s <= e && e <= dc_targets.len() {
-                &dc_targets[s..e]
-            } else {
-                &[]
-            }
-        } else {
-            &[]
-        }
-    };
+    let dom_children = |node: usize| -> &[u32] { dc.children(node) };
 
     struct RawSuspect {
         is_single: bool,
@@ -4535,17 +4490,8 @@ pub(crate) fn build_leak_suspects(
             // Explicit-stack walk to avoid recursion blowing the stack on deep
             // trees; heaviest children are expanded first so a node-cap cutoff
             // keeps the largest subtrees.
-            let dominator_tree_node: Option<DomTreeNode> = accumulation.map(|ap| {
-                build_dom_subtree(
-                    ap,
-                    dc_offsets,
-                    dc_targets,
-                    &display_of,
-                    g,
-                    dom_max_nodes,
-                    dom_max_depth,
-                )
-            });
+            let dominator_tree_node: Option<DomTreeNode> = accumulation
+                .map(|ap| build_dom_subtree(ap, dc, &display_of, g, dom_max_nodes, dom_max_depth));
 
             // GAP 1: name the static-field GC-root owner of a leaking container
             // (the #1 real leak, otherwise misattributed to a transient

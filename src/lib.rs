@@ -477,6 +477,10 @@ fn analyze_to_report_once(
     drop(inb_data);
 
     let (dc_off, dc_tgt) = retained::build_dom_children_csr(g.n, &g.idom);
+    let dc = retained::DomChildren::Dense {
+        off: dc_off,
+        tgt: dc_tgt,
+    };
     t_pipe!("dominators+dom_csr done");
 
     if compress != cvec::Codec::None {
@@ -494,8 +498,7 @@ fn analyze_to_report_once(
         class_count,
         &g.class_obj_class_idx,
         g.jlc_idx,
-        &dc_off,
-        &dc_tgt,
+        &dc,
     );
     progress("retained", 1.0);
     g.retained = retained;
@@ -537,8 +540,7 @@ fn analyze_to_report_once(
 
     let mut report = report::build_model(
         &mut g,
-        dc_off,
-        dc_tgt,
+        dc,
         opts.leak_children_cap,
         &depth_counts,
         opts,
@@ -1232,6 +1234,10 @@ fn analyze_to_report_inner_with_cache(
     drop(inb_data);
 
     let (dc_off, dc_tgt) = retained::build_dom_children_csr(g.n, &g.idom);
+    let dc = retained::DomChildren::Dense {
+        off: dc_off,
+        tgt: dc_tgt,
+    };
 
     if compress != cvec::Codec::None {
         g.shallow = shallow_c.restore()?;
@@ -1248,8 +1254,7 @@ fn analyze_to_report_inner_with_cache(
         class_count,
         &g.class_obj_class_idx,
         g.jlc_idx,
-        &dc_off,
-        &dc_tgt,
+        &dc,
     );
     progress("retained", 1.0);
     g.retained = retained;
@@ -1261,8 +1266,8 @@ fn analyze_to_report_inner_with_cache(
         class_idx: &g.class_idx,
         idom: &g.idom,
         retained: &g.retained,
-        dc_off: &dc_off,
-        dc_tgt: &dc_tgt,
+        dc_off: dc.dense_parts().0,
+        dc_tgt: dc.dense_parts().1,
         n_objects: g.n,
     };
     if let Err(e) = cache.write_arrays(&arrays) {
@@ -1319,8 +1324,7 @@ fn analyze_to_report_inner_with_cache(
 
     let mut report = report::build_model(
         &mut g,
-        dc_off,
-        dc_tgt,
+        dc,
         opts.leak_children_cap,
         &depth_counts,
         opts,

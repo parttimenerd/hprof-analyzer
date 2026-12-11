@@ -400,6 +400,10 @@ pub fn run_oql_escalated(
         drop(inb_data);
 
         let (dc_off, dc_tgt) = retained::build_dom_children_csr(g.n, &g.idom);
+        let dc = retained::DomChildren::Dense {
+            off: dc_off,
+            tgt: dc_tgt,
+        };
 
         // g.shallow / g.class_idx are dense under Codec::None — no restore needed.
         let class_count = g.class_names.len();
@@ -410,12 +414,11 @@ pub fn run_oql_escalated(
             class_count,
             &g.class_obj_class_idx,
             g.jlc_idx,
-            &dc_off,
-            &dc_tgt,
+            &dc,
         );
         g.retained = retained;
         g.has_same_class_ancestor = has_same;
-        (dc_off, dc_tgt)
+        dc.into_dense().expect("built dense above")
     } else {
         // `rpo` and the forward CSR are simply dropped unused here — no dominator
         // tree, no retained sizes. Empty dc_off/dc_tgt back the (unused) LateCtx

@@ -6,6 +6,143 @@
 //! bitset and a dominator-depth histogram so all three fall out of one traversal
 //! (avoiding extra ~2GB per-object passes at the inbound+dominator RSS peak).
 
+/// The dominator-children CSR: for each node `v` (0..n, plus the virtual root
+/// at `n`), its dominator-tree children are `targets()[start(v)..end(v)]`.
+///
+/// `Dense` is the CSR from [`build_dom_children_csr`] as-is (one offset per
+/// node). `Compact` keeps offsets only for nodes that have children, plus a
+/// bitset with a rank index (~12 bytes per 64 nodes): most heap objects
+/// dominate nothing, and the dense offsets array (4 bytes × n, ~2 GB at 514 M
+/// objects) sat in the binding RSS window of basic analysis (retained sizes →
+/// build_model). The CLI pipeline uses `Compact`; cache-backed paths keep
+/// `Dense` (the on-disk arrays are dense).
+pub enum DomChildren {
+    Dense { off: Vec<u32>, tgt: Vec<u32> },
+    Compact(CompactChildren),
+}
+
+pub struct CompactChildren {
+    /// Bit v set = node v has at least one child.
+    has: Vec<u64>,
+    /// rank[w] = number of set bits in has[..w].
+    rank: Vec<u32>,
+    /// Child start per node-with-children, in node order, plus a final sentinel.
+    off: Vec<u32>,
+    tgt: Vec<u32>,
+    /// Number of nodes (rows), i.e. dense `off.len() - 1`.
+    rows: usize,
+}
+
+impl DomChildren {
+    /// Convert a dense CSR to the compact form (frees the dense offsets).
+    pub fn compact(off: Vec<u32>, tgt: Vec<u32>) -> Self {
+        let rows = off.len().saturating_sub(1);
+        let words = rows.div_ceil(64);
+        let mut has = vec![0u64; words];
+        let mut starts = Vec::new();
+        for v in 0..rows {
+            if off[v + 1] > off[v] {
+                has[v >> 6] |= 1u64 << (v & 63);
+                starts.push(off[v]);
+            }
+        }
+        starts.push(off.last().copied().unwrap_or(0));
+        drop(off);
+        let mut rank = Vec::with_capacity(words);
+        let mut acc = 0u32;
+        for &w in &has {
+            rank.push(acc);
+            acc += w.count_ones();
+        }
+        starts.shrink_to_fit();
+        DomChildren::Compact(CompactChildren {
+            has,
+            rank,
+            off: starts,
+            tgt,
+            rows,
+        })
+    }
+
+    /// Start of `v`'s children in `targets()` (empty range for no children or
+    /// an out-of-range `v`).
+    #[inline]
+    pub fn start(&self, v: usize) -> u32 {
+        self.range(v).0
+    }
+
+    /// End (exclusive) of `v`'s children in `targets()`.
+    #[inline]
+    pub fn end(&self, v: usize) -> u32 {
+        self.range(v).1
+    }
+
+    #[inline]
+    pub fn range(&self, v: usize) -> (u32, u32) {
+        match self {
+            DomChildren::Dense { off, .. } => {
+                if v + 1 < off.len() {
+                    (off[v], off[v + 1])
+                } else {
+                    (0, 0)
+                }
+            }
+            DomChildren::Compact(c) => {
+                if v >= c.rows {
+                    return (0, 0);
+                }
+                let w = c.has[v >> 6];
+                let bit = 1u64 << (v & 63);
+                if w & bit == 0 {
+                    return (0, 0);
+                }
+                let r = c.rank[v >> 6] as usize + (w & (bit - 1)).count_ones() as usize;
+                (c.off[r], c.off[r + 1])
+            }
+        }
+    }
+
+    /// The children of `v` (empty for none / out of range).
+    #[inline]
+    pub fn children(&self, v: usize) -> &[u32] {
+        let (s, e) = self.range(v);
+        &self.targets()[s as usize..e as usize]
+    }
+
+    pub fn targets(&self) -> &[u32] {
+        match self {
+            DomChildren::Dense { tgt, .. } => tgt,
+            DomChildren::Compact(c) => &c.tgt,
+        }
+    }
+
+    /// The dense CSR, if this is the `Dense` form.
+    pub fn into_dense(self) -> Option<(Vec<u32>, Vec<u32>)> {
+        match self {
+            DomChildren::Dense { off, tgt } => Some((off, tgt)),
+            DomChildren::Compact(_) => None,
+        }
+    }
+
+    /// The dense `(offsets, targets)` slices, or empty slices for `Compact`
+    /// (callers that need the dense CSR — OQL dominator queries, MAT — keep
+    /// the `Dense` form).
+    pub fn dense_parts(&self) -> (&[u32], &[u32]) {
+        match self {
+            DomChildren::Dense { off, tgt } => (off, tgt),
+            DomChildren::Compact(_) => (&[], &[]),
+        }
+    }
+
+    /// Number of rows (nodes incl. the virtual root): dense `off.len() - 1`.
+    pub fn rows(&self) -> usize {
+        match self {
+            DomChildren::Dense { off, .. } => off.len().saturating_sub(1),
+            DomChildren::Compact(c) => c.rows,
+        }
+    }
+}
+
 /// Build the dominator-children CSR from `idom`.
 ///
 /// Returns `(child_off, child_tgt)` where `child_off` has length `n+2` (so
@@ -72,9 +209,9 @@ pub fn compute_retained(
     class_count: usize,
     class_obj_class_idx: &std::collections::HashMap<u32, u32>,
     jlc_idx: u32,
-    child_off: &[u32],
-    child_tgt: &[u32],
+    dc: &DomChildren,
 ) -> (Vec<u64>, crate::bitset::Bitset, Vec<u64>) {
+    let child_tgt = dc.targets();
     let vroot = n as u32;
     let undef = u32::MAX;
 
@@ -122,7 +259,7 @@ pub fn compute_retained(
     // Push virtual root (index n) to seed the DFS.
     stk.push(StackFrame {
         node: vroot,
-        child_idx: child_off[n],
+        child_idx: dc.start(n),
         saved_depth: 0,
         saved_obj_depth: 0,
         cls: undef,
@@ -135,8 +272,7 @@ pub fn compute_retained(
             let f = &stk[top];
             (f.node, f.child_idx)
         };
-        // child_off[v+1] is safe: v is 0..=n and child_off has length n+2.
-        let end_child = child_off[v as usize + 1];
+        let end_child = dc.end(v as usize);
 
         if next_child_pos < end_child {
             // Advance child iterator on the current frame.
@@ -190,7 +326,7 @@ pub fn compute_retained(
             // Push child frame.
             stk.push(StackFrame {
                 node: child,
-                child_idx: child_off[child as usize],
+                child_idx: dc.start(child as usize),
                 saved_depth,
                 saved_obj_depth,
                 cls,
@@ -226,6 +362,53 @@ pub fn compute_retained(
 
 #[cfg(test)]
 mod tests {
+    /// compute_retained over the dense AND the compact children CSR; both
+    /// must agree. Returns the dense result.
+    #[allow(clippy::too_many_arguments)]
+    fn cr(
+        n: usize,
+        shallow: &[u32],
+        class_idx: &[u32],
+        class_count: usize,
+        class_obj_class_idx: &std::collections::HashMap<u32, u32>,
+        jlc_idx: u32,
+        co: &[u32],
+        ct: &[u32],
+    ) -> (Vec<u64>, crate::bitset::Bitset, Vec<u64>) {
+        let dense = DomChildren::Dense {
+            off: co.to_vec(),
+            tgt: ct.to_vec(),
+        };
+        let compact = DomChildren::compact(co.to_vec(), ct.to_vec());
+        for v in 0..dense.rows() {
+            assert_eq!(dense.children(v), compact.children(v), "children of {v}");
+        }
+        let d = compute_retained(
+            n,
+            shallow,
+            class_idx,
+            class_count,
+            class_obj_class_idx,
+            jlc_idx,
+            &dense,
+        );
+        let c = compute_retained(
+            n,
+            shallow,
+            class_idx,
+            class_count,
+            class_obj_class_idx,
+            jlc_idx,
+            &compact,
+        );
+        assert_eq!(d.0, c.0, "retained: dense vs compact");
+        assert_eq!(d.2, c.2, "depth counts: dense vs compact");
+        for i in 0..n {
+            assert_eq!(d.1.get(i), c.1.get(i), "has_same[{i}]");
+        }
+        d
+    }
+
     use super::*;
 
     // Chain: vroot(3) → 0 → 1 → 2, shallow = [10, 20, 30]
@@ -239,7 +422,7 @@ mod tests {
         let class_obj_class_idx = std::collections::HashMap::<u32, u32>::new();
         let (retained, _has_same, _depth) = {
             let (co, ct) = build_dom_children_csr(n, &idom);
-            compute_retained(
+            cr(
                 n,
                 &shallow,
                 &class_idx,
@@ -265,7 +448,7 @@ mod tests {
         let class_obj_class_idx = std::collections::HashMap::<u32, u32>::new();
         let (retained, _, _) = {
             let (co, ct) = build_dom_children_csr(n, &idom);
-            compute_retained(
+            cr(
                 n,
                 &shallow,
                 &class_idx,
@@ -295,7 +478,7 @@ mod tests {
         let class_obj_class_idx = std::collections::HashMap::<u32, u32>::new();
         let (_, has_same, _) = {
             let (co, ct) = build_dom_children_csr(n, &idom);
-            compute_retained(
+            cr(
                 n,
                 &shallow,
                 &class_idx,
@@ -327,7 +510,7 @@ mod tests {
         class_obj_class_idx.insert(0u32, 1u32);
         let (_, has_same, _) = {
             let (co, ct) = build_dom_children_csr(n, &idom);
-            compute_retained(
+            cr(
                 n,
                 &shallow,
                 &class_idx,
