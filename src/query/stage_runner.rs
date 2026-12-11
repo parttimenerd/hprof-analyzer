@@ -928,6 +928,12 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
                     }
                 }
                 SelectItem::Attr(Attr::IsGcRoot) => QueryValue::Bool(ctx.gc_root_tag(s).is_some()),
+                // toString(s) next to a reference path: same lookup as the
+                // toString-only route (it used to fall to `_ => Null`).
+                SelectItem::ToString(_) | SelectItem::Attr(Attr::ToString(_)) => ctx
+                    .string_value(s)
+                    .map(|v| QueryValue::Str(v.to_string()))
+                    .unwrap_or(QueryValue::Null),
                 SelectItem::Attr(Attr::ToHex(inner)) => {
                     let ret = ctx.retained.get(s as usize).copied().unwrap_or(0);
                     match eval_late_expr_multi(inner, s, ret, ctx, &like_regexes) {
@@ -2453,6 +2459,16 @@ fn project_tail(
         Attr::ToString(_) => ctx
             .string_value(dense)
             .map(|s| QueryValue::Str(s.to_string())),
+        // `.@usedHeapSize` tail (e.g. `s.value.@usedHeapSize`, the String's
+        // backing-array bytes): the late window carries per-object shallow sizes.
+        Attr::UsedHeapSize => ctx
+            .shallow
+            .get(dense as usize)
+            .map(|&b| QueryValue::Int(b as i64)),
+        // `.@displayName` / `classof(...)` of the walked-to object.
+        Attr::DisplayName | Attr::ClassOf => ctx
+            .class_name_of(dense)
+            .map(|n| QueryValue::Str(n.to_string())),
         // Nested RefPath tails are folded into `hops` by the parser; any other
         // tail attr is not projectable on a walked-to object here.
         _ => None,

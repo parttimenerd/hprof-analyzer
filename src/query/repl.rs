@@ -6532,46 +6532,7 @@ fn handle_meta(
     Ok(false)
 }
 
-/// A query is served from the warm ReplCache iff it is resident-only, has no
-/// subqueries, and its FROM (and every UNION branch's FROM) is a non-array class.
-/// Array-class FROM is excluded: `run_resident_only` can't reconstruct per-array
-/// class names without a real scan (v1 limitation), so those stay on the scan path.
-pub(crate) fn cache_eligible(
-    q: &crate::query::ast::Query,
-    plan: &crate::query::plan::QueryPlan,
-) -> bool {
-    fn is_array_name(n: &str) -> bool {
-        n.starts_with('[') || n.ends_with("[]")
-    }
-    fn from_ok(q: &crate::query::ast::Query) -> bool {
-        // Must be a concrete class FROM (not a subquery, not FROM OBJECTS) and
-        // not an array class.
-        match q.from.class_spec() {
-            Some(_) => !is_array_name(q.from.class_name()),
-            None => false,
-        }
-    }
-    // Head + all union branches must be resident-only, subquery-free, class-FROM.
-    let head_ok = plan.is_resident_only()
-        && plan.from_subplan.is_none()
-        && plan.in_subplans.is_empty()
-        && from_ok(q);
-    // `optimize` preserves `plan.union_branches` positionally against
-    // `q.union_branches`, so pair them 1:1. If the counts disagree (defensive),
-    // fail closed and route to the scan path.
-    let branches_ok = plan.union_branches.len() == q.union_branches.len()
-        && plan
-            .union_branches
-            .iter()
-            .zip(q.union_branches.iter())
-            .all(|(bp, bq)| {
-                bp.is_resident_only()
-                    && bp.from_subplan.is_none()
-                    && bp.in_subplans.is_empty()
-                    && from_ok(bq)
-            });
-    head_ok && branches_ok
-}
+pub use crate::query::run::cache_eligible;
 
 /// Parse, plan, and execute a single OQL line against the dump at `path`,
 /// returning the (single) query result. Parse/plan failures are surfaced as

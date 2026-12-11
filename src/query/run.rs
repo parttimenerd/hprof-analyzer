@@ -711,6 +711,37 @@ pub fn id_map_to_addrs(m: &IdMap) -> Vec<u64> {
 }
 
 pub fn resume_with_string_values(
+    state: crate::query::execute::QueryExecState,
+    flat: &[(Query, QueryPlan)],
+    string_values: std::collections::HashMap<u32, String>,
+    refwalk_csr: Option<crate::query::refwalk::RefWalkCsr>,
+    dfn: Option<&[u32]>,
+    addr_of: &[u64],
+    shallow_opt: Option<&[u32]>,
+    class_idx: &[u32],
+    class_names: &[String],
+) -> Vec<crate::query::model::QueryResult> {
+    resume_scan_results(
+        state,
+        flat,
+        string_values,
+        refwalk_csr,
+        dfn,
+        addr_of,
+        shallow_opt,
+        class_idx,
+        class_names,
+        &[],
+    )
+}
+
+/// [`resume_with_string_values`] plus per-object retained sizes from an earlier
+/// full analysis of the same dump (`retained[dense]`; dense indices agree because
+/// both come from pass 1 over the same source). With them, entries that need
+/// `@retainedHeapSize` — alone or next to a reference path — are answered
+/// instead of erroring. `&[]` = no retained sizes (the query-only path).
+#[allow(clippy::too_many_arguments)]
+pub fn resume_scan_results(
     mut state: crate::query::execute::QueryExecState,
     flat: &[(Query, QueryPlan)],
     string_values: std::collections::HashMap<u32, String>,
@@ -726,9 +757,11 @@ pub fn resume_with_string_values(
     // and related class-name queries work in the query-only fast path.
     class_idx: &[u32],
     class_names: &[String],
+    retained: &[u64],
 ) -> Vec<crate::query::model::QueryResult> {
     use crate::query::plan::StageOp;
     use crate::query::stage_runner::{self, EMPTY_REFWALK_TAILS, EMPTY_STRING_VALUES};
+    let have_retained = !retained.is_empty();
 
     // Take the per-slot source-index sidecar out before the state is consumed by
     // `into_parts`. Empty (allocates nothing) unless reachability capture was
@@ -768,7 +801,7 @@ pub fn resume_with_string_values(
         .map_or(&*EMPTY_REFWALK_TAILS, |c| &c.tails);
     let rw_trunc = refwalk_csr.as_ref().is_some_and(|c| c.truncated);
     let ctx = stage_runner::LateCtx {
-        retained: &[],
+        retained,
         idom: &[],
         dc_off: &[],
         dc_tgt: &[],
@@ -832,7 +865,7 @@ pub fn resume_with_string_values(
         // columns would silently project Null instead of erroring actionably.
         let needs_only_refwalk =
             entry.plan.needs.ref_walk
-                && !entry.plan.needs.retained
+                && (have_retained || !entry.plan.needs.retained)
                 && !entry.plan.needs.dominator_children
                 && !entry.plan.late_ops.iter().any(|op| {
                     matches!(op, StageOp::EdgeLookup { .. } | StageOp::BoundedPath { .. })
@@ -868,7 +901,22 @@ pub fn resume_with_string_values(
                     matches!(op, StageOp::EdgeLookup { .. } | StageOp::BoundedPath { .. })
                 })
                 && !class_idx.is_empty();
-        if is_string_only || is_refwalk || is_array_index || is_group_by_instance_string {
+        // With retained sizes supplied, an entry whose only late need is
+        // `@retainedHeapSize` is answered from them as well.
+        let is_retained_only =
+            have_retained
+                && entry.plan.needs.retained
+                && !entry.plan.needs.dominator_children
+                && !entry.plan.needs.gc_roots
+                && !entry.plan.late_ops.iter().any(|op| {
+                    matches!(op, StageOp::EdgeLookup { .. } | StageOp::BoundedPath { .. })
+                });
+        if is_string_only
+            || is_refwalk
+            || is_array_index
+            || is_group_by_instance_string
+            || is_retained_only
+        {
             let q = &flat[entry.slot].0;
             let r = stage_runner::run_entry_pub(&entry, q, &ctx);
             slotted.push((entry.slot, r));
@@ -1018,6 +1066,76 @@ pub fn resume_with_string_values(
 /// pass2's 2a loop). Class objects (`kind == 3`), object arrays (`kind == 1`),
 /// and primitive arrays (`kind == 2`) are therefore skipped, so the row set
 /// matches the scan path bit-for-bit.
+/// Drive the warm-cache executors over every cached object: instances via
+/// `visit_instance` with an empty blob, arrays via `visit_array` with their
+/// class name from the cache (so `INSTANCEOF java.lang.Object` and regex FROMs
+/// see arrays as the scan does). The cache stores no array lengths, so `@length`
+/// evaluates as 0 here; `cache_eligible` keeps `@length` queries on the scan
+/// path. Class objects are skipped, as in the scan.
+fn drive_resident<R: ClassResolver>(
+    cache: &ReplCache,
+    driver: &mut ScanDriver<'_, R>,
+    dfn_for_scan: Option<&[u32]>,
+) {
+    for i in 0..cache.n {
+        let kind = cache.p1.kind[i];
+        if kind == 3 {
+            continue;
+        }
+        if dfn_for_scan.is_some_and(|d| d.get(i).copied().unwrap_or(u32::MAX) == u32::MAX) {
+            continue; // unreachable — skip for all executors, including aggregates
+        }
+        if kind == 0 {
+            let class_addr = cache.p1.class_addr_table[cache.class_ids[i] as usize];
+            driver.visit_instance(i, class_addr, &[]);
+        } else if let Some(name) = cache
+            .class_idx
+            .get(i)
+            .and_then(|&c| cache.class_names.get(c as usize))
+        {
+            driver.visit_array(i, name, 0);
+        }
+        if driver.is_done() {
+            break;
+        }
+    }
+}
+
+/// Histogram-only queries (`COUNT(*)` / `SUM(@usedHeapSize)` by class, no
+/// WHERE) answered from the cache's class histogram, filtered to reachable
+/// objects when `reachable_only` — the same answer the scan path gives.
+fn resident_histograms(
+    cache: &ReplCache,
+    flat: &[(Query, QueryPlan)],
+    reachable_only: bool,
+) -> Vec<(usize, QueryResult)> {
+    if !flat
+        .iter()
+        .any(|(_, p)| p.kind == crate::query::plan::StageKind::HistogramOnly)
+    {
+        return Vec::new();
+    }
+    let all_reachable;
+    let dfn: &[u32] = match (reachable_only, cache.dfn.as_deref()) {
+        (true, Some(d)) => d,
+        _ => {
+            all_reachable = vec![0u32; cache.n];
+            &all_reachable
+        }
+    };
+    let summaries = crate::query::histogram::build_reachable_summaries(
+        &cache.class_idx,
+        dfn,
+        Some(&cache.shallow),
+        &cache.class_names,
+    );
+    crate::query::histogram::run_histogram_batch(flat, &summaries)
+}
+
+fn is_histogram_only(plan: &QueryPlan) -> bool {
+    plan.kind == crate::query::plan::StageKind::HistogramOnly
+}
+
 pub fn run_resident_only(
     cache: &ReplCache,
     queries: &[(Query, QueryPlan)],
@@ -1037,6 +1155,9 @@ pub fn run_resident_only(
     // map; row-mode would emit all-Null rows at scan time since blobs are empty.
     let mut entries: Vec<(usize, SingleScanExecutor<'_, LiveResolver<'_>>)> = Vec::new();
     for (slot, (q, plan)) in flat.iter().enumerate() {
+        if is_histogram_only(plan) {
+            continue; // answered from the class histogram below
+        }
         let ex = if plan.needs.string_values || plan.finalize_at != crate::query::plan::Phase::P1 {
             use crate::query::carry::Carry;
             SingleScanExecutor::new_carry(
@@ -1071,20 +1192,12 @@ pub fn run_resident_only(
     } else {
         None
     };
-    for i in 0..cache.n {
-        if cache.p1.kind[i] == 0 {
-            if dfn_for_scan.is_some_and(|d| d.get(i).copied().unwrap_or(u32::MAX) == u32::MAX) {
-                continue; // unreachable — skip for all executors, including aggregates
-            }
-            let class_addr = cache.p1.class_addr_table[cache.class_ids[i] as usize];
-            driver.visit_instance(i, class_addr, &[]);
-            if driver.is_done() {
-                break;
-            }
-        }
-    }
+    drive_resident(cache, &mut driver, dfn_for_scan);
 
-    let state = driver.finish_state();
+    let mut state = driver.finish_state();
+    for (slot, r) in resident_histograms(cache, &flat, reachable_only) {
+        state.push_finished(slot, r);
+    }
     let dfn: Option<&[u32]> = if reachable_only {
         cache.dfn.as_deref()
     } else {
@@ -1094,7 +1207,7 @@ pub fn run_resident_only(
     // blobs are empty here so we re-scan the source once on demand.
     let needs_sv = flat.iter().any(|(_, p)| p.needs.string_values);
     let sv = if needs_sv {
-        cache.build_string_values().unwrap_or_default()
+        cache.string_values_cached()
     } else {
         std::collections::HashMap::new()
     };
@@ -1166,6 +1279,9 @@ pub fn run_resident_with_retained(
     );
     let mut entries: Vec<(usize, SingleScanExecutor<'_, LiveResolver<'_>>)> = Vec::new();
     for (slot, (q, plan)) in flat.iter().enumerate() {
+        if is_histogram_only(plan) {
+            continue; // answered from the class histogram below
+        }
         let ex = if plan.needs.string_values
             || plan.needs.retained
             || plan.finalize_at != crate::query::plan::Phase::P1
@@ -1190,19 +1306,11 @@ pub fn run_resident_with_retained(
     } else {
         None
     };
-    for i in 0..cache.n {
-        if cache.p1.kind[i] == 0 {
-            if dfn_for_scan.is_some_and(|d| d.get(i).copied().unwrap_or(u32::MAX) == u32::MAX) {
-                continue;
-            }
-            let class_addr = cache.p1.class_addr_table[cache.class_ids[i] as usize];
-            driver.visit_instance(i, class_addr, &[]);
-            if driver.is_done() {
-                break;
-            }
-        }
+    drive_resident(cache, &mut driver, dfn_for_scan);
+    let mut state = driver.finish_state();
+    for (slot, r) in resident_histograms(cache, &flat, reachable_only) {
+        state.push_finished(slot, r);
     }
-    let state = driver.finish_state();
     let dfn: Option<&[u32]> = if reachable_only {
         cache.dfn.as_deref()
     } else {
@@ -1211,7 +1319,7 @@ pub fn run_resident_with_retained(
     // toString(s) needs real String values — blobs are empty in resident path.
     let needs_sv = flat.iter().any(|(_, p)| p.needs.string_values);
     let sv = if needs_sv {
-        cache.build_string_values().unwrap_or_default()
+        cache.string_values_cached()
     } else {
         std::collections::HashMap::new()
     };
@@ -2863,6 +2971,154 @@ pub fn run_single_dump(
     queries: &[(Query, QueryPlan)],
     reachable_only: bool,
 ) -> std::io::Result<Vec<QueryResult>> {
+    run_single_source(
+        &crate::source::HprofSource::from(path),
+        queries,
+        reachable_only,
+    )
+}
+
+/// A query is served from the warm ReplCache iff it is resident-only, has no
+/// subqueries, and its FROM (and every UNION branch's FROM) is a non-array class.
+/// Array-class FROM is excluded: `run_resident_only` can't reconstruct per-array
+/// class names without a real scan (v1 limitation), so those stay on the scan path.
+pub fn cache_eligible(q: &crate::query::ast::Query, plan: &crate::query::plan::QueryPlan) -> bool {
+    fn is_array_name(n: &str) -> bool {
+        n.starts_with('[') || n.ends_with("[]")
+    }
+    fn from_ok(q: &crate::query::ast::Query) -> bool {
+        // Must be a concrete class FROM (not a subquery, not FROM OBJECTS) and
+        // not an array class.
+        match q.from.class_spec() {
+            Some(_) => !is_array_name(q.from.class_name()),
+            None => false,
+        }
+    }
+    // Head + all union branches must be resident-only, subquery-free, class-FROM.
+    let head_ok = plan.is_resident_only()
+        && plan.from_subplan.is_none()
+        && plan.in_subplans.is_empty()
+        && from_ok(q);
+    // `optimize` preserves `plan.union_branches` positionally against
+    // `q.union_branches`, so pair them 1:1. If the counts disagree (defensive),
+    // fail closed and route to the scan path.
+    let branches_ok = plan.union_branches.len() == q.union_branches.len()
+        && plan
+            .union_branches
+            .iter()
+            .zip(q.union_branches.iter())
+            .all(|(bp, bq)| {
+                bp.is_resident_only()
+                    && bp.from_subplan.is_none()
+                    && bp.in_subplans.is_empty()
+                    && from_ok(bq)
+            });
+    // The cache has no array lengths (`drive_resident` passes 0), so any
+    // `@length` use goes to the scan. Checked on the serialized AST: conservative
+    // (a field literally named `Length` also takes the scan, which is correct).
+    head_ok && branches_ok && !uses_length(q)
+}
+
+/// Whether `q` uses `@length` anywhere. Checked on the serialized AST:
+/// conservative (a field literally named `Length` also counts, which only
+/// costs a scan).
+fn uses_length(q: &Query) -> bool {
+    serde_json::to_string(q).is_ok_and(|j| j.contains("\"Length\""))
+}
+
+/// Run planned queries for a session that holds a warm [`ReplCache`] and the
+/// dump itself (the WASM shell): the cache when it can answer every query
+/// ([`cache_eligible`], or `@retainedHeapSize` when `retained` holds the sizes
+/// from a full analysis), otherwise a scan of `source`. The cache visits
+/// objects without their field data, so e.g. reference paths (`@name`,
+/// `x.field.tail`) and array FROMs need the scan. Same routing as the native
+/// REPL and server.
+pub fn run_session_query(
+    cache: &ReplCache,
+    source: &crate::source::HprofSource,
+    queries: &[(Query, QueryPlan)],
+    retained: Option<&[u64]>,
+) -> std::io::Result<Vec<QueryResult>> {
+    let mut out = Vec::with_capacity(queries.len());
+    for pair in queries {
+        let (q, plan) = pair;
+        let one = std::slice::from_ref(pair);
+        // The cache visits objects without field data: reference paths and
+        // `@length` need the scan, which takes the retained sizes along.
+        let needs_scan = plan.needs.ref_walk || uses_length(q);
+        let mut r = match retained {
+            Some(ret) if plan.needs.retained && needs_scan => {
+                run_single_source_with_retained(source, one, true, ret)?
+            }
+            Some(ret) if plan.needs.retained => run_resident_with_retained(cache, one, true, ret)?,
+            _ if cache_eligible(q, plan) => run_resident_only(cache, one, true)?,
+            _ => run_single_source(source, one, true)?,
+        };
+        if let Some(first) = r.first_mut() {
+            annotate_interface_instanceof(cache, q, first);
+        }
+        out.append(&mut r);
+    }
+    Ok(out)
+}
+
+/// `FROM INSTANCEOF <interface>` matches nothing: HPROF records each class's
+/// superclass but not the interfaces it implements (an interface's own
+/// "superclass" is java.lang.Object). Rather than a silent "(no rows)", say so
+/// when the class exists but has no instances and no subclass in the dump —
+/// which every interface satisfies.
+fn annotate_interface_instanceof(cache: &ReplCache, q: &Query, r: &mut QueryResult) {
+    if !r.rows.is_empty() || r.error.is_some() || r.note.is_some() {
+        return;
+    }
+    let Some(spec) = q.from.class_spec() else {
+        return;
+    };
+    if !spec.instanceof || spec.is_regex || spec.class_name == "java.lang.Object" {
+        return;
+    }
+    let named = |ci: &crate::pass1::ClassInfo| {
+        cache
+            .p1
+            .strings
+            .get(&ci.name_id)
+            .is_some_and(|n| crate::report::pretty_class_name(n) == spec.class_name)
+    };
+    let Some((&addr, _)) = cache.p1.class_map.iter().find(|(_, ci)| named(ci)) else {
+        return;
+    };
+    if cache.p1.class_map.values().any(|ci| ci.super_id == addr) {
+        return; // has subclasses: a real (abstract) class with no live instances
+    }
+    r.note = Some(format!(
+        "{} has no instances and no subclasses in this dump. If it is an interface: \
+         heap dumps record superclasses, not implemented interfaces, so INSTANCEOF \
+         an interface matches nothing. Use a class, e.g. INSTANCEOF \
+         java.util.AbstractCollection, or a name regex such as FROM \"java\\.util\\..*List\"",
+        spec.class_name
+    ));
+}
+
+/// [`run_single_dump`] over any [`HprofSource`], including an in-memory dump
+/// (the WASM session, which has no file path). Scans the dump, so it answers
+/// queries the warm `ReplCache` cannot, such as reference paths (`@name`,
+/// `x.field.tail`).
+pub fn run_single_source(
+    source: &crate::source::HprofSource,
+    queries: &[(Query, QueryPlan)],
+    reachable_only: bool,
+) -> std::io::Result<Vec<QueryResult>> {
+    run_single_source_with_retained(source, queries, reachable_only, &[])
+}
+
+/// [`run_single_source`] with retained sizes from an earlier full analysis of
+/// the same dump (see [`resume_scan_results`]); `&[]` for none.
+pub fn run_single_source_with_retained(
+    source: &crate::source::HprofSource,
+    queries: &[(Query, QueryPlan)],
+    reachable_only: bool,
+    retained: &[u64],
+) -> std::io::Result<Vec<QueryResult>> {
     if let Some(results) = run_values_only_shortcircuit(queries) {
         return Ok(results);
     }
@@ -2883,8 +3139,7 @@ pub fn run_single_dump(
 
     if inners.is_empty() {
         // Fast path: no subqueries — one scan, no injection.
-        let source = crate::source::HprofSource::from(path);
-        let p1 = crate::pass1::Pass1::run(&source, false)?;
+        let p1 = crate::pass1::Pass1::run(source, false)?;
         let needs_sv = flat.iter().any(|(_, p)| p.needs.string_values);
         let needs_addr = needs_sv
             || flat
@@ -2899,7 +3154,7 @@ pub fn run_single_dump(
         let mut empty_exists = std::collections::HashMap::new();
         let (g, _, shallow_c, class_idx_c, _, state, refwalk_csr, string_values, _sv_trunc) =
             crate::pass2::Pass2::build(
-                &source,
+                source,
                 p1,
                 crate::cvec::Codec::Deflate9,
                 &opts,
@@ -2927,10 +3182,11 @@ pub fn run_single_dump(
         let mut state = state;
         if reachable_only {
             if let Some(dfn) = rpo.as_ref().map(|r| r.dfn.as_slice()) {
+                // Shallow sizes too, or SUM/AVG(@usedHeapSize) come out 0.
                 let reachable_summaries = crate::query::histogram::build_reachable_summaries(
                     &class_idx,
                     dfn,
-                    None,
+                    Some(&shallow),
                     &class_names,
                 );
                 for (slot, r) in
@@ -2940,7 +3196,7 @@ pub fn run_single_dump(
                 }
             }
         }
-        let flat_results = resume_with_string_values(
+        let flat_results = resume_scan_results(
             state,
             &flat,
             string_values,
@@ -2950,6 +3206,7 @@ pub fn run_single_dump(
             Some(&shallow),
             &class_idx,
             &class_names,
+            retained,
         );
         let mut flat_results = flat_results;
         // The scan path consumed its `Pass1` into `Pass2::build`, so it has no
@@ -2995,6 +3252,13 @@ pub fn run_single_dump(
             {
                 let one = vec![(meta.inner.clone(), meta.plan.clone())];
                 let (inner_flat, inner_groups) = expand_union_queries(&one);
+                let crate::source::HprofSource::Path(path, _) = source else {
+                    return Err(std::io::Error::other(
+                        "an inner subquery here needs the full analysis pipeline, \
+                         which reads the dump from a file; it cannot run on an \
+                         in-memory dump",
+                    ));
+                };
                 let mut out = crate::run_oql::run_oql_escalated(
                     path,
                     &inner_flat,
@@ -3029,8 +3293,8 @@ pub fn run_single_dump(
     }
 
     if !simple_inner_queries.is_empty() {
-        let source_inner = crate::source::HprofSource::from(path);
-        let p1_inner = crate::pass1::Pass1::run(&source_inner, false)?;
+        let source_inner = source;
+        let p1_inner = crate::pass1::Pass1::run(source_inner, false)?;
         let mut empty = std::collections::HashMap::new();
         let mut empty_exists_inner = std::collections::HashMap::new();
         // Inner subqueries feed only membership/identity sets via
@@ -3042,7 +3306,7 @@ pub fn run_single_dump(
         // rows match against a MAT-invisible object, breaking parity.
         let (inner_g, .., mut inner_state, _inner_refwalk_csr, _inner_sv, _inner_sv_trunc) =
             crate::pass2::Pass2::build(
-                &source_inner,
+                source_inner,
                 p1_inner,
                 crate::cvec::Codec::Deflate9,
                 &opts,
@@ -3192,8 +3456,8 @@ pub fn run_single_dump(
     }
 
     // ── Outer pass: scan again with IN sets injected ─────────────────────────
-    let source_outer = crate::source::HprofSource::from(path);
-    let p1_outer = crate::pass1::Pass1::run(&source_outer, false)?;
+    let source_outer = source;
+    let p1_outer = crate::pass1::Pass1::run(source_outer, false)?;
     let needs_sv = flat.iter().any(|(_, p)| p.needs.string_values);
     let needs_addr = needs_sv
         || flat
@@ -3215,7 +3479,7 @@ pub fn run_single_dump(
         outer_sv,
         _outer_sv_trunc,
     ) = crate::pass2::Pass2::build(
-        &source_outer,
+        source_outer,
         p1_outer,
         crate::cvec::Codec::Deflate9,
         &opts,
@@ -3246,10 +3510,11 @@ pub fn run_single_dump(
     let mut outer_state = outer_state;
     if reachable_only {
         if let Some(dfn) = outer_rpo.as_ref().map(|r| r.dfn.as_slice()) {
+            // Shallow sizes too, or SUM/AVG(@usedHeapSize) come out 0.
             let reachable_summaries = crate::query::histogram::build_reachable_summaries(
                 &outer_class_idx,
                 dfn,
-                None,
+                Some(&outer_shallow),
                 &outer_class_names,
             );
             for (slot, r) in
@@ -3283,7 +3548,7 @@ pub fn run_single_dump(
             );
         }
     }
-    let mut flat_results = resume_with_string_values(
+    let mut flat_results = resume_scan_results(
         outer_state,
         &flat,
         outer_sv,
@@ -3293,6 +3558,7 @@ pub fn run_single_dump(
         Some(&outer_shallow),
         &outer_class_idx,
         &outer_class_names,
+        retained,
     );
 
     // ── FROM-subquery semi-join: keep only outer rows whose dense index is in
@@ -3894,9 +4160,19 @@ pub struct ReplCache {
     /// Empty when the dump was loaded without offset capture (should not happen
     /// in practice — `build_with_progress` always sets `capture_hprof_offsets`).
     pub offsets: Vec<u64>,
+    /// Decoded String values, built on the first `toString(s)` query and kept
+    /// for the session (building them re-reads the whole dump).
+    pub string_values_memo: std::sync::OnceLock<std::collections::HashMap<u32, String>>,
 }
 
 impl ReplCache {
+    /// Decoded String values for `toString(s)`, computed once per session.
+    pub fn string_values_cached(&self) -> std::collections::HashMap<u32, String> {
+        self.string_values_memo
+            .get_or_init(|| self.build_string_values().unwrap_or_default())
+            .clone()
+    }
+
     pub fn build(
         source: &crate::source::HprofSource,
         reachable_only: bool,
@@ -3968,6 +4244,7 @@ impl ReplCache {
             reachable_only,
             source: source.clone(),
             offsets,
+            string_values_memo: std::sync::OnceLock::new(),
         };
         // Write offsets.bin to the default cache dir so future `heap query` runs
         // can use jsonify without a prior `heap load`. Ignore errors — the query

@@ -252,23 +252,7 @@ impl HprofSession {
                 }
             }
         }
-        let cache = self.cache.as_ref().unwrap();
-
-        let results = if !self.has_any_retained() {
-            run::run_resident_only(&cache, &pairs, true)
-        } else {
-            let retained = match self.decompress_retained() {
-                Ok(r) => r,
-                Err(e) => {
-                    return serde_json::json!({
-                        "ok": false,
-                        "error": { "message": e.to_string() }
-                    })
-                    .to_string();
-                }
-            };
-            run::run_resident_with_retained(&cache, &pairs, true, &retained)
-        };
+        let results = self.run_routed(&pairs);
 
         let results = match results {
             Ok(r) => r,
@@ -308,6 +292,7 @@ impl HprofSession {
                 "rows": rows,
                 "row_count": result.row_count,
                 "truncated": result.truncated,
+                "note": result.note,
             }
         })
         .to_string()
@@ -1044,18 +1029,7 @@ impl HprofSession {
                 Err(e) => return serde_json::json!({"ok":false,"error":e.to_string()}).to_string(),
             }
         }
-        let cache = self.cache.as_ref().unwrap();
-
-        let results = if !self.has_any_retained() {
-            run::run_resident_only(cache, &[(q, optimized)], true)
-        } else {
-            match self.decompress_retained() {
-                Ok(retained) => {
-                    run::run_resident_with_retained(cache, &[(q, optimized)], true, &retained)
-                }
-                Err(e) => return serde_json::json!({"ok":false,"error":e.to_string()}).to_string(),
-            }
-        };
+        let results = self.run_routed(&[(q, optimized)]);
 
         let result = match results {
             Ok(mut r) => r.remove(0),
@@ -1307,18 +1281,7 @@ impl HprofSession {
                 Err(e) => return serde_json::json!({"ok":false,"error":e.to_string()}).to_string(),
             }
         }
-        let cache = self.cache.as_ref().unwrap();
-
-        let results = if !self.has_any_retained() {
-            run::run_resident_only(cache, &[(q, optimized)], true)
-        } else {
-            match self.decompress_retained() {
-                Ok(retained) => {
-                    run::run_resident_with_retained(cache, &[(q, optimized)], true, &retained)
-                }
-                Err(e) => return serde_json::json!({"ok":false,"error":e.to_string()}).to_string(),
-            }
-        };
+        let results = self.run_routed(&[(q, optimized)]);
 
         let result = match results {
             Ok(mut r) => r.remove(0),
@@ -1711,6 +1674,33 @@ impl HprofSession {
 
     fn has_any_retained(&self) -> bool {
         !self.retained.is_empty() || self.retained_c.is_some()
+    }
+
+    /// Run one planned query: warm cache when it can answer it, otherwise a
+    /// scan of the in-memory dump (see `run::run_session_query`). The cache
+    /// must already be built.
+    fn run_routed(
+        &self,
+        pairs: &[(
+            hprof_analyzer::query::ast::Query,
+            hprof_analyzer::query::plan::QueryPlan,
+        )],
+    ) -> std::io::Result<Vec<hprof_analyzer::query::model::QueryResult>> {
+        let cache = self
+            .cache
+            .as_ref()
+            .expect("ReplCache built before run_routed");
+        let retained = if self.has_any_retained() {
+            Some(self.decompress_retained()?)
+        } else {
+            None
+        };
+        hprof_analyzer::query::run::run_session_query(
+            cache,
+            &self.source,
+            pairs,
+            retained.as_deref(),
+        )
     }
 }
 
