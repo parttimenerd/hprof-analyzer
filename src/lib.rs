@@ -2,6 +2,8 @@
 
 #[doc(hidden)]
 pub mod bitset;
+#[doc(hidden)]
+pub mod blockvec;
 #[cfg(feature = "native")]
 pub mod cache;
 #[doc(hidden)]

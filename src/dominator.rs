@@ -25,6 +25,36 @@ use crate::{rpo_dfs::RpoResult, vbyte};
 
 const UNDEFINED: u32 = u32::MAX;
 
+/// Read access to `parent_pre` / `vertex` during phase 1: the dense arrays, or
+/// block-compressed copies read through descending cursors.
+enum PreOrderArrays<'a> {
+    Dense {
+        parent: &'a [u32],
+        vertex: &'a [u32],
+    },
+    Blocked {
+        parent: crate::blockvec::BlockCursor<'a>,
+        vertex: crate::blockvec::BlockCursor<'a>,
+    },
+}
+
+impl PreOrderArrays<'_> {
+    #[inline]
+    fn parent(&mut self, i: usize) -> u32 {
+        match self {
+            PreOrderArrays::Dense { parent, .. } => parent[i],
+            PreOrderArrays::Blocked { parent, .. } => parent.get(i),
+        }
+    }
+    #[inline]
+    fn vertex(&mut self, i: usize) -> u32 {
+        match self {
+            PreOrderArrays::Dense { vertex, .. } => vertex[i],
+            PreOrderArrays::Blocked { vertex, .. } => vertex.get(i),
+        }
+    }
+}
+
 /// Compute immediate dominators for all reachable nodes using SEMI-NCA.
 pub fn compute_dominators(
     n: usize,
@@ -61,6 +91,32 @@ pub fn compute_dominators(
     // idom_pre[i]= pre-order number of immediate dominator of vertex[i]; not
     //              allocated separately — reuses the `ancestor` buffer after
     //              Phase 1 (see rebind below), saving one count-length u32 array.
+    // Phase 1 reads parent_pre[i] and vertex[i] (and vertex[i - PREFETCH_DIST])
+    // in DESCENDING i only, so both are held block-compressed through it and
+    // decoded a block at a time: they are 2 × count × 4 bytes (~4 GB at 514M
+    // objects) that would otherwise sit next to semi/ancestor/label — the
+    // dominator window was the binding RSS peak of basic analysis on the 34 GB
+    // reference dump. They are restored dense once label (then semi) is freed.
+    // The HPROF_DBG_* diagnostics read them at random: keep them dense then.
+    let debug_random_access = std::env::var_os("HPROF_DBG_GRAPH").is_some()
+        || std::env::var_os("HPROF_DBG_EXACT_OFF").is_some();
+    let mut rpo = rpo;
+    let blocked: Option<(crate::blockvec::BlockU32, crate::blockvec::BlockU32)> =
+        // HPROF_DOM_BLOCKED=1 forces the blocked path on small dumps (tests).
+        if debug_random_access
+            || (count < (1 << 20) && std::env::var_os("HPROF_DOM_BLOCKED").is_none())
+        {
+            None
+        } else {
+            let pp = crate::blockvec::BlockU32::from_slice(&rpo.parent_pre)?;
+            crate::trace::drop_vec(std::mem::take(&mut rpo.parent_pre));
+            let vx = crate::blockvec::BlockU32::from_slice(&rpo.vertex)?;
+            crate::trace::drop_vec(std::mem::take(&mut rpo.vertex));
+            crate::trace::trim();
+            crate::trace::probe("dominator: after block-compressing parent_pre+vertex");
+            Some((pp, vx))
+        };
+
     let mut semi = vec![0u32; count];
     let mut ancestor = vec![UNDEFINED; count]; // u32::MAX = no ancestor (unlinked); 0 is a real link to vroot
     let mut label = vec![0u32; count];
@@ -140,9 +196,19 @@ pub fn compute_dominators(
             label[i] = i as u32;
             ancestor[i] = UNDEFINED;
         }
+        let mut pre = match &blocked {
+            Some((pp, vx)) => PreOrderArrays::Blocked {
+                parent: pp.cursor(),
+                vertex: vx.cursor(),
+            },
+            None => PreOrderArrays::Dense {
+                parent: &rpo.parent_pre,
+                vertex: &rpo.vertex,
+            },
+        };
         let res = phase1(
             count,
-            &rpo,
+            &mut pre,
             &vr_adjacent,
             inb_block_off,
             inb_data,
@@ -306,6 +372,13 @@ pub fn compute_dominators(
     //
     // Runs after the loop (i.e. after the HPROF_DBG_GRAPH=1 diagnostic block, so
     // a debug run still gets its full violator breakdown before failing).
+    // label is dead after phase 1: free it, then restore parent_pre dense
+    // (same size) for the invariant check and phase 2.
+    let label = label;
+    crate::trace::drop_vec(label);
+    if let Some((pp, _)) = &blocked {
+        rpo.parent_pre = pp.to_vec()?;
+    }
     let semi_bad_count = (1..count)
         .filter(|&i| (semi[i] as usize) > (rpo.parent_pre[i] as usize))
         .count();
@@ -330,7 +403,6 @@ pub fn compute_dominators(
     // Phase 1 done: `ancestor` and `label` are dead. Reuse `ancestor`'s
     // buffer as `idom_pre` (no new allocation) and free `label`.
     let mut idom_pre = ancestor;
-    crate::trace::drop_vec(label);
 
     // ── Phase 2: compute immediate dominators (forward pre-order) ────────
     // SEMI-NCA: idom[w] = nearest ancestor of parent[w] on the DFS path
@@ -349,6 +421,12 @@ pub fn compute_dominators(
     // (count*4 @514M) region can back the new (n+1)*4 `idom` array in place,
     // rather than adding a fresh 2GB on top of the dominator-window peak.
     crate::trace::drop_vec(semi);
+    if let Some((_, vx)) = blocked {
+        // parent_pre is only read again by the HPROF_DBG_GRAPH check, which
+        // never takes this blocked path.
+        crate::trace::drop_vec(std::mem::take(&mut rpo.parent_pre));
+        rpo.vertex = vx.to_vec()?;
+    }
     crate::trace::probe("dominator: after drop(semi), before idom alloc");
 
     // ── Translate pre-order idom back to node-index space ────────────────
@@ -431,7 +509,7 @@ fn decode_checked(buf: &[u8], pos: usize) -> Option<(u32, usize)> {
 #[allow(clippy::too_many_arguments)]
 fn phase1(
     count: usize,
-    rpo: &RpoResult,
+    pre: &mut PreOrderArrays<'_>,
     vr_adjacent: &crate::bitset::Bitset,
     inb_block_off: &[u64],
     inb_data: &[u8],
@@ -457,7 +535,7 @@ fn phase1(
         #[cfg(target_arch = "x86_64")]
         if i > PREFETCH_DIST && exact_offsets.is_none() {
             let future_i = i - PREFETCH_DIST;
-            let future_node = rpo.vertex[future_i] as usize;
+            let future_node = pre.vertex(future_i) as usize;
             let future_block = future_node / crate::pass2::INB_BLOCK;
             if future_block < inb_block_off.len() {
                 let future_pos = inb_block_off[future_block] as usize;
@@ -471,7 +549,7 @@ fn phase1(
                 }
             }
         }
-        let w_node = rpo.vertex[i] as usize;
+        let w_node = pre.vertex(i) as usize;
 
         // Implicit virtual-root predecessor for GC roots
         if vr_adjacent.get(w_node) {
@@ -543,7 +621,7 @@ fn phase1(
             }
         }
 
-        link(i as u32, rpo.parent_pre[i], ancestor);
+        link(i as u32, pre.parent(i), ancestor);
     }
     Ok(())
 }
