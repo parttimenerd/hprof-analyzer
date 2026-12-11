@@ -762,6 +762,22 @@ pub fn capture_type_ref_graph(g: &Graph) -> (HashMap<(u32, u32), u64>, PairField
     (pair_map_out, pair_fields)
 }
 
+/// Hint the CPU to load `v[i]` (x86_64; no-op elsewhere or out of bounds).
+#[inline(always)]
+fn prefetch_u32(v: &[u32], i: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(x) = v.get(i) {
+        // SAFETY: prefetch is a hint; the pointer is in bounds.
+        unsafe {
+            std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(
+                x as *const u32 as *const i8,
+            )
+        };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (v, i);
+}
+
 /// Fused capture of the type-reference graph AND sparse per-object edge snapshot
 /// in a single O(n × edges) pass over the fwd-CSR.
 ///
@@ -843,6 +859,7 @@ pub fn capture_type_ref_and_obj_graph(
         }
     }
 
+    crate::trace::probe("capture: after captured-node selection");
     // ── Outbound edges for captured sources (sparse, cheap: only top_n) ───────
     {
         let iter: Box<dyn Iterator<Item = u32>> = if all_captured {
@@ -875,12 +892,26 @@ pub fn capture_type_ref_and_obj_graph(
     }
     drop(captured_nodes);
 
+    crate::trace::probe("capture: after outbound edges of captured nodes");
     // ── Fused pass: type-ref accumulation + inbound-for-captured ─────────────
     // One O(n × edges) scan over fwd-CSR. For each edge src→dst:
     //   • accumulate (src_ci, dst_ci) count for type-ref graph
     //   • if dst is captured, append src to inbound_acc[dst]
     let mut inbound_acc: FastU32Map<Vec<(u32, u16)>> = FastU32Map::default();
 
+    // Single-threaded, but cache-conscious: the targets are read sequentially
+    // from fwd_targets, so the random class_idx[dst] lookup and the captured
+    // bit of the edge PREFETCH_AHEAD positions later are prefetched (they would
+    // otherwise be one main-memory miss each, per edge), and the (src, dst)
+    // class-pair counts go through a small direct-mapped cache in front of
+    // pair_map (neighbouring edges repeat pairs; evictions and the final flush
+    // add into pair_map, so the sums are unchanged).
+    const PREFETCH_AHEAD: usize = 16;
+    const PAIR_CACHE: usize = 4096;
+    let mut pc_key = vec![u64::MAX; PAIR_CACHE];
+    let mut pc_cnt = vec![0u64; PAIR_CACHE];
+    let total_edges = g.fwd_offsets.get(n).copied().unwrap_or(0) as usize;
+    let fwd_tgt_len = g.fwd_targets.len().min(total_edges);
     for src_idx in 0..n {
         let start = g.fwd_offsets[src_idx] as usize;
         let end = g.fwd_offsets[src_idx + 1] as usize;
@@ -893,12 +924,28 @@ pub fn capture_type_ref_and_obj_graph(
             continue;
         };
         for pos in start..end {
+            let ahead = pos + PREFETCH_AHEAD;
+            if ahead < fwd_tgt_len {
+                let d = g.fwd_targets.get(ahead) as usize;
+                prefetch_u32(class_idx, d);
+                cap.captured.prefetch(d);
+            }
             let dst = g.fwd_targets.get(pos) as usize;
             // — type-ref —
             if dst < class_idx.len() {
                 let dst_ci = class_idx[dst];
                 let pair_key = (src_ci as u64) << 32 | dst_ci as u64;
-                *pair_map.entry(pair_key).or_insert(0) += 1;
+                let slot = (pair_key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 52) as usize
+                    & (PAIR_CACHE - 1);
+                if pc_key[slot] == pair_key {
+                    pc_cnt[slot] += 1;
+                } else {
+                    if pc_key[slot] != u64::MAX {
+                        *pair_map.entry(pc_key[slot]).or_insert(0) += pc_cnt[slot];
+                    }
+                    pc_key[slot] = pair_key;
+                    pc_cnt[slot] = 1;
+                }
                 if has_names {
                     if let Some(name_idx) = fwd_names.and_then(|v| v.get(pos)).copied() {
                         if name_idx != 0 {
@@ -929,10 +976,25 @@ pub fn capture_type_ref_and_obj_graph(
             }
         }
     }
+    for (k, c) in pc_key.into_iter().zip(pc_cnt) {
+        if k != u64::MAX {
+            *pair_map.entry(k).or_insert(0) += c;
+        }
+    }
     for (dst, vec) in inbound_acc {
         cap.inbound.insert(dst, vec.into_boxed_slice());
     }
 
+    crate::trace::probe("capture: after fused type-ref + inbound scan");
+    if std::env::var_os("HPROF_TIMING").is_some() {
+        let edges = g.fwd_offsets.get(n).copied().unwrap_or(0);
+        let inbound: usize = cap.inbound.values().map(|v| v.len()).sum();
+        eprintln!(
+            "[timing] capture stats: nodes={n} edges={edges} distinct_class_pairs={} pair_field_keys={} captured_inbound_edges={inbound} has_names={has_names}",
+            pair_map.len(),
+            field_tally.len()
+        );
+    }
     // ── Convert field_tally → sorted top-3 per pair ───────────────────────────
     let name_pool = g.field_name_pool.as_deref().unwrap_or(&[]);
     let pair_fields: PairFieldTally = field_tally
@@ -960,6 +1022,7 @@ pub fn capture_type_ref_and_obj_graph(
         .filter(|(_, v)| !v.is_empty())
         .collect();
 
+    crate::trace::probe("capture: after top field names per pair");
     // Unpack u64 keys back to (u32, u32) for the public interface.
     let pair_map_out: HashMap<(u32, u32), u64> = pair_map
         .into_iter()

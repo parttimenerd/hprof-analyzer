@@ -20,6 +20,23 @@ impl Bitset {
         self.words[i >> 6] |= 1u64 << (i & 63);
     }
 
+    /// Hint the CPU to load the word holding bit `i` (x86_64; no-op
+    /// elsewhere). For random-access loops that know their next indices.
+    #[inline(always)]
+    pub fn prefetch(&self, i: usize) {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(w) = self.words.get(i >> 6) {
+            // SAFETY: prefetch is a hint; the pointer is in bounds.
+            unsafe {
+                std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(
+                    w as *const u64 as *const i8,
+                )
+            };
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = i;
+    }
+
     #[inline]
     pub fn get(&self, i: usize) -> bool {
         (self.words[i >> 6] >> (i & 63)) & 1 != 0
