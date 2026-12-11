@@ -443,7 +443,7 @@ fn write_indexed_file(path: &Path, names: &[&str], frames: &[Vec<u8>]) -> io::Re
         offset += len;
     }
 
-    let tmp = path.with_extension("tmp");
+    let tmp = unique_tmp(path);
     let mut f = File::create(&tmp)?;
     f.write_all(MAGIC)?;
     f.write_all(&VERSION.to_le_bytes())?;
@@ -583,9 +583,26 @@ fn read_delta_u32_array(path: &Path, name: &str) -> io::Result<Option<Vec<u32>>>
 
 // ── Compression helpers ───────────────────────────────────────────────────────
 
+/// A temp path next to `path`, unique to this process and write. Cache files
+/// are written to a temp file and renamed into place; a fixed temp name let two
+/// processes on the same dump (e.g. an MCP server and a CLI run) write the same
+/// temp file at once, so one renamed interleaved bytes into place ("incomplete
+/// frame") and the other found its temp file gone ("No such file or
+/// directory").
+fn unique_tmp(path: &Path) -> std::path::PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(format!(".tmp.{}.{seq}", std::process::id()));
+    path.with_file_name(name)
+}
+
 fn write_zstd(path: &Path, data: &[u8]) -> io::Result<()> {
     let enc = zstd::encode_all(data, 3)?;
-    let tmp = path.with_extension("tmp");
+    let tmp = unique_tmp(path);
     fs::write(&tmp, enc)?;
     fs::rename(&tmp, path)
 }
