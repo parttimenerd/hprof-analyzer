@@ -1141,11 +1141,12 @@ th.rpt-sort-desc::after { content: ' ↓'; opacity: .8; font-size: .75em; }
 .nq-del-btn:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
 
 /* ── Dashboard button ────────────────────────────────────────────────────────── */
+/* Same quiet pill as the theme toggle: a secondary action next to Show Report. */
 #btn-dashboard {
-  background: var(--btn-dashboard-bg); border: 1px solid var(--btn-dashboard-border);
-  color: var(--btn-dashboard-fg); font-size: .78rem; padding: 4px 12px;
+  background: transparent; border: 1px solid var(--border); color: var(--muted);
+  font-size: .75rem; padding: 3px 10px; border-radius: 999px;
 }
-#btn-dashboard:hover { opacity: 0.85; }
+#btn-dashboard:hover { color: var(--fg); background: var(--bg2); }
 
 /* ── Viz overlay (floating treemap / histogram) ──────────────────────────────── */
 .viz-overlay {
@@ -1265,3 +1266,7 @@ th.rpt-sort-desc::after { content: ' ↓'; opacity: .8; font-size: .75em; }
 .redact-actions { display: flex; gap: 10px; justify-content: flex-end; }
 .redact-btn-secondary { background: var(--bg2); color: var(--fg); border: 1px solid var(--border); }
 .redact-btn-secondary:hover { background: var(--border); }
+
+/* Upload screen: way back to the dump that is still loaded ("New file"). */
+#resume-session { display: inline-block; margin: 4px auto 0; font-size: .88rem; color: var(--accent); text-decoration: none; }
+#resume-session:hover { text-decoration: underline; }

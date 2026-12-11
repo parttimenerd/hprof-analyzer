@@ -108,3 +108,21 @@ test('sample dump → Analysis shows the full report inline, with one toolbar', 
 
   expect(errors).toEqual([]);
 });
+
+test('OQL shell: an empty INSTANCEOF <interface> result explains itself', async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.goto(baseUrl);
+  await expect(page.locator('#sample-section')).toBeVisible({ timeout: 60_000 });
+  await page.locator('#sample-section').getByText('philosophers', { exact: true }).click();
+  await page.locator('#btn-oql-shell').click();
+  const term = page.locator('#shell-screen .xterm');
+  await expect(term).toBeVisible({ timeout: 180_000 });
+  await term.click();
+  await page.keyboard.type('SELECT * FROM INSTANCEOF java.io.Closeable');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#shell-screen .xterm-rows')).toContainText('no subclasses', { timeout: 30_000 });
+  // And reference paths answer in the browser (they used to error).
+  await page.keyboard.type('SELECT @name AS name FROM java.lang.Thread');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#shell-screen .xterm-rows')).toContainText('main', { timeout: 30_000 });
+});

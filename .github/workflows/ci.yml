@@ -441,7 +441,7 @@ jobs:
             chmod +x ../../cli/hprof-analyzer
             export HPROF_BIN=$GITHUB_WORKSPACE/cli/hprof-analyzer
           fi
-          npx playwright test browser-sample-analysis.spec.ts browser-redact.spec.ts
+          npx playwright test browser-sample-analysis.spec.ts browser-redact.spec.ts browser-navigation.spec.ts
 
   deploy:
     needs: [changes, build-test, pages-wasm, browser-shell]

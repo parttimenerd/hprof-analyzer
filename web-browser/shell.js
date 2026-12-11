@@ -92,6 +92,21 @@ const BOOKMARKS_KEY = 'hprof-analyzer.bookmarks';
 const STORED_QUERIES_KEY = 'hprof-analyzer.stored-queries';
 const STARRED_KEY = 'hprof-analyzer.starred';
 
+// Starred results back the "★ Starred (N)" button: it is hidden until
+// something is starred (/star or ☆ on a result), so it never opens empty.
+function _saveStarred(list) {
+  localStorage.setItem(STARRED_KEY, JSON.stringify(list));
+  _updateStarredButton();
+}
+function _updateStarredButton() {
+  const btn = document.getElementById('btn-dashboard');
+  if (!btn) return;
+  let count = 0;
+  try { count = JSON.parse(localStorage.getItem(STARRED_KEY) || '[]').length; } catch (_) {}
+  btn.textContent = `★ Starred (${count})`;
+  btn.style.display = count > 0 ? '' : 'none';
+}
+
 // Restore last-used server URL into the input on page load
 (function restoreLastUrl() {
   const saved = localStorage.getItem(LAST_URL_KEY);
@@ -299,12 +314,61 @@ function showScreen(id, { pushHistory = true } = {}) {
 }
 
 // Restore the correct screen when the browser back/forward button is used.
+// The report and shell screens need a loaded dump (or a server): a history
+// entry pointing at them after the dump is gone (reload, or a new file whose
+// load failed) falls back to the upload screen instead of an empty screen.
 window.addEventListener('popstate', () => {
   const hash = window.location.hash.slice(1);
   const valid = ['upload-screen', 'connect-screen', 'report-screen', 'shell-screen', 'compare-screen'];
-  const target = valid.includes(hash) ? hash : 'upload-screen';
+  let target = valid.includes(hash) ? hash : 'upload-screen';
+  const hasSession = !!(wasmSession || serverUrl);
+  if ((target === 'report-screen' || target === 'shell-screen') && !hasSession) target = 'upload-screen';
+  if (target === 'report-screen' && wasmSession && !document.getElementById('report-frame')) {
+    // Report not rendered yet in this session (e.g. Forward after Show Report
+    // was opened from the shell): render it now.
+    const html = wasmSession.get_report_html();
+    if (html) { showReport(html, wasmSession._fileName || ''); return; }
+    target = 'shell-screen';
+  }
+  if (target !== hash && !(target === 'upload-screen' && hash === '')) {
+    history.replaceState({ screen: target }, '', target === 'upload-screen' ? location.pathname : '#' + target);
+  }
   showScreen(target, { pushHistory: false });
+  updateResumeLink();
 });
+
+// "New file" keeps the loaded dump until another one replaces it, so Back
+// (or this link on the upload screen) returns to it. Loading a new dump frees
+// the old one (see _loadWithFallback).
+let lastSessionScreen = null;  // 'shell-screen' | 'report-screen' while a dump is loaded
+function updateResumeLink() {
+  const link = document.getElementById('resume-session');
+  if (!link) return;
+  const name = wasmSession && wasmSession._fileName;
+  if (name && lastSessionScreen) {
+    link.textContent = `↪ Back to ${name} (${lastSessionScreen === 'report-screen' ? 'report' : 'OQL shell'})`;
+    link.style.display = '';
+  } else {
+    link.style.display = 'none';
+  }
+}
+function goToNewFile() {
+  // Remember where the user was, so they can come back.
+  const cur = ['report-screen', 'shell-screen'].find(id => document.getElementById(id)?.style.display === 'flex');
+  if (cur && wasmSession) lastSessionScreen = cur;
+  // Fresh upload screen: no stale "file selected / choose a mode" state.
+  selectedFile = null;
+  const dz = document.getElementById('drop-zone');
+  if (dz) dz.classList.remove('file-selected');
+  const dzt = document.getElementById('drop-zone-text');
+  if (dzt) dzt.innerHTML = 'Drop <strong>.hprof</strong> file(s) here, or click to select';
+  const mb = document.getElementById('mode-buttons');
+  if (mb) mb.style.display = 'none';
+  const st = document.getElementById('wasm-load-status');
+  if (st) st.style.display = 'none';
+  showScreen('upload-screen');
+  updateResumeLink();
+}
 
 // ── Toast notifications ────────────────────────────────────────────────────────
 // showToast(msg, type='info'|'success'|'error', durationMs=3500)
@@ -559,6 +623,16 @@ const SAMPLE_DUMPS = [
         'WASM not available. Start the local server and use the OQL Shell mode: ' +
         'hprof-analyzer query heap.hprof --server';
       showScreen('report-screen');
+    }
+  });
+
+  document.getElementById('resume-session').addEventListener('click', e => {
+    e.preventDefault();
+    if (!wasmSession || !lastSessionScreen) return;
+    if (lastSessionScreen === 'report-screen' && document.getElementById('report-frame')) {
+      showScreen('report-screen');
+    } else {
+      showWasmShell(wasmSession._fileName || 'heap.hprof');
     }
   });
 
@@ -1178,6 +1252,7 @@ async function loadWasmSessionWithReport(file, opts = {}) {
   try {
     await enterBlocking(`Parsing ${escHtml(file.name)}…`, compBarEnd2, loadBarEnd, parseEtaMs);
     wasmSession = await _loadWithFallback(bytes, file, onLoadPhase, decompressedSize, 'wasm-progress-label');
+    wasmSession._fileName = file.name;
   } catch (e) {
     msg.innerHTML = _errorHtml('Loading', file.name, e);
     return;
@@ -1392,8 +1467,12 @@ async function _loadWithFallback(bytes, file, onLoadPhase, decompressedSize = 0,
     if (overLimit) await _switchToWasm64Silent(statusLabel);
   }
 
-  // Free any prior wasm32 session before loading (frees its linear memory).
+  // Free any prior wasm32 session before loading (frees its linear memory),
+  // and drop everything tied to it: its report frame and the "Back to" link.
   if (wasmSession) { wasmSession.free(); wasmSession = null; }
+  document.getElementById('report-frame')?.remove();
+  lastSessionScreen = null;
+  updateResumeLink();
 
   try {
     return activeHprof.load_with_progress(bytes, file.name, onLoadPhase);
@@ -1887,9 +1966,15 @@ function renderWasmReport(report, fileName) {
     sectionEls.forEach(el => obs.observe(el));
   }
 }
+let _termSession = null;  // the wasmSession the current terminal belongs to
 function showWasmShell(name) {
   serverUrl = null;
   showScreen('shell-screen');
+  if (term && _termSession === wasmSession) {
+    term.focus();  // same dump: keep the terminal and its scrollback
+    return;
+  }
+  _termSession = wasmSession;
   const badge = document.getElementById('server-badge');
   if (badge) { badge.textContent = '◉ WASM'; badge.style.color = '#7cb8ff'; }
   document.getElementById('server-url-display').textContent = name;
@@ -1962,14 +2047,12 @@ function showReport(report, fileName) {
 }
 
 document.getElementById('btn-new-file').addEventListener('click', () => {
-  if (wasmSession) { wasmSession.free(); wasmSession = null; }
-  serverUrl = null; hasRetained = false; classNames = [];
-  prevScreen = null;
-  window.__hprofGoBack = undefined;
-  window.__hprofGoShell = undefined;
-  window.__hprofOpenTab = undefined;
-  window.__hprofOpenSetup = undefined;
-  showScreen('upload-screen');
+  if (!wasmSession) {
+    // Server-mode report: leaving it ends that connection, as before.
+    serverUrl = null; hasRetained = false; classNames = [];
+    prevScreen = null;
+  }
+  goToNewFile();
 });
 
 document.getElementById('btn-to-shell').addEventListener('click', () => {
@@ -2079,6 +2162,11 @@ function fmtCell(cell, colName) {
     // Address-like columns shown as hex
     if (colName && /address|addr|ptr/i.test(colName)) {
       return '0x' + v.toString(16).toUpperCase().padStart(16, '0');
+    }
+    // Object ids are copied into the next query (inspect, WHERE @objectId = …):
+    // no thousands separators.
+    if (colName && /^(idx|index|id|objectid|@objectid|obj_?index|object_?index)$/i.test(colName)) {
+      return String(v);
     }
     // Byte-size columns shown as human-readable (unless bytesRaw)
     if (!settings.bytesRaw && v >= 0 && colName && /bytes$|_size$|heap_size$/i.test(colName)) {
@@ -2197,6 +2285,7 @@ function showShell() {
 }
 
 document.getElementById('btn-disconnect').addEventListener('click', () => {
+  if (wasmSession && !serverUrl) { goToNewFile(); return; }
   if (wasmSession) { wasmSession.free(); wasmSession = null; }
   serverUrl = null;
   hasRetained = false;
@@ -2212,9 +2301,11 @@ document.getElementById('btn-disconnect').addEventListener('click', () => {
 });
 
 // ── Dashboard button ──────────────────────────────────────────────────────────
+// openDashboard lives in the terminal's scope; it registers itself on window.
 document.getElementById('btn-dashboard').addEventListener('click', () => {
-  if (typeof openDashboard === 'function') openDashboard();
+  if (window.__hprofOpenDashboard) window.__hprofOpenDashboard();
 });
+_updateStarredButton();
 
 // ── Show Report button ────────────────────────────────────────────────────────
 document.getElementById('btn-show-report').addEventListener('click', async () => {
@@ -2222,7 +2313,9 @@ document.getElementById('btn-show-report').addEventListener('click', async () =>
     try {
       const html = wasmSession.get_report_html();
       if (html) {
-        openReportTab(html);
+        // In-app, so the browser's Back returns to the shell (the report bar
+        // has "New tab" for a separate tab).
+        showReport(html, wasmSession._fileName || '');
       } else {
         showToast('Report not yet generated — wait for analysis to complete', 'info');
       }
@@ -3969,7 +4062,7 @@ function startTerminal() {
       const entry = { label, oql: toSave, columns: lastResult.columns, rows: lastResult.rows.slice(0, 200), ts: Date.now() };
       if (idx >= 0) { starred[idx] = entry; } else { starred.unshift(entry); }
       if (starred.length > 20) starred.length = 20;
-      localStorage.setItem(STARRED_KEY, JSON.stringify(starred));
+      _saveStarred(starred);
       term.writeln(`\x1b[33m★\x1b[0m starred as \x1b[1m"${label}"\x1b[0m  \x1b[2m(/dashboard to view · /unstar "${label}" to remove)\x1b[0m`);
       writePrompt();
       return;
@@ -3981,7 +4074,7 @@ function startTerminal() {
       const idx = starred.findIndex(e => e.label === name);
       if (idx >= 0) {
         starred.splice(idx, 1);
-        localStorage.setItem(STARRED_KEY, JSON.stringify(starred));
+        _saveStarred(starred);
         term.writeln(`\x1b[32m✓ unstarred "${name}"\x1b[0m`);
       } else {
         term.writeln(`\x1b[31mno starred result named "${name}"\x1b[0m`);
@@ -4957,7 +5050,7 @@ function startTerminal() {
       const idx = starred.findIndex(e => e.label === label);
       if (idx >= 0) { starred[idx] = entry; } else { starred.unshift(entry); }
       if (starred.length > 20) starred.length = 20;
-      localStorage.setItem(STARRED_KEY, JSON.stringify(starred));
+      _saveStarred(starred);
       starBtn.textContent = '★';
       starBtn.style.color = '#f0d060';
       showToast(`Starred "${label}"`, 'success');
@@ -5010,6 +5103,7 @@ function startTerminal() {
   // ── Dashboard ─────────────────────────────────────────────────────────────────
   let _dashOverlay = null;
 
+  window.__hprofOpenDashboard = () => openDashboard();
   function openDashboard() {
     if (_dashOverlay) { _dashOverlay.remove(); _dashOverlay = null; }
     const starred = JSON.parse(localStorage.getItem(STARRED_KEY) || '[]');
@@ -5062,7 +5156,7 @@ function startTerminal() {
         delBtn.addEventListener('click', () => {
           const s = JSON.parse(localStorage.getItem(STARRED_KEY) || '[]');
           s.splice(ei, 1);
-          localStorage.setItem(STARRED_KEY, JSON.stringify(s));
+          _saveStarred(s);
           card.remove();
           if (grid.children.length === 0) openDashboard();
         });
@@ -5149,6 +5243,8 @@ function startTerminal() {
     const rows = r.rows || [];
     if (rows.length === 0) {
       term.writeln('\x1b[2m(no rows)\x1b[0m');
+      // An empty result can carry the reason (e.g. INSTANCEOF an interface).
+      if (r.note) term.writeln(`\x1b[33m-- ${r.note} --\x1b[0m`);
       return { colNames, adjW: [], isNumeric: [] };
     }
     const isNumeric = colNames.map((_, i) => {
@@ -5481,12 +5577,12 @@ function startTerminal() {
         oql: 'SELECT * FROM java.lang.String LIMIT 10' },
       { desc: 'Class and shallow size, sorted biggest first',
         oql: 'SELECT @displayName AS class, @usedHeapSize AS bytes FROM INSTANCEOF java.lang.Object ORDER BY bytes DESC LIMIT 20' },
-      { desc: 'All subclasses of Collection',
-        oql: 'SELECT * FROM INSTANCEOF java.util.Collection LIMIT 20' },
+      { desc: 'All subclasses of a class (INSTANCEOF; interfaces are not recorded in dumps)',
+        oql: 'SELECT * FROM INSTANCEOF java.util.AbstractCollection LIMIT 20' },
       { desc: 'Objects matching a class-name regex',
         oql: 'SELECT @displayName, @usedHeapSize FROM "java\\.util\\..*" LIMIT 20' },
-      { desc: 'Strings longer than 100 chars',
-        oql: 'SELECT toString(s) AS value, @usedHeapSize AS bytes FROM java.lang.String s ORDER BY bytes DESC LIMIT 20' },
+      { desc: 'Strings longer than 100 chars (length of the backing array)',
+        oql: 'SELECT toString(s) AS value, s.value.@length AS length FROM java.lang.String s WHERE s.value.@length > 100 ORDER BY length DESC LIMIT 20' },
       { desc: 'Distinct class names (DISTINCT)',
         oql: 'SELECT DISTINCT @displayName FROM java.lang.Thread' },
       { desc: 'Retained heap for threads (needs full analysis)',
