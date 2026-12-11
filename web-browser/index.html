@@ -346,8 +346,11 @@ let namedQueries = [];
 let activeHprof = HprofSession;
 let onWasm64 = false;
 
+// The wasm32 module's exports; its linear memory size tells an out-of-memory
+// abort from an ordinary error (see _isOomError in shell.js).
+let _wasm32Exports = null;
 try {
-  await _initWasm({ module_or_path: _b64toBytes(_wasmB64) });
+  _wasm32Exports = await _initWasm({ module_or_path: _b64toBytes(_wasmB64) });
   namedQueries = JSON.parse(HprofSession.named_queries());
   wasmReady = true;
   console.log(`[hprof-analyzer] WASM ready — ${namedQueries.length} named queries loaded`);
@@ -356,6 +359,7 @@ try {
 }
 window._hprofWasmReady = () => wasmReady;
 window._hprofOnWasm64 = () => onWasm64;
+window._hprofWasm32MemoryBytes = () => _wasm32Exports?.memory?.buffer?.byteLength ?? 0;
 
 // Base URL for the experimental wasm64 assets (fetchable, not inlined). Built
 // by scripts/build-browser-wasm64.sh into dist/wasm64/. Overridable for hosting.

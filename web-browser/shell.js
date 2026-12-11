@@ -697,10 +697,20 @@ async function runRedact(file) {
   statusEl.textContent = mode === 'complete' ? 'Redacting (complete, two passes)…' : 'Redacting…';
   await new Promise(r => setTimeout(r, 30));
   let result;
+  const redactOnce = () => activeHprof.redact_with_progress(bytes, file.name, mode, (phase, frac) => {
+    statusEl.textContent = `Redacting (${phase} ${Math.round(frac * 100)}%)…`;
+  });
   try {
-    result = activeHprof.redact_with_progress(bytes, file.name, mode, (phase, frac) => {
-      statusEl.textContent = `Redacting (${phase} ${Math.round(frac * 100)}%)…`;
-    });
+    try {
+      _simulateWasm32Oom('redact');
+      result = redactOnce();
+    } catch (e) {
+      // Out of memory on wasm32: retry on wasm64 with the same bytes.
+      if (!(await _switchAfterOom(e, null))) throw e;
+      statusEl.textContent = 'Redacting with the 64-bit build…';
+      await new Promise(r => setTimeout(r, 30));
+      result = redactOnce();
+    }
   } catch (e) {
     statusEl.textContent = `Redaction failed: ${e}`;
     return;
@@ -1163,9 +1173,11 @@ async function loadWasmSession(file) {
 
   const tDom0 = performance.now();
   try {
+    _simulateWasm32Oom('analysis');
     wasmSession.run_full_analysis_with_progress(onAnalPhase);
     hasRetained = true;
   } catch (e) {
+    if (await _switchAfterOom(e, 'wasm-load-label')) return loadWasmSession(file);
     hasRetained = false;
     showToast(`Analysis failed — @retainedHeapSize unavailable: ${e}`, 'error', 6000);
   }
@@ -1278,6 +1290,7 @@ async function loadWasmSessionWithReport(file, opts = {}) {
 
   const tDom0 = performance.now();
   try {
+    _simulateWasm32Oom('analysis');
     wasmSession.run_full_analysis_with_options_and_progress(
       !!(opts.findDuplicates), !!(opts.collections), onAnalPhase);
     _etaRecord('dominator', domEtaMs, performance.now() - tDom0);
@@ -1290,6 +1303,7 @@ async function loadWasmSessionWithReport(file, opts = {}) {
     classNames = JSON.parse(wasmSession.class_names());
     showReport(reportHtml, file.name);
   } catch (e) {
+    if (await _switchAfterOom(e, 'wasm-progress-label')) return loadWasmSessionWithReport(file, opts);
     msg.innerHTML = _errorHtml('Analysis', file.name, e);
   }
 }
@@ -1366,6 +1380,8 @@ async function compareWasmDumps(files) {
     try {
       session.run_full_analysis_with_progress(() => {});
     } catch (e) {
+      // Out of memory on wasm32: redo the whole comparison on wasm64.
+      if (await _switchAfterOom(e, null)) return compareWasmDumps(files);
       // Analysis failure is non-fatal: retained sizes unavailable but class histogram still works
       setStatus(i, 'analysis partial', 'var(--yellow, #e67e22)');
     }
@@ -1475,6 +1491,7 @@ async function _loadWithFallback(bytes, file, onLoadPhase, decompressedSize = 0,
   updateResumeLink();
 
   try {
+    _simulateWasm32Oom('load');
     return activeHprof.load_with_progress(bytes, file.name, onLoadPhase);
   } catch (e) {
     // OOM fallback: silently retry on wasm64 with the same bytes.
@@ -1489,13 +1506,44 @@ async function _loadWithFallback(bytes, file, onLoadPhase, decompressedSize = 0,
 }
 
 // Detect out-of-memory conditions from WASM/browser errors.
-// Note: Rust panics produce "unreachable" RuntimeErrors — those are NOT OOM,
-// they are logic errors. Only treat allocation failures as OOM.
+// A failed allocation inside Rust aborts, which the browser reports as
+// "RuntimeError: unreachable" — the same trap as a panic. On wasm32 it is an
+// OOM when the module's linear memory is already large (its cap is 4 GiB):
+// then the abort is treated as OOM. A real panic misread this way only costs a
+// retry on wasm64, which surfaces the same error.
+const _WASM32_OOM_MEMORY = 2 * 1024 * 1024 * 1024;  // ≥ 2 GiB in use
 function _isOomError(e) {
   const s = String(e).toLowerCase();
-  return s.includes('out of memory') || s.includes('allocation failed') ||
-         s.includes('memory access out of bounds') ||
-         s.includes('rangeerror') || (e instanceof RangeError);
+  if (s.includes('out of memory') || s.includes('allocation failed') ||
+      s.includes('memory access out of bounds') ||
+      s.includes('rangeerror') || (e instanceof RangeError)) return true;
+  const onWasm64 = window._hprofOnWasm64 && window._hprofOnWasm64();
+  const trap = s.includes('unreachable') || (typeof WebAssembly !== 'undefined' && e instanceof WebAssembly.RuntimeError);
+  const mem = window._hprofWasm32MemoryBytes ? window._hprofWasm32MemoryBytes() : 0;
+  return trap && !onWasm64 && mem >= _WASM32_OOM_MEMORY;
+}
+
+// Test hook: browser-wasm64-fallback.spec.ts sets
+// window.__hprofSimulateWasm32Oom = ['load'|'analysis'|'redact', ...] to make
+// the wasm32 build abort as it does when an allocation fails (a real OOM needs
+// a multi-GB dump). Inert unless set; never fires on wasm64.
+function _simulateWasm32Oom(phase) {
+  const want = window.__hprofSimulateWasm32Oom;
+  if (Array.isArray(want) && want.includes(phase) && !(window._hprofOnWasm64 && window._hprofOnWasm64())) {
+    throw new WebAssembly.RuntimeError('unreachable');
+  }
+}
+
+// After wasm32 ran out of memory (in loading, analysis, compare or redact):
+// switch to the wasm64 build so the caller can redo the work on the same File.
+// Returns true when switched. The wasm32 session is abandoned (its instance may
+// be unusable after the abort, so free() is best-effort).
+async function _switchAfterOom(e, statusLabel) {
+  if (!_isOomError(e) || (window._hprofOnWasm64 && window._hprofOnWasm64())) return false;
+  console.warn('[hprof-analyzer] wasm32 ran out of memory; retrying on wasm64:', e);
+  if (wasmSession) { try { wasmSession.free(); } catch (_) {} wasmSession = null; }
+  showToast('Ran out of memory in the standard build — retrying with the 64-bit build…', 'info', 6000);
+  return _switchToWasm64Silent(statusLabel);
 }
 
 // Return an HTML string for load/analysis errors, with OOM-specific guidance.

@@ -443,6 +443,8 @@ jobs:
             export HPROF_BIN=$GITHUB_WORKSPACE/cli/hprof-analyzer
           fi
           npx playwright test browser-sample-analysis.spec.ts browser-redact.spec.ts browser-navigation.spec.ts
+          # Uses the wasm64 module pages-wasm built (docs/wasm64/).
+          HPROF_WASM64_DIR=$GITHUB_WORKSPACE/docs/wasm64 npx playwright test browser-wasm64-fallback.spec.ts
 
   deploy:
     needs: [changes, build-test, pages-wasm, browser-shell]
