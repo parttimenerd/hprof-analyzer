@@ -329,7 +329,8 @@ jobs:
   # away instead of waiting ~15 min behind build-test (it took 12.7 of
   # deploy's 14.8 min).
   pages-wasm:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # Pushes to main, and manual runs on main (regardless of changes).
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -447,7 +448,7 @@ jobs:
     needs: [changes, build-test, pages-wasm, browser-shell]
     # Allow deploy to run even when build-test was skipped (docs-only push).
     # 'skipped' counts as success here; a genuine failure still blocks deploy.
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.pages-wasm.result == 'success' && needs.browser-shell.result == 'success' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.pages-wasm.result == 'success' && needs.browser-shell.result == 'success' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -531,7 +532,9 @@ jobs:
         uses: actions/deploy-pages@v5
 
   build-release:
-    if: (github.ref == 'refs/heads/main' && github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && needs.changes.outputs.rust == 'true'
+    # Manual runs and version tags always build (and so release); a push to
+    # main only when Rust-relevant files changed.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.changes.outputs.rust == 'true')
     needs: changes
     name: build-release (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
