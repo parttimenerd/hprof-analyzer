@@ -67,11 +67,11 @@ pub const NAMED_QUERIES: &[NamedQuery] = &[
     },
     NamedQuery {
         name: "largest-strings",
-        display: "Largest String objects",
+        display: "Largest String objects (by backing array)",
         group: "Strings",
         needs_retained: false,
         needs_collections: false,
-        oql: "SELECT @objectId AS idx, toString(s) AS value, @usedHeapSize AS bytes FROM java.lang.String s ORDER BY bytes DESC LIMIT 20",
+        oql: "SELECT @objectId AS idx, toString(s) AS value, s.value.@length AS length, s.value.@usedHeapSize AS bytes FROM java.lang.String s ORDER BY bytes DESC LIMIT 20",
     },
     NamedQuery {
         name: "string-count",
@@ -243,19 +243,19 @@ pub const NAMED_QUERIES: &[NamedQuery] = &[
     },
     NamedQuery {
         name: "static-collections",
-        display: "Collection classes by retained size (spots high retained/shallow ratio)",
+        display: "JDK collection classes by retained size (spots high retained/shallow ratio)",
         group: "Exploration",
         needs_retained: true,
-        needs_collections: true,
-        oql: "SELECT classof(x) AS class, COUNT(*) AS n, SUM(@usedHeapSize) AS total_shallow, SUM(@retainedHeapSize) AS total_retained FROM INSTANCEOF java.util.Collection x GROUP BY classof(x) ORDER BY total_retained DESC LIMIT 20",
+        needs_collections: false,
+        oql: "SELECT classof(x) AS class, COUNT(*) AS n, SUM(@usedHeapSize) AS total_shallow, SUM(@retainedHeapSize) AS total_retained FROM \"java\\.util\\.(concurrent\\.)?[A-Za-z]*(List|Set|Map|Queue|Deque|Vector|Stack|Hashtable)\" x GROUP BY classof(x) ORDER BY total_retained DESC LIMIT 30",
     },
     NamedQuery {
         name: "unclosed-resources",
-        display: "File / stream / JDBC resource handle instance counts",
+        display: "JDK file / stream / socket / channel handle counts",
         group: "Exploration",
         needs_retained: false,
-        needs_collections: true,
-        oql: "SELECT classof(x) AS class, COUNT(*) AS n, SUM(@usedHeapSize) AS total_shallow FROM INSTANCEOF java.io.Closeable x GROUP BY classof(x) ORDER BY n DESC LIMIT 30",
+        needs_collections: false,
+        oql: "SELECT classof(x) AS class, COUNT(*) AS n, SUM(@usedHeapSize) AS total_shallow FROM \"(java|sun)\\.[a-z.]*\\.[A-Za-z]*(InputStream|OutputStream|Reader|Writer|Channel|ChannelImpl|Socket|ZipFile|JarFile|RandomAccessFile)\" x GROUP BY classof(x) ORDER BY n DESC LIMIT 30",
     },
 ];
 
@@ -304,17 +304,38 @@ mod tests {
     }
 
     #[test]
-    fn needs_collections_flags_exactly_the_interface_views() {
-        let flagged: Vec<&str> = NAMED_QUERIES
-            .iter()
-            .filter(|nq| nq.needs_collections)
-            .map(|nq| nq.name)
-            .collect();
-        assert_eq!(
-            flagged,
-            vec!["static-collections", "unclosed-resources"],
-            "needs_collections must flag exactly the INSTANCEOF-interface views"
-        );
+    fn no_view_uses_instanceof_on_an_interface() {
+        // Heap dumps record superclasses, not implemented interfaces, so
+        // INSTANCEOF <interface> matches nothing: static-collections and
+        // unclosed-resources used to (Collection / Closeable) and were empty.
+        const INTERFACES: &[&str] = &[
+            "java.util.Collection",
+            "java.util.List",
+            "java.util.Set",
+            "java.util.Map",
+            "java.util.Queue",
+            "java.util.Deque",
+            "java.io.Closeable",
+            "java.lang.AutoCloseable",
+            "java.lang.Runnable",
+            "java.lang.Iterable",
+            "java.lang.CharSequence",
+        ];
+        for nq in NAMED_QUERIES {
+            for i in INTERFACES {
+                let pat = format!("INSTANCEOF {i} ");
+                assert!(
+                    !nq.oql.contains(&pat),
+                    "view {} uses `{pat}`, which never matches",
+                    nq.name
+                );
+            }
+            assert!(
+                !nq.needs_collections,
+                "view {} needs no collections analysis",
+                nq.name
+            );
+        }
     }
 
     #[test]

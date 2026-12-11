@@ -1713,10 +1713,7 @@ impl HprofMcpServer {
         description = "List all 28 built-in named OQL queries grouped by category (Overview, Strings, Collections, Threads, Retained, Exploration). \
                        Each entry has: name, display (human label), group, needs_retained (bool), needs_collections (bool), oql (full SQL for reference). \
                        SHORTCUT: pass the 'name' directly to query() — query({\"oql\":\"leak-suspects\"}) runs the view by name. \
-                       No need to copy the SQL. 'needs_retained' views always work after load_dump. \
-                       'needs_collections' views (static-collections, unclosed-resources) additionally require the dump to have been \
-                       loaded with collections analysis enabled — load_dump({collections:true}) or load_dump({full_analysis:true}) — \
-                       and silently return zero rows otherwise."
+                       No need to copy the SQL. 'needs_retained' views always work after load_dump."
     )]
     async fn list_views(&self) -> Result<CallToolResult, McpError> {
         // Group by category.
