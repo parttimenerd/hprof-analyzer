@@ -4,7 +4,7 @@
 [![crates.io](https://img.shields.io/crates/v/hprof-analyzer.svg)](https://crates.io/crates/hprof-analyzer)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Analyze Java heap dumps and find memory leaks. One binary, no JVM required — generates self-contained HTML reports you can email, diff in CI, or open offline. Peak RSS stays well below the dump size (15 GiB on a 34 GiB dump), so you can analyze on the same machine that took the dump.
+Analyze Java heap dumps and find memory leaks. One binary, no JVM required — generates self-contained HTML reports you can email, diff in CI, or open offline. Peak RSS stays well below the dump size (under 15 GiB on a 34 GiB dump), so you can analyze on the same machine that took the dump.
 
 *By the [SapMachine](https://sapmachine.io) team.*
 
@@ -207,7 +207,7 @@ hprof-analyzer heap report heap.hprof --section leaks
 | `--find-duplicates` | Detect content-identical `String` values and primitive arrays; reports wasted bytes and top offenders. |
 | `--collections` | Container attribution by holder `Class#field`: fill ratios, size distributions, collision rates. Adds ~300 MB peak RSS on large dumps. |
 | `--obj-graph[=small\|medium\|large]` | Capture the outbound-reference graph for the top retained objects. Enables the interactive Object Graph Explorer in HTML reports. Implied by `--full-analysis`. |
-| `--full-analysis` | Shorthand for `--obj-graph --collections --find-duplicates`. Adds ~330 MB peak RSS on large dumps. Also forces the unreachable-forest dominator pass regardless of unreachable object count (see note below). **Note:** on dumps with a large unreachable object set the `unreachable-retained` phase (iterative dominator over the garbage subgraph) can dominate wall time; use `heap report` / `heap query` (disk-cached) for repeated analysis instead. |
+| `--full-analysis` | Shorthand for `--obj-graph --collections --find-duplicates`. Adds peak RSS on top of a basic run: ~190 MiB on a 1 GiB dump, ~3.8 GiB on the 34 GiB reference dump (see [Performance](#performance)). Also forces the unreachable-forest dominator pass regardless of unreachable object count (see note below). **Note:** on dumps with a large unreachable object set the `unreachable-retained` phase (iterative dominator over the garbage subgraph) can dominate wall time; use `heap report` / `heap query` (disk-cached) for repeated analysis instead. |
 | `--field-stats` | Per-class reference-field null/non-null/retained stats for the top-50 classes by instance count. |
 | `--ref-paths` | Capture field-name labels on reference edges (~2 bytes/edge). Enables named field breakdowns in `--field-stats` and richer root paths. |
 | `--reachable-only` | Restrict OQL results to GC-reachable objects (excludes garbage). Off by default for `heap report`; the `heap query` subcommand defaults to reachable-only and uses `--all` to include unreachable objects instead. |
@@ -947,34 +947,34 @@ See [`docs/mat-cache.md`](docs/mat-cache.md) for the full list of generated file
 
 ## Performance
 
-Measured on an AMD Ryzen Threadripper PRO 3995WX (64 cores / 128 threads) with 123 GiB RAM, Linux, commit [`57232f7`](https://github.com/parttimenerd/hprof-analyzer/commit/57232f7), 2026-11-02. "Basic" = default analysis; "Full" = `--full-analysis` (`--obj-graph --collections --find-duplicates`), cold page cache. Wall-clock in `m:ss` or `s`. RSS is peak. The `heap report` / MCP `load_dump` cached path adds ~5–6 GiB peak RSS on large dumps (e.g. 19.5 GiB on the 34 GiB dump) due to cache management overhead; wall time is comparable.
+Measured on an AMD Ryzen Threadripper PRO 3995WX (64 cores / 128 threads) with 123 GiB RAM, Linux, commit [`1a9f8ece`](https://github.com/parttimenerd/hprof-analyzer/commit/1a9f8ece), 2026-12-11, one run at a time on an otherwise idle machine (smaller dumps: best of 3). "Basic" = default analysis; "Full" = `--full-analysis` (`--obj-graph --collections --find-duplicates`). Wall-clock in `m:ss` or `s`. RSS is peak. The analysis is single-threaded. HeapothesYs rows are from commit [`57232f7`](https://github.com/parttimenerd/hprof-analyzer/commit/57232f7) (2026-11-02); those dumps were not re-measured. The `heap report` / MCP `load_dump` cached path adds ~5–6 GiB peak RSS on large dumps (e.g. 19.5 GiB on the 34 GiB dump) due to cache management overhead; wall time is comparable.
 
 | Workload | Dump size | Wall basic | RSS basic | Wall full | RSS full |
 |----------|-----------|------------|-----------|-----------|----------|
-| Renaissance scala-doku | 51 MiB | 1.3 s | 131 MiB | 2.2 s | 211 MiB |
-| gauss-mix | 70 MiB | 1.1 s | 115 MiB | 1.9 s | 183 MiB |
-| naive-bayes | 1.3 GiB | 2.7 s | 186 MiB | 4.8 s | 333 MiB |
-| VS Code JVM | 1.1 GiB | 19.2 s | 485 MiB | 32.9 s | 821 MiB |
+| Renaissance scala-doku | 51 MiB | 1.3 s | 135 MiB | 2.3 s | 219 MiB |
+| gauss-mix | 70 MiB | 1.1 s | 125 MiB | 1.8 s | 191 MiB |
+| naive-bayes | 1.3 GiB | 2.7 s | 198 MiB | 4.2 s | 298 MiB |
+| VS Code JVM | 1.1 GiB | 17.8 s | 572 MiB | 24.0 s | 761 MiB |
 | HeapothesYs 16g | 11 GiB | 1:08 | 967 MiB | 1:42 | 2.19 GiB |
 | HeapothesYs 28g | 20 GiB | 2:12 | 1.82 GiB | 3:27 | 3.67 GiB |
-| Real-world 34g | 34 GiB | 13:55 | 14.12 GiB | 27:06 | 16.74 GiB |
+| Real-world 34g | 34 GiB | 11:59 | 14.73 GiB | 13:58 | 18.57 GiB |
 
 For dumps ≥ 1 GiB, peak RSS is well below the dump size and needs no heap-size tuning. The standard `hprof-analyzer <dump>` command writes no files to disk. The `heap` subcommands and MCP server write a `<dump>.hprof-cache/` directory alongside the dump on first use; subsequent calls reuse it for sub-second load times. Delete it to force re-analysis or free disk space.
 
 <details>
 <summary>Comparison with Eclipse MAT 1.17.0</summary>
 
-Eclipse MAT was run with `ParseHeapDump.sh -Xmx60g` (default parse, no extra report IDs).
+Eclipse MAT was run with `ParseHeapDump.sh -Xmx60g` (default parse, no extra report IDs); MAT figures from 2026-11-02, hprof-analyzer figures basic mode as in the table above.
 
 | Workload | Dump size | Wall (hprof-analyzer) | RSS (hprof-analyzer) | Wall (MAT) | RSS (MAT) |
 |----------|-----------|----------------------|---------------------|------------|-----------|
-| Renaissance scala-doku | 51 MiB | 1.3 s | 131 MiB | 4.8 s | 1.32 GiB |
-| gauss-mix | 70 MiB | 1.1 s | 115 MiB | 4.0 s | 1.31 GiB |
-| naive-bayes | 1.3 GiB | 2.7 s | 186 MiB | 5.3 s | 1.44 GiB |
-| VS Code JVM | 1.1 GiB | 19.2 s | 485 MiB | 27.5 s | 4.39 GiB |
+| Renaissance scala-doku | 51 MiB | 1.3 s | 135 MiB | 4.8 s | 1.32 GiB |
+| gauss-mix | 70 MiB | 1.1 s | 125 MiB | 4.0 s | 1.31 GiB |
+| naive-bayes | 1.3 GiB | 2.7 s | 198 MiB | 5.3 s | 1.44 GiB |
+| VS Code JVM | 1.1 GiB | 17.8 s | 572 MiB | 27.5 s | 4.39 GiB |
 | HeapothesYs 16g | 11 GiB | 1:08 | 967 MiB | 1:02 | 5.83 GiB |
 | HeapothesYs 28g | 20 GiB | 2:12 | 1.82 GiB | 1:55 | 7.39 GiB |
-| Real-world 34g | 34 GiB | 13:55 | 14.12 GiB | 19:18 | 79.73 GiB |
+| Real-world 34g | 34 GiB | 11:59 | 14.73 GiB | 19:18 | 79.73 GiB |
 
 Correctness is validated against MAT 1.17.0: the `compare mat` subcommand diffs a MAT System Overview export against our JSON, and the parity fixtures gate on it.
 
