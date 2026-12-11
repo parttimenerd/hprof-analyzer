@@ -324,6 +324,9 @@ fn analyze_to_report_once(
     let _t_pipe = std::time::Instant::now();
     macro_rules! t_pipe {
         ($label:expr) => {
+            if crate::trace::perf_enabled() {
+                crate::trace::mark(&format!("pipeline/{}", $label));
+            }
             #[cfg(not(target_family = "wasm"))]
             if std::env::var_os("HPROF_TIMING").is_some() {
                 eprintln!(

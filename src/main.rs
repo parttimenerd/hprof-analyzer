@@ -141,6 +141,15 @@ struct Cli {
     #[arg(long)]
     trace_rss: bool,
 
+    /// Write a performance profile of the analysis to PATH (JSON) and print a
+    /// summary to stderr: per sub-phase wall time, CPU share (CPU-bound vs
+    /// waiting on I/O), bytes read (a full re-scan of the dump shows up here),
+    /// RSS, and how much each step raised peak RSS, plus which step set the
+    /// peak. Built on the HPROF_TIMING phase markers and --trace-rss probes;
+    /// costs nothing when off. Analyze-only.
+    #[arg(long, value_name = "PATH")]
+    perf_report: Option<std::path::PathBuf>,
+
     /// Show a live progress line on stderr. `auto` (default) enables it only
     /// when stderr is a terminal and --verbose is not set.
     #[arg(long, value_enum, default_value_t = ProgressWhen::Auto)]
@@ -3538,6 +3547,9 @@ fn run_default(cli: Cli) {
         };
         progress::set_enabled(show_progress);
         trace::set_enabled(cli.trace_rss);
+        if cli.perf_report.is_some() {
+            trace::perf_enable();
+        }
         let fmt = if cli.dev || cli.bundle_path.is_some() {
             // --dev implies HTML unless an explicit format or .html extension already means HTML.
             let base = resolve_format(cli.format, cli.output.as_deref());
@@ -3633,7 +3645,7 @@ fn run_default(cli: Cli) {
             }
             None => None,
         };
-        if let Err(e) = run(
+        let result = run(
             &input,
             cli.output.as_deref(),
             fmt,
@@ -3641,7 +3653,17 @@ fn run_default(cli: Cli) {
             cvec::Codec::Deflate1,
             opts,
             mat,
-        ) {
+        );
+        // Written for failed runs too: a breakdown up to the failure helps most.
+        if let Some(path) = &cli.perf_report {
+            if let Err(e) = trace::write_perf_report(path) {
+                eprintln!(
+                    "warning: could not write --perf-report {}: {e}",
+                    path.display()
+                );
+            }
+        }
+        if let Err(e) = result {
             fail(analyze_error_hint(&input, &e));
         }
     } else {
@@ -3715,6 +3737,9 @@ fn analyze_to_report_inner(
     let _t_pipe = std::time::Instant::now();
     macro_rules! t_pipe {
         ($label:expr) => {
+            if trace::perf_enabled() {
+                trace::mark(&format!("pipeline/{}", $label));
+            }
             if std::env::var_os("HPROF_TIMING").is_some() {
                 eprintln!(
                     "[timing] {}: {:.3}s",
@@ -5072,6 +5097,9 @@ fn run_once(
     // to run() start (~wall). Gated on HPROF_TIMING like the pass2 markers.
     macro_rules! t_dark {
         ($label:expr) => {
+            if trace::perf_enabled() {
+                trace::mark(&format!("pipeline/{}", $label));
+            }
             if std::env::var_os("HPROF_TIMING").is_some() {
                 eprintln!(
                     "[timing] {}: {:.3}s",

@@ -571,6 +571,9 @@ pub fn build_model(
     let _t_bm = std::time::Instant::now();
     macro_rules! t_bm {
         ($label:expr) => {
+            if crate::trace::perf_enabled() {
+                crate::trace::mark(&format!("build_model/{}", $label));
+            }
             #[cfg(not(target_family = "wasm"))]
             if std::env::var_os("HPROF_TIMING").is_some() {
                 eprintln!(

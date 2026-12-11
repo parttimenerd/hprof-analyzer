@@ -86,6 +86,9 @@ impl Pass2 {
         let _t_build = Instant::now();
         macro_rules! t_phase {
             ($label:expr) => {
+                if crate::trace::perf_enabled() {
+                    crate::trace::mark(&format!("pass2/{}", $label));
+                }
                 #[cfg(not(target_family = "wasm"))]
                 if std::env::var_os("HPROF_TIMING").is_some() {
                     eprintln!(
