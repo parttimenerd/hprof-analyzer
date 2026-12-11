@@ -53,6 +53,25 @@ pub struct ClassInfo {
     pub static_prim_bytes: u32,
 }
 
+/// Target spacing of [`RecordChunk`] checkpoints, in dump bytes.
+pub const RECORD_CHUNK_BYTES: u64 = 256 * 1024;
+
+/// One entry of the sparse seek index over the heap-dump records: the
+/// heap sub-records in `pos..end` (stream offsets; `pos` is a sub-record
+/// boundary, `end` the next checkpoint or the end of the segment) and the
+/// smallest / largest object address among them (`min_addr > max_addr` when
+/// the chunk holds no objects). HPROF writes objects in long ascending
+/// address runs, so the ranges are tight and a lookup of a few thousand
+/// addresses touches a few thousand chunks instead of re-reading the dump.
+/// About 32 bytes per 256 KiB of dump.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordChunk {
+    pub pos: u64,
+    pub end: u64,
+    pub min_addr: u64,
+    pub max_addr: u64,
+}
+
 /// Result of pass 1: interned strings, class/thread metadata, the `id_map`, and
 /// the parallel per-object arrays (all 1:1 by index) that pass 2 consumes.
 pub struct Pass1 {
@@ -138,6 +157,10 @@ pub struct Pass1 {
     /// (decompressed stream position), in the same dense-id order as `id_map`.
     /// Used to emit the MAT `o2hprof` index. Empty when MAT emission is off.
     pub hprof_offsets: Vec<u64>,
+    /// Sparse seek index over the heap records, in file order (see
+    /// [`RecordChunk`]). Positions are decompressed-stream offsets, so only
+    /// usable for random access on uncompressed inputs.
+    pub record_chunks: Vec<RecordChunk>,
     /// True if the input gzip stream was truncated (detected by `LenientGzDecoder`).
     #[allow(dead_code)]
     pub truncated_input: bool,
@@ -181,6 +204,9 @@ impl Pass1 {
         // Per-object hprof file offsets. Only grown when MAT emission is requested;
         // stays empty (zero RSS) on the default analyze path.
         let mut tmp_hprof_offsets: Vec<u64> = Vec::new();
+        // Record-chunk checkpoints: (pos, segment end, first object index).
+        let mut chunk_marks: Vec<(u64, u64, u64)> = Vec::new();
+        let mut next_chunk_mark: u64 = 0;
         let mut gc_root_addrs: Vec<u64> = Vec::new();
         let mut gc_root_types: Vec<u8> = Vec::new();
         let mut thread_serial_to_obj_id: HashMap<u32, u64> = HashMap::default();
@@ -332,6 +358,8 @@ impl Pass1 {
                         &mut tmp_alloc_serial,
                         &mut tmp_hprof_offsets,
                         capture_hprof_offsets,
+                        &mut chunk_marks,
+                        &mut next_chunk_mark,
                         &mut gc_root_addrs,
                         &mut gc_root_types,
                         &mut thread_serial_to_obj_id,
@@ -460,6 +488,8 @@ impl Pass1 {
         // Note: tmp_kind is eliminated — kind bits are packed into tmp_class_ids
         // upper 2 bits, saving ~512 MB during the sort window.
         let n = tmp_addrs.len();
+        let record_chunks = finish_record_chunks(&chunk_marks, &tmp_addrs);
+        drop(chunk_marks);
         // P1-05: sort-index range is u32; more than u32::MAX records wraps silently.
         if n > u32::MAX as usize {
             return Err(io::Error::new(
@@ -603,10 +633,37 @@ impl Pass1 {
             heap_dump_segments,
             gc_root_tag_counts,
             hprof_offsets: tmp_hprof_offsets,
+            record_chunks,
             truncated_input,
             redacted,
         })
     }
+}
+
+/// Turns the checkpoints `(pos, segment end, first object index)` into
+/// [`RecordChunk`]s: each chunk ends at the next checkpoint or its segment's
+/// end, and spans the objects `first..next.first` of `addrs` (record order).
+fn finish_record_chunks(marks: &[(u64, u64, u64)], addrs: &[u64]) -> Vec<RecordChunk> {
+    let mut out = Vec::with_capacity(marks.len());
+    for (k, &(pos, seg_end, first)) in marks.iter().enumerate() {
+        let (end, last) = match marks.get(k + 1) {
+            Some(&(next_pos, _, next_first)) => (next_pos.min(seg_end), next_first),
+            None => (seg_end, addrs.len() as u64),
+        };
+        let objs = &addrs[first as usize..last as usize];
+        let (mut min_addr, mut max_addr) = (u64::MAX, 0u64);
+        for &a in objs {
+            min_addr = min_addr.min(a);
+            max_addr = max_addr.max(a);
+        }
+        out.push(RecordChunk {
+            pos,
+            end,
+            min_addr,
+            max_addr,
+        });
+    }
+    out
 }
 
 /// Scans one HEAP_DUMP(_SEGMENT) body, appending one entry per object to the
@@ -625,6 +682,8 @@ fn scan_heap_segment(
     tmp_alloc_serial: &mut Vec<u32>,
     tmp_hprof_offsets: &mut Vec<u64>,
     capture_hprof_offsets: bool,
+    chunk_marks: &mut Vec<(u64, u64, u64)>,
+    next_chunk_mark: &mut u64,
     gc_root_addrs: &mut Vec<u64>,
     gc_root_types: &mut Vec<u8>,
     thread_serial_to_obj_id: &mut HashMap<u32, u64>,
@@ -637,8 +696,18 @@ fn scan_heap_segment(
     gc_root_tag_counts: &mut HashMap<u8, u64>,
 ) -> io::Result<()> {
     let ids = id_size as u64;
+    let seg_end = r.bytes_consumed() + remaining;
+    let mut seg_start = true;
 
     while remaining > 0 {
+        // Checkpoint for the record-chunk index: the first sub-record of every
+        // segment, then one per RECORD_CHUNK_BYTES.
+        let pos = r.bytes_consumed();
+        if seg_start || pos >= *next_chunk_mark {
+            chunk_marks.push((pos, seg_end, tmp_addrs.len() as u64));
+            *next_chunk_mark = pos + RECORD_CHUNK_BYTES;
+            seg_start = false;
+        }
         let sub_tag = r.u1()?;
         sub_remaining(&mut remaining, 1)?;
 

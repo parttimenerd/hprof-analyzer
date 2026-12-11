@@ -394,6 +394,24 @@ impl HprofReader {
         Ok(reader)
     }
 
+    /// Reader over raw heap records with no HPROF header: `inner` must be
+    /// positioned at stream offset `offset` (a record boundary) and yield only
+    /// the bytes to scan. `bytes_consumed` starts at `offset`, so positions
+    /// stay absolute. Used for indexed random access to uncompressed dumps.
+    pub(crate) fn raw_records(inner: impl Read + 'static, offset: u64, id_size: u8) -> Self {
+        HprofReader {
+            format: String::new(),
+            id_size,
+            timestamp_ms: 0,
+            inner: Box::new(inner),
+            buf: vec![0u8; BUF_CAP],
+            pos: 0,
+            end: 0,
+            bytes_consumed: offset,
+            truncated_input: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     /// Construct a reader from any `Read` implementation with a fresh (always-false)
     /// truncation flag. Used by `open_zip` and tests.
     pub(crate) fn from_reader(r: impl Read + 'static) -> io::Result<Self> {

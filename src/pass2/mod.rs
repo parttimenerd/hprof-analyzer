@@ -1012,8 +1012,10 @@ impl Pass2 {
         } else {
             None
         };
+        let plain_source = source.is_plain().unwrap_or(false).then_some(source);
         let (thread_props, (system_properties, jvm_version)) = resolve_thread_and_props(
             &open,
+            plain_source,
             &p1,
             captured_thread_blobs,
             captured_props_addr,

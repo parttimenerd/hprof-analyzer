@@ -7,8 +7,8 @@ use std::io;
 use crate::{pass1::Pass1, types::HprofType};
 
 use super::{
-    ThreadProps, ThreadStack, collect_blobs, decode_java_string, field_offset, read_ref,
-    scan_class_dumps,
+    ThreadProps, ThreadStack, collect_blobs, collect_blobs_indexed, decode_java_string,
+    field_offset, read_ref, scan_class_dumps,
 };
 
 /// Cached byte offsets of the `(daemon, priority, threadStatus)` fields within a
@@ -161,6 +161,7 @@ trait BlobWorklist {
 fn drive_shared_worklists<O>(
     open: O,
     id_size: u8,
+    indexed: Option<(&crate::source::HprofSource, &[crate::pass1::RecordChunk])>,
     lists: &mut [&mut dyn BlobWorklist],
 ) -> io::Result<()>
 where
@@ -179,7 +180,12 @@ where
         if wi.is_empty() && wp.is_empty() && wo.is_empty() {
             break;
         }
-        let (inst, prim, obj) = collect_blobs(&open, id_size, &wi, &wp, &wo)?;
+        let (inst, prim, obj) = match indexed {
+            Some((source, chunks)) => {
+                collect_blobs_indexed(&open, source, chunks, id_size, &wi, &wp, &wo)?
+            }
+            None => collect_blobs(&open, id_size, &wi, &wp, &wo)?,
+        };
         for l in lists.iter_mut() {
             l.ingest(&inst, &prim, &obj);
         }
@@ -193,8 +199,12 @@ where
 /// scans (the old sum of both resolvers) down toward ~5. Byte-exact output is
 /// preserved: each worklist runs the same decode logic as its standalone
 /// counterpart. Returns `(thread props, system props, jvm version)`.
+/// `plain_source` (an uncompressed dump) lets each round read only the
+/// record chunks holding its wanted objects (`Pass1::record_chunks`)
+/// instead of the whole file.
 pub(crate) fn resolve_thread_and_props<O>(
     open: O,
+    plain_source: Option<&crate::source::HprofSource>,
     p1: &Pass1,
     prefetched_thread_blobs: HashMap<u64, (u64, Vec<u8>)>,
     prefetched_props_addr: u64,
@@ -207,7 +217,8 @@ where
     let mut props = PropsWorklist::new(&open, p1, prefetched_props_addr, prefetched_props_blob)?;
     {
         let mut lists: [&mut dyn BlobWorklist; 2] = [&mut threads, &mut props];
-        drive_shared_worklists(&open, p1.id_size, &mut lists)?;
+        let indexed = plain_source.map(|s| (s, p1.record_chunks.as_slice()));
+        drive_shared_worklists(&open, p1.id_size, indexed, &mut lists)?;
     }
     Ok((threads.finish(p1), props.finish()))
 }

@@ -614,8 +614,7 @@ pub(crate) fn collect_blobs<O>(
 where
     O: Fn() -> io::Result<HprofReader>,
 {
-    use crate::types::{HprofType, heap, tags};
-    let ids = id_size as u64;
+    use crate::types::tags;
     let mut inst_blobs: std::collections::HashMap<u64, (u64, Vec<u8>)> =
         std::collections::HashMap::new();
     let mut prim_blobs: std::collections::HashMap<u64, Vec<u8>> = std::collections::HashMap::new();
@@ -633,108 +632,14 @@ where
             Some(h) => h,
         };
         let result: io::Result<()> = (|| match tag {
-            tags::HEAP_DUMP | tags::HEAP_DUMP_SEGMENT => {
-                let mut remaining = length;
-                while remaining > 0 {
-                    let sub_tag = r.u1()?;
-                    sub_remaining(&mut remaining, 1)?;
-                    match sub_tag {
-                        heap::ROOT_SYSTEM_CLASS
-                        | heap::ROOT_UNKNOWN
-                        | heap::ROOT_MONITOR_USED
-                        | heap::ROOT_STICKY_CLASS
-                        | heap::ROOT_INTERNED_STRING
-                        | heap::ROOT_DEBUGGER
-                        | heap::ROOT_VM_INTERNAL
-                        | heap::ROOT_FINALIZING
-                        | heap::ROOT_REFERENCE_CLEANUP => {
-                            r.skip(ids)?;
-                            sub_remaining(&mut remaining, ids)?;
-                        }
-                        heap::ROOT_JNI_GLOBAL => {
-                            r.skip(2 * ids)?;
-                            sub_remaining(&mut remaining, 2 * ids)?;
-                        }
-                        heap::ROOT_JNI_LOCAL
-                        | heap::ROOT_JAVA_FRAME
-                        | heap::ROOT_JNI_MONITOR
-                        | heap::ROOT_THREAD_OBJ => {
-                            r.skip(ids + 8)?;
-                            sub_remaining(&mut remaining, ids + 8)?;
-                        }
-                        heap::ROOT_NATIVE_STACK | heap::ROOT_THREAD_BLOCK => {
-                            r.skip(ids + 4)?;
-                            sub_remaining(&mut remaining, ids + 4)?;
-                        }
-                        heap::HEAP_DUMP_INFO => {
-                            r.skip(4 + ids)?;
-                            sub_remaining(&mut remaining, 4 + ids)?;
-                        }
-                        heap::CLASS_DUMP => {
-                            let consumed = skip_class_dump(&mut r, id_size)?;
-                            sub_remaining(&mut remaining, consumed)?;
-                        }
-                        heap::INSTANCE_DUMP => {
-                            let addr = r.id()?;
-                            r.skip(4)?;
-                            let class_id = r.id()?;
-                            let data_len = r.u4()? as u64;
-                            sub_remaining(&mut remaining, ids + 4 + ids + 4 + data_len)?;
-                            if wanted_inst.contains(&addr) {
-                                r.read_bytes_reuse(&mut scratch, data_len as usize)?;
-                                inst_blobs.insert(addr, (class_id, scratch.clone()));
-                            } else {
-                                r.skip(data_len)?;
-                            }
-                        }
-                        heap::OBJ_ARRAY_DUMP => {
-                            let addr = r.id()?;
-                            r.skip(4)?;
-                            let count = r.u4()? as u64;
-                            r.skip(ids)?;
-                            let byte_len = count.saturating_mul(ids);
-                            sub_remaining(&mut remaining, ids + 4 + 4 + ids + byte_len)?;
-                            if wanted_obj.contains(&addr) {
-                                r.read_bytes_reuse(&mut scratch, byte_len as usize)?;
-                                obj_blobs.insert(addr, scratch.clone());
-                            } else {
-                                r.skip(byte_len)?;
-                            }
-                        }
-                        heap::PRIM_ARRAY_NODATA_DUMP => {
-                            // Android ART: same header as PRIM_ARRAY_DUMP but no element data.
-                            r.skip(ids + 4 + 4 + 1)?;
-                            sub_remaining(&mut remaining, ids + 4 + 4 + 1)?;
-                        }
-
-                        heap::PRIM_ARRAY_DUMP => {
-                            let addr = r.id()?;
-                            r.skip(4)?;
-                            let count = r.u4()? as u64;
-                            let elem_type = r.u1()?;
-                            let esz = HprofType::from_code(elem_type)
-                                .map(|t| t.byte_size() as u64)
-                                .unwrap_or(1);
-                            let byte_len = count.saturating_mul(esz);
-                            sub_remaining(&mut remaining, ids + 4 + 4 + 1 + byte_len)?;
-                            if wanted_prim.contains(&addr) {
-                                r.read_bytes_reuse(&mut scratch, byte_len as usize)?;
-                                prim_blobs.insert(addr, scratch.clone());
-                            } else {
-                                r.skip(byte_len)?;
-                            }
-                        }
-                        other => {
-                            eprintln!(
-                                "[warn] unknown heap sub-tag 0x{other:02x} in collect_blobs — skipping segment remainder ({remaining} bytes)"
-                            );
-                            r.skip(remaining)?;
-                            return Ok(());
-                        }
-                    }
-                }
-                Ok(())
-            }
+            tags::HEAP_DUMP | tags::HEAP_DUMP_SEGMENT => scan_blob_records(
+                &mut r,
+                id_size,
+                length,
+                (wanted_inst, wanted_prim, wanted_obj),
+                (&mut inst_blobs, &mut prim_blobs, &mut obj_blobs),
+                &mut scratch,
+            ),
             tags::HEAP_DUMP_END => Err(io::Error::new(HEAP_DUMP_END_KIND, "heap_dump_end")),
             _ => r.skip(length),
         })();
@@ -752,9 +657,302 @@ where
     Ok((inst_blobs, prim_blobs, obj_blobs))
 }
 
+type BlobMaps<'a> = (
+    &'a mut std::collections::HashMap<u64, (u64, Vec<u8>)>,
+    &'a mut std::collections::HashMap<u64, Vec<u8>>,
+    &'a mut std::collections::HashMap<u64, Vec<u8>>,
+);
+type WantedSets<'a> = (
+    &'a std::collections::HashSet<u64>,
+    &'a std::collections::HashSet<u64>,
+    &'a std::collections::HashSet<u64>,
+);
+
+/// The heap sub-records of `remaining` bytes at the reader's position:
+/// captures the wanted instance / primitive-array / object-array bodies.
+/// Shared by the full scan ([`collect_blobs`]) and the indexed one
+/// ([`collect_blobs_indexed`]), so both decode identically.
+fn scan_blob_records(
+    r: &mut HprofReader,
+    id_size: u8,
+    mut remaining: u64,
+    (wanted_inst, wanted_prim, wanted_obj): WantedSets<'_>,
+    (inst_blobs, prim_blobs, obj_blobs): BlobMaps<'_>,
+    scratch: &mut Vec<u8>,
+) -> io::Result<()> {
+    use crate::types::{HprofType, heap};
+    let ids = id_size as u64;
+    while remaining > 0 {
+        let sub_tag = r.u1()?;
+        sub_remaining(&mut remaining, 1)?;
+        match sub_tag {
+            heap::ROOT_SYSTEM_CLASS
+            | heap::ROOT_UNKNOWN
+            | heap::ROOT_MONITOR_USED
+            | heap::ROOT_STICKY_CLASS
+            | heap::ROOT_INTERNED_STRING
+            | heap::ROOT_DEBUGGER
+            | heap::ROOT_VM_INTERNAL
+            | heap::ROOT_FINALIZING
+            | heap::ROOT_REFERENCE_CLEANUP => {
+                r.skip(ids)?;
+                sub_remaining(&mut remaining, ids)?;
+            }
+            heap::ROOT_JNI_GLOBAL => {
+                r.skip(2 * ids)?;
+                sub_remaining(&mut remaining, 2 * ids)?;
+            }
+            heap::ROOT_JNI_LOCAL
+            | heap::ROOT_JAVA_FRAME
+            | heap::ROOT_JNI_MONITOR
+            | heap::ROOT_THREAD_OBJ => {
+                r.skip(ids + 8)?;
+                sub_remaining(&mut remaining, ids + 8)?;
+            }
+            heap::ROOT_NATIVE_STACK | heap::ROOT_THREAD_BLOCK => {
+                r.skip(ids + 4)?;
+                sub_remaining(&mut remaining, ids + 4)?;
+            }
+            heap::HEAP_DUMP_INFO => {
+                r.skip(4 + ids)?;
+                sub_remaining(&mut remaining, 4 + ids)?;
+            }
+            heap::CLASS_DUMP => {
+                let consumed = skip_class_dump(r, id_size)?;
+                sub_remaining(&mut remaining, consumed)?;
+            }
+            heap::INSTANCE_DUMP => {
+                let addr = r.id()?;
+                r.skip(4)?;
+                let class_id = r.id()?;
+                let data_len = r.u4()? as u64;
+                sub_remaining(&mut remaining, ids + 4 + ids + 4 + data_len)?;
+                if wanted_inst.contains(&addr) {
+                    r.read_bytes_reuse(scratch, data_len as usize)?;
+                    inst_blobs.insert(addr, (class_id, scratch.clone()));
+                } else {
+                    r.skip(data_len)?;
+                }
+            }
+            heap::OBJ_ARRAY_DUMP => {
+                let addr = r.id()?;
+                r.skip(4)?;
+                let count = r.u4()? as u64;
+                r.skip(ids)?;
+                let byte_len = count.saturating_mul(ids);
+                sub_remaining(&mut remaining, ids + 4 + 4 + ids + byte_len)?;
+                if wanted_obj.contains(&addr) {
+                    r.read_bytes_reuse(scratch, byte_len as usize)?;
+                    obj_blobs.insert(addr, scratch.clone());
+                } else {
+                    r.skip(byte_len)?;
+                }
+            }
+            heap::PRIM_ARRAY_NODATA_DUMP => {
+                // Android ART: same header as PRIM_ARRAY_DUMP but no element data.
+                r.skip(ids + 4 + 4 + 1)?;
+                sub_remaining(&mut remaining, ids + 4 + 4 + 1)?;
+            }
+
+            heap::PRIM_ARRAY_DUMP => {
+                let addr = r.id()?;
+                r.skip(4)?;
+                let count = r.u4()? as u64;
+                let elem_type = r.u1()?;
+                let esz = HprofType::from_code(elem_type)
+                    .map(|t| t.byte_size() as u64)
+                    .unwrap_or(1);
+                let byte_len = count.saturating_mul(esz);
+                sub_remaining(&mut remaining, ids + 4 + 4 + 1 + byte_len)?;
+                if wanted_prim.contains(&addr) {
+                    r.read_bytes_reuse(scratch, byte_len as usize)?;
+                    prim_blobs.insert(addr, scratch.clone());
+                } else {
+                    r.skip(byte_len)?;
+                }
+            }
+            other => {
+                eprintln!(
+                    "[warn] unknown heap sub-tag 0x{other:02x} in collect_blobs — skipping segment remainder ({remaining} bytes)"
+                );
+                r.skip(remaining)?;
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`collect_blobs`] over a plain dump with pass 1's record-chunk index:
+/// reads only the chunks whose address range covers a wanted address, in
+/// file order (so a duplicated address resolves to its last record, as in
+/// the full scan). Falls back to the full scan when the selected chunks
+/// cover more than 40 % of the heap bytes, where one sequential read is
+/// cheaper. `HPROF_NO_CHUNK_INDEX` forces the full scan.
+#[allow(clippy::type_complexity)]
+pub(crate) fn collect_blobs_indexed<O>(
+    open: O,
+    source: &crate::source::HprofSource,
+    chunks: &[crate::pass1::RecordChunk],
+    id_size: u8,
+    wanted_inst: &std::collections::HashSet<u64>,
+    wanted_prim: &std::collections::HashSet<u64>,
+    wanted_obj: &std::collections::HashSet<u64>,
+) -> io::Result<(
+    std::collections::HashMap<u64, (u64, Vec<u8>)>,
+    std::collections::HashMap<u64, Vec<u8>>,
+    std::collections::HashMap<u64, Vec<u8>>,
+)>
+where
+    O: Fn() -> io::Result<HprofReader>,
+{
+    let selected = select_chunks(chunks, [wanted_inst, wanted_prim, wanted_obj]);
+    let selected_bytes: u64 = selected.iter().map(|c| c.end - c.pos).sum();
+    let total_bytes: u64 = chunks.iter().map(|c| c.end - c.pos).sum();
+    if chunks.is_empty()
+        || selected_bytes.saturating_mul(10) > total_bytes.saturating_mul(4)
+        || std::env::var_os("HPROF_NO_CHUNK_INDEX").is_some()
+    {
+        return collect_blobs(open, id_size, wanted_inst, wanted_prim, wanted_obj);
+    }
+    read_chunks(
+        source,
+        &selected,
+        id_size,
+        wanted_inst,
+        wanted_prim,
+        wanted_obj,
+    )
+}
+
+/// The chunks whose `[min_addr, max_addr]` holds at least one wanted address.
+fn select_chunks<'c>(
+    chunks: &'c [crate::pass1::RecordChunk],
+    wanted: [&std::collections::HashSet<u64>; 3],
+) -> Vec<&'c crate::pass1::RecordChunk> {
+    let mut want: Vec<u64> = wanted.iter().flat_map(|w| w.iter().copied()).collect();
+    want.sort_unstable();
+    want.dedup();
+    chunks
+        .iter()
+        .filter(|c| {
+            let i = want.partition_point(|&a| a < c.min_addr);
+            i < want.len() && want[i] <= c.max_addr
+        })
+        .collect()
+}
+
+/// Scans `selected` (file order) for the wanted blobs.
+#[allow(clippy::type_complexity)]
+fn read_chunks(
+    source: &crate::source::HprofSource,
+    selected: &[&crate::pass1::RecordChunk],
+    id_size: u8,
+    wanted_inst: &std::collections::HashSet<u64>,
+    wanted_prim: &std::collections::HashSet<u64>,
+    wanted_obj: &std::collections::HashSet<u64>,
+) -> io::Result<(
+    std::collections::HashMap<u64, (u64, Vec<u8>)>,
+    std::collections::HashMap<u64, Vec<u8>>,
+    std::collections::HashMap<u64, Vec<u8>>,
+)> {
+    let mut inst_blobs = std::collections::HashMap::new();
+    let mut prim_blobs = std::collections::HashMap::new();
+    let mut obj_blobs = std::collections::HashMap::new();
+    let mut scratch: Vec<u8> = Vec::with_capacity(256);
+    for c in selected.iter() {
+        let len = c.end - c.pos;
+        let mut r = source.open_raw_range(c.pos, len, id_size)?;
+        match scan_blob_records(
+            &mut r,
+            id_size,
+            len,
+            (wanted_inst, wanted_prim, wanted_obj),
+            (&mut inst_blobs, &mut prim_blobs, &mut obj_blobs),
+            &mut scratch,
+        ) {
+            Ok(()) => {}
+            // Same as the full scan: a damaged record ends the scan.
+            Err(e)
+                if e.kind() == ErrorKind::UnexpectedEof || e.kind() == ErrorKind::InvalidData =>
+            {
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((inst_blobs, prim_blobs, obj_blobs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The indexed collector reads only selected record chunks; it must
+    /// return exactly what the full scan returns, for sparse and dense wanted
+    /// sets, missing addresses and every blob kind. Forces small chunks so the
+    /// fixture has many and the 40 % fallback does not hide the indexed path.
+    #[test]
+    fn collect_blobs_indexed_matches_full_scan() {
+        use std::collections::HashSet;
+        for dump in [
+            "tests/fixtures/dump_1_mnemonics.hprof",
+            "tests/fixtures/dump_4_philosophers.hprof",
+        ] {
+            let source = crate::source::HprofSource::path(dump);
+            assert!(source.is_plain().unwrap());
+            let p1 = crate::pass1::Pass1::run(&source, false).unwrap();
+            assert!(!p1.record_chunks.is_empty());
+            // Chunks are in file order, non-overlapping, non-empty.
+            for w in p1.record_chunks.windows(2) {
+                assert!(w[0].pos < w[0].end && w[0].end <= w[1].pos, "{w:?}");
+            }
+            let n = p1.id_map.len();
+            let open = || source.open();
+            // Every k-th object as inst/prim/obj wants (the collector only
+            // captures matching record kinds), plus addresses not in the dump.
+            for k in [997usize, 61, 7] {
+                let mut wi = HashSet::new();
+                let mut wp = HashSet::new();
+                let mut wo = HashSet::new();
+                for i in (0..n).step_by(k) {
+                    let a = p1.id_map.addr_at(i);
+                    match i % 3 {
+                        0 => wi.insert(a),
+                        1 => wp.insert(a),
+                        _ => wo.insert(a),
+                    };
+                }
+                for i in (0..n).step_by(k * 3) {
+                    wi.insert(p1.id_map.addr_at(i));
+                    wp.insert(p1.id_map.addr_at(i));
+                    wo.insert(p1.id_map.addr_at(i));
+                }
+                wi.insert(1);
+                wp.insert(u64::MAX - 7);
+                let full = collect_blobs(open, p1.id_size, &wi, &wp, &wo).unwrap();
+                // The indexed path proper (no 40 % fallback), and the public
+                // entry point (which may fall back) must both agree.
+                let selected = select_chunks(&p1.record_chunks, [&wi, &wp, &wo]);
+                let idx = read_chunks(&source, &selected, p1.id_size, &wi, &wp, &wo).unwrap();
+                let via_entry = collect_blobs_indexed(
+                    open,
+                    &source,
+                    &p1.record_chunks,
+                    p1.id_size,
+                    &wi,
+                    &wp,
+                    &wo,
+                )
+                .unwrap();
+                assert_eq!(idx, via_entry, "{dump} k={k} entry point");
+                assert_eq!(full.0, idx.0, "{dump} k={k} instances");
+                assert_eq!(full.1, idx.1, "{dump} k={k} prim arrays");
+                assert_eq!(full.2, idx.2, "{dump} k={k} obj arrays");
+                assert!(!full.0.is_empty() || !full.1.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn sub_remaining_errors_on_underflow_instead_of_wrapping() {

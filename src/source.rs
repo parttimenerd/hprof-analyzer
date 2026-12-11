@@ -1,4 +1,4 @@
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Read};
 use std::sync::{Arc, atomic::AtomicBool};
 
 use crate::reader::{HprofReader, LenientGzDecoder};
@@ -254,6 +254,54 @@ impl HprofSource {
                     return open_tar_bytes(buf);
                 }
                 HprofReader::from_reader(Cursor::new(buf))
+            }
+        }
+    }
+
+    /// True when the input is a bare (uncompressed, unarchived) HPROF stream,
+    /// so stream offsets are byte offsets and [`Self::open_raw_range`] works.
+    pub fn is_plain(&self) -> io::Result<bool> {
+        let mut head = [0u8; 262];
+        let filled = match self {
+            HprofSource::Path(p, guard) => {
+                guard.check(p)?;
+                let mut f = std::fs::File::open(p)?;
+                let mut filled = 0;
+                while filled < head.len() {
+                    match f.read(&mut head[filled..]) {
+                        Ok(0) => break,
+                        Ok(n) => filled += n,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                filled
+            }
+            HprofSource::Bytes { data, .. } => {
+                let n = data.len().min(head.len());
+                head[..n].copy_from_slice(&data[..n]);
+                n
+            }
+        };
+        let gz_or_zip = filled >= 2 && (head[..2] == [0x1f, 0x8b] || head[..2] == [0x50, 0x4b]);
+        let tar = filled >= 262 && &head[257..262] == b"ustar";
+        Ok(filled >= 2 && !gz_or_zip && !tar)
+    }
+
+    /// Reader over the raw record bytes `offset..offset + len` of a plain dump
+    /// (see [`Self::is_plain`]); `offset` must be a record boundary.
+    pub fn open_raw_range(&self, offset: u64, len: u64, id_size: u8) -> io::Result<HprofReader> {
+        match self {
+            HprofSource::Path(p, guard) => {
+                guard.check(p)?;
+                let mut f = std::fs::File::open(p)?;
+                std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(offset))?;
+                Ok(HprofReader::raw_records(f.take(len), offset, id_size))
+            }
+            HprofSource::Bytes { data, .. } => {
+                let mut c = Cursor::new(ArcBuf(Arc::clone(data)));
+                c.set_position(offset);
+                Ok(HprofReader::raw_records(c.take(len), offset, id_size))
             }
         }
     }
