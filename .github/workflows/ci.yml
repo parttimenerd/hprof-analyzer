@@ -575,6 +575,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # v0.3.5's assets reported 0.3.4: the tag pointed at a commit before the
+      # version bump. A tag build must match the version it ships.
+      - name: Tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "tag=$want Cargo.toml=$have"
+          if [ "$want" != "$have" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match [workspace.package] version $have — bump the version before tagging"
+            exit 1
+          fi
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
