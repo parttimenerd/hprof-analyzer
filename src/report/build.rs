@@ -536,7 +536,16 @@ fn build_type_ref_graph(g: &Graph) -> Vec<TypeEdge> {
         })
         .collect();
 
-    edges.sort_unstable_by_key(|e: &TypeEdge| std::cmp::Reverse(e.retained_weight));
+    // Ties (equal retained weight) need a fixed order: the edges come from a
+    // HashMap whose iteration order varies per run, and the cut at 500 must
+    // not depend on it either.
+    edges.sort_unstable_by(|a, b| {
+        b.retained_weight
+            .cmp(&a.retained_weight)
+            .then_with(|| b.edge_count.cmp(&a.edge_count))
+            .then_with(|| a.src_class.cmp(&b.src_class))
+            .then_with(|| a.dst_class.cmp(&b.dst_class))
+    });
     edges.truncate(500);
     edges
 }

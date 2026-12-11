@@ -744,7 +744,11 @@ pub fn capture_type_ref_graph(g: &Graph) -> (HashMap<(u32, u32), u64>, PairField
                     Some((name.clone(), cnt))
                 })
                 .collect();
-            sorted.sort_unstable_by_key(|a: &(String, u32)| Reverse(a.1));
+            // Count desc, then name: the counts come from a HashMap whose
+            // iteration order varies per run, so ties need a fixed order.
+            sorted.sort_unstable_by(|a: &(String, u32), b: &(String, u32)| {
+                b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+            });
             sorted.truncate(3);
             (unpacked, sorted)
         })
@@ -946,7 +950,11 @@ pub fn capture_type_ref_and_obj_graph(
                     Some((name.clone(), cnt))
                 })
                 .collect();
-            sorted.sort_unstable_by_key(|a: &(String, u32)| Reverse(a.1));
+            // Count desc, then name: the counts come from a HashMap whose
+            // iteration order varies per run, so ties need a fixed order.
+            sorted.sort_unstable_by(|a: &(String, u32), b: &(String, u32)| {
+                b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+            });
             sorted.truncate(3);
             (unpacked, sorted)
         })
