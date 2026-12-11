@@ -196,8 +196,9 @@ fn end_to_end_dump0() {
         table.columns()
     );
     assert!(
-        table.has_column("Retained Heap"),
-        "histogram table should have a Retained Heap column"
+        table.has_column("Retained"),
+        "histogram table should have a Retained column, got {:?}",
+        table.columns()
     );
 }
 
