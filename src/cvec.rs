@@ -119,6 +119,102 @@ pub struct CompressedU32 {
     len: usize,
 }
 
+/// Builds a [`CompressedU32`] from values pushed one at a time, compressing
+/// in 64 KiB chunks as they arrive — so a large array (e.g. the RPO
+/// `parent_pre`, ~2 GB at 514M objects) is never held uncompressed. Restores
+/// to exactly the pushed sequence, like `CompressedU32::compress` of that Vec.
+pub struct CompressedU32Builder {
+    codec: Codec,
+    len: usize,
+    buf: Vec<u8>,
+    sink: BuilderSink,
+}
+
+enum BuilderSink {
+    Raw(Vec<u32>),
+    Deflate(flate2::write::DeflateEncoder<Vec<u8>>),
+    #[cfg(feature = "native")]
+    Zstd(zstd::stream::write::Encoder<'static, Vec<u8>>),
+}
+
+impl CompressedU32Builder {
+    const CHUNK_BYTES: usize = 16384 * 4;
+
+    pub fn new(codec: Codec) -> io::Result<Self> {
+        let sink = match codec {
+            Codec::None => BuilderSink::Raw(Vec::new()),
+            Codec::Deflate9 => BuilderSink::Deflate(flate2::write::DeflateEncoder::new(
+                Vec::new(),
+                flate2::Compression::best(),
+            )),
+            Codec::Deflate1 => BuilderSink::Deflate(flate2::write::DeflateEncoder::new(
+                Vec::new(),
+                flate2::Compression::fast(),
+            )),
+            #[cfg(feature = "native")]
+            Codec::Zstd1 => BuilderSink::Zstd(
+                zstd::stream::write::Encoder::new(Vec::new(), 1).map_err(io::Error::other)?,
+            ),
+        };
+        Ok(Self {
+            codec,
+            len: 0,
+            buf: Vec::with_capacity(Self::CHUNK_BYTES),
+            sink,
+        })
+    }
+
+    #[inline]
+    pub fn push(&mut self, x: u32) -> io::Result<()> {
+        self.len += 1;
+        if let BuilderSink::Raw(v) = &mut self.sink {
+            v.push(x);
+            return Ok(());
+        }
+        self.buf.extend_from_slice(&x.to_le_bytes());
+        if self.buf.len() >= Self::CHUNK_BYTES {
+            self.flush_chunk()?;
+        }
+        Ok(())
+    }
+
+    fn flush_chunk(&mut self) -> io::Result<()> {
+        match &mut self.sink {
+            BuilderSink::Raw(_) => {}
+            BuilderSink::Deflate(e) => e.write_all(&self.buf)?,
+            #[cfg(feature = "native")]
+            BuilderSink::Zstd(e) => e.write_all(&self.buf)?,
+        }
+        self.buf.clear();
+        Ok(())
+    }
+
+    /// Number of values pushed so far.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn finish(mut self) -> io::Result<CompressedU32> {
+        self.flush_chunk()?;
+        let (blob, raw) = match self.sink {
+            BuilderSink::Raw(v) => (Vec::new(), v),
+            BuilderSink::Deflate(e) => (e.finish()?, Vec::new()),
+            #[cfg(feature = "native")]
+            BuilderSink::Zstd(e) => (e.finish()?, Vec::new()),
+        };
+        Ok(CompressedU32 {
+            codec: self.codec,
+            blob,
+            raw,
+            len: self.len,
+        })
+    }
+}
+
 impl CompressedU32 {
     /// Compress `v` under `codec`.
     pub fn compress(v: &[u32], codec: Codec) -> io::Result<Self> {
@@ -508,6 +604,38 @@ impl CompressedBytes {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn builder_restores_exactly_the_pushed_sequence() {
+        // Across chunk boundaries (16384 values per chunk) and for every codec.
+        let v: Vec<u32> = (0..100_003u32)
+            .map(|i| i.wrapping_mul(2_654_435_761) ^ (i >> 3))
+            .collect();
+        let mut codecs = vec![Codec::None, Codec::Deflate1, Codec::Deflate9];
+        #[cfg(feature = "native")]
+        codecs.push(Codec::Zstd1);
+        for codec in codecs {
+            let mut b = CompressedU32Builder::new(codec).unwrap();
+            for &x in &v {
+                b.push(x).unwrap();
+            }
+            assert_eq!(b.len(), v.len());
+            let c = b.finish().unwrap();
+            assert_eq!(c.restore().unwrap(), v, "{codec:?}");
+            assert_eq!(
+                c.restore().unwrap(),
+                CompressedU32::compress(&v, codec)
+                    .unwrap()
+                    .restore()
+                    .unwrap()
+            );
+        }
+        let empty = CompressedU32Builder::new(Codec::Deflate1)
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(empty.restore().unwrap().is_empty());
+    }
+
     use super::*;
 
     #[test]

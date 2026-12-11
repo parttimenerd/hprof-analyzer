@@ -56,9 +56,32 @@ pub fn rpo_dfs(
     fwd_off: &[u32],
     fwd_tgt: &crate::chunkvec::ChunkU32,
 ) -> RpoResult {
+    let mut parent_pre: Vec<u32> = Vec::with_capacity(n + 1);
+    let dfn = rpo_dfs_into(n, roots, fwd_off, fwd_tgt, &mut |p| {
+        parent_pre.push(p);
+        Ok(())
+    })
+    .expect("pushing to a Vec cannot fail");
+    RpoResult {
+        parent_pre,
+        dfn,
+        vertex: Vec::new(),
+    }
+}
+
+/// [`rpo_dfs`] with `parent_pre` streamed into `push_parent` (in pre-order,
+/// the order `parent_pre` would hold) instead of a `Vec`: lets the caller
+/// compress it on the fly so the ~2 GB dense array never coexists with the
+/// forward CSR and `dfn` (the binding RSS window on large dumps). Returns `dfn`.
+pub fn rpo_dfs_into(
+    n: usize,
+    roots: &[u32],
+    fwd_off: &[u32],
+    fwd_tgt: &crate::chunkvec::ChunkU32,
+    push_parent: &mut dyn FnMut(u32) -> std::io::Result<()>,
+) -> std::io::Result<Vec<u32>> {
     let vroot = n as u32;
 
-    let mut parent_pre: Vec<u32> = Vec::with_capacity(n + 1);
     let mut dfn = vec![u32::MAX; n + 1];
     let mut dfs_count: u32 = 0;
     crate::trace::probe("rpo_dfs: after dfn+parent_pre alloc (before DFS loop)");
@@ -69,7 +92,7 @@ pub fn rpo_dfs(
 
     // Push virtual root (pre-order number 0)
     dfn[n] = dfs_count;
-    parent_pre.push(0); // virtual root's parent is itself (pre-order 0)
+    push_parent(0)?; // virtual root's parent is itself (pre-order 0)
     dfs_count += 1;
     node_stack.push(vroot);
     cursor_stack.push(0);
@@ -102,7 +125,7 @@ pub fn rpo_dfs(
                 }
                 if dfn[child as usize] == u32::MAX {
                     dfn[child as usize] = dfs_count;
-                    parent_pre.push(dfn[top as usize]);
+                    push_parent(dfn[top as usize])?;
                     dfs_count += 1;
                     node_stack.push(child);
                     cursor_stack.push(0);
@@ -126,7 +149,7 @@ pub fn rpo_dfs(
                     }
                     if dfn[child as usize] == u32::MAX {
                         dfn[child as usize] = dfs_count;
-                        parent_pre.push(parent_dfn);
+                        push_parent(parent_dfn)?;
                         dfs_count += 1;
                         node_stack.push(child);
                         cursor_stack.push(0);
@@ -144,7 +167,7 @@ pub fn rpo_dfs(
                     }
                     if dfn[child as usize] == u32::MAX {
                         dfn[child as usize] = dfs_count;
-                        parent_pre.push(parent_dfn);
+                        push_parent(parent_dfn)?;
                         dfs_count += 1;
                         node_stack.push(child);
                         cursor_stack.push(0);
@@ -162,12 +185,7 @@ pub fn rpo_dfs(
         }
     }
 
-    RpoResult {
-        parent_pre,
-        dfn,
-        // Rebuilt by the caller via rebuild_vertex() after inbound.build.
-        vertex: Vec::new(),
-    }
+    Ok(dfn)
 }
 
 #[cfg(test)]

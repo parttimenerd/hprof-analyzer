@@ -223,6 +223,8 @@ pub fn mark(label: &str) {
     if !perf_enabled() {
         return;
     }
+    #[cfg(target_family = "wasm")]
+    let _ = label;
     #[cfg(not(target_family = "wasm"))]
     {
         let t_s = PERF_START.get().map_or(0.0, |s| s.elapsed().as_secs_f64());

@@ -383,7 +383,32 @@ fn analyze_to_report_once(
 
     inbound.compress_id_map(compress)?;
 
-    let rpo = rpo_dfs::rpo_dfs(g.n, &g.gc_root_indices, &g.fwd_offsets, &g.fwd_targets);
+    // parent_pre is compressed as the DFS emits it (never dense next to the
+    // forward CSR + dfn); restores to the identical array. See run_once.
+    let (rpo, streamed_parent_pre) = if compress != cvec::Codec::None {
+        let parent_pre_codec = compress;
+        let mut b = cvec::CompressedU32Builder::new(parent_pre_codec)?;
+        let dfn = rpo_dfs::rpo_dfs_into(
+            g.n,
+            &g.gc_root_indices,
+            &g.fwd_offsets,
+            &g.fwd_targets,
+            &mut |p| b.push(p),
+        )?;
+        (
+            rpo_dfs::RpoResult {
+                parent_pre: Vec::new(),
+                dfn,
+                vertex: Vec::new(),
+            },
+            Some(b),
+        )
+    } else {
+        (
+            rpo_dfs::rpo_dfs(g.n, &g.gc_root_indices, &g.fwd_offsets, &g.fwd_targets),
+            None,
+        )
+    };
     progress("rpo", 1.0);
     t_pipe!("rpo done");
 
@@ -406,13 +431,9 @@ fn analyze_to_report_once(
     // ── Normal path ─────────────────────────────────────────────────────────────
 
     let mut rpo = rpo;
-    let parent_pre_count = rpo.parent_pre.len();
-    let parent_pre_c = if compress != cvec::Codec::None {
-        let c = cvec::CompressedU32::compress(&rpo.parent_pre, compress)?;
-        rpo.parent_pre = Vec::new();
-        Some(c)
-    } else {
-        None
+    let (parent_pre_count, parent_pre_c) = match streamed_parent_pre {
+        Some(b) => (b.len(), Some(b.finish()?)),
+        None => (rpo.parent_pre.len(), None),
     };
 
     // build_from_fwd needs dfn alive; it is cleared afterward (matching run()).
@@ -1098,7 +1119,32 @@ fn analyze_to_report_inner_with_cache(
         }
     }
 
-    let rpo = rpo_dfs::rpo_dfs(g.n, &g.gc_root_indices, &g.fwd_offsets, &g.fwd_targets);
+    // parent_pre is compressed as the DFS emits it (never dense next to the
+    // forward CSR + dfn); restores to the identical array. See run_once.
+    let (rpo, streamed_parent_pre) = if compress != cvec::Codec::None {
+        let parent_pre_codec = compress;
+        let mut b = cvec::CompressedU32Builder::new(parent_pre_codec)?;
+        let dfn = rpo_dfs::rpo_dfs_into(
+            g.n,
+            &g.gc_root_indices,
+            &g.fwd_offsets,
+            &g.fwd_targets,
+            &mut |p| b.push(p),
+        )?;
+        (
+            rpo_dfs::RpoResult {
+                parent_pre: Vec::new(),
+                dfn,
+                vertex: Vec::new(),
+            },
+            Some(b),
+        )
+    } else {
+        (
+            rpo_dfs::rpo_dfs(g.n, &g.gc_root_indices, &g.fwd_offsets, &g.fwd_targets),
+            None,
+        )
+    };
     progress("rpo", 1.0);
 
     {
@@ -1131,13 +1177,9 @@ fn analyze_to_report_inner_with_cache(
     }
 
     let mut rpo = rpo;
-    let parent_pre_count = rpo.parent_pre.len();
-    let parent_pre_c = if compress != cvec::Codec::None {
-        let c = cvec::CompressedU32::compress(&rpo.parent_pre, compress)?;
-        rpo.parent_pre = Vec::new();
-        Some(c)
-    } else {
-        None
+    let (parent_pre_count, parent_pre_c) = match streamed_parent_pre {
+        Some(b) => (b.len(), Some(b.finish()?)),
+        None => (rpo.parent_pre.len(), None),
     };
 
     // Save fwd CSR for graph cache before inbound consumes it.

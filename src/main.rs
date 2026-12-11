@@ -3792,7 +3792,35 @@ fn analyze_to_report_inner(
 
     inbound.compress_id_map(compress)?;
 
-    let rpo = rpo_dfs::rpo_dfs(g.n, &g.gc_root_indices, &g.fwd_offsets, &g.fwd_targets);
+    // parent_pre is compressed as the DFS emits it (never dense next to the
+    // forward CSR + dfn); restores to the identical array. See run_once.
+    let (rpo, streamed_parent_pre) = if compress != cvec::Codec::None {
+        #[cfg(feature = "native")]
+        let parent_pre_codec = cvec::Codec::Zstd1;
+        #[cfg(not(feature = "native"))]
+        let parent_pre_codec = cvec::Codec::Deflate1;
+        let mut b = cvec::CompressedU32Builder::new(parent_pre_codec)?;
+        let dfn = rpo_dfs::rpo_dfs_into(
+            g.n,
+            &g.gc_root_indices,
+            &g.fwd_offsets,
+            &g.fwd_targets,
+            &mut |p| b.push(p),
+        )?;
+        (
+            rpo_dfs::RpoResult {
+                parent_pre: Vec::new(),
+                dfn,
+                vertex: Vec::new(),
+            },
+            Some(b),
+        )
+    } else {
+        (
+            rpo_dfs::rpo_dfs(g.n, &g.gc_root_indices, &g.fwd_offsets, &g.fwd_targets),
+            None,
+        )
+    };
     t_pipe!("rpo done");
 
     {
@@ -3820,17 +3848,9 @@ fn analyze_to_report_inner(
     }
 
     let mut rpo = rpo;
-    let parent_pre_count = rpo.parent_pre.len();
-    let parent_pre_c = if compress != cvec::Codec::None {
-        #[cfg(feature = "native")]
-        let parent_pre_codec = cvec::Codec::Zstd1;
-        #[cfg(not(feature = "native"))]
-        let parent_pre_codec = cvec::Codec::Deflate1;
-        let c = cvec::CompressedU32::compress(&rpo.parent_pre, parent_pre_codec)?;
-        crate::trace::drop_vec(std::mem::take(&mut rpo.parent_pre));
-        Some(c)
-    } else {
-        None
+    let (parent_pre_count, parent_pre_c) = match streamed_parent_pre {
+        Some(b) => (b.len(), Some(b.finish()?)),
+        None => (rpo.parent_pre.len(), None),
     };
 
     // Capture type-reference graph (class-pair counts) inline, then per-object
@@ -5080,6 +5100,18 @@ fn run(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Codec for the RPO `parent_pre` array while it waits for the dominator stage.
+fn parent_pre_codec() -> cvec::Codec {
+    #[cfg(feature = "native")]
+    {
+        cvec::Codec::Zstd1
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        cvec::Codec::Deflate1
+    }
+}
+
 fn run_once(
     source: &crate::source::HprofSource,
     input: &str,
@@ -5303,7 +5335,31 @@ fn run_once(
     crate::trace::probe("main: after compress_id_map (before rpo_dfs)");
     let t = Instant::now();
     progress::phase("ordering objects (reverse post-order)");
-    let rpo = rpo_dfs::rpo_dfs(g.n, &g.gc_root_indices, &g.fwd_offsets, &g.fwd_targets);
+    // parent_pre (~2 GB dense at 514M objects) is compressed as the DFS emits it,
+    // so it never coexists uncompressed with the forward CSR + dfn — the
+    // binding RSS window here and in unreachable_retained. Same codec as the
+    // former compress-after-RPO step; restores to the identical array.
+    let (rpo, streamed_parent_pre) = if compress != cvec::Codec::None {
+        let mut b = cvec::CompressedU32Builder::new(parent_pre_codec())?;
+        let dfn = rpo_dfs::rpo_dfs_into(
+            g.n,
+            &g.gc_root_indices,
+            &g.fwd_offsets,
+            &g.fwd_targets,
+            &mut |p| b.push(p),
+        )?;
+        let rpo = rpo_dfs::RpoResult {
+            parent_pre: Vec::new(),
+            dfn,
+            vertex: Vec::new(),
+        };
+        (rpo, Some(b))
+    } else {
+        (
+            rpo_dfs::rpo_dfs(g.n, &g.gc_root_indices, &g.fwd_offsets, &g.fwd_targets),
+            None,
+        )
+    };
     crate::trace::probe("main: after rpo_dfs (before compress parent_pre)");
     log(verbose, "rpo", t.elapsed().as_secs_f64());
     t_dark!("rpo_dfs done");
@@ -5367,17 +5423,10 @@ fn run_once(
     // compute_dominators; holding it compressed saves ~1.5 GB at inb_flat alloc
     // and at the transpose peak. Decompressed just before compute_dominators.
     let mut rpo = rpo;
-    let parent_pre_count = rpo.parent_pre.len();
-    let parent_pre_c = if compress != cvec::Codec::None {
-        #[cfg(feature = "native")]
-        let parent_pre_codec = cvec::Codec::Zstd1;
-        #[cfg(not(feature = "native"))]
-        let parent_pre_codec = cvec::Codec::Deflate1;
-        let c = cvec::CompressedU32::compress(&rpo.parent_pre, parent_pre_codec)?;
-        crate::trace::drop_vec(std::mem::take(&mut rpo.parent_pre));
-        Some(c)
-    } else {
-        None
+    let (parent_pre_count, parent_pre_c) = match streamed_parent_pre {
+        // Streamed during the DFS (compress != None): just seal the blob.
+        Some(b) => (b.len(), Some(b.finish()?)),
+        None => (rpo.parent_pre.len(), None),
     };
     t_dark!("compress_parent_pre done");
     crate::trace::probe("main: after compress parent_pre (before inbound)");
