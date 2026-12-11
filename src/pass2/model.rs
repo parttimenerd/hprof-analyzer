@@ -3,7 +3,6 @@
 #![allow(dead_code)]
 
 use std::{
-    cmp::Reverse,
     collections::HashMap,
     hash::BuildHasherDefault,
     io::{self, ErrorKind},
