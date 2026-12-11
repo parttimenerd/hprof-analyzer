@@ -947,7 +947,7 @@ See [`docs/mat-cache.md`](docs/mat-cache.md) for the full list of generated file
 
 ## Performance
 
-Measured on an AMD Ryzen Threadripper PRO 3995WX (64 cores / 128 threads) with 123 GiB RAM, Linux, commit [`1a9f8ece`](https://github.com/parttimenerd/hprof-analyzer/commit/1a9f8ece), 2026-12-11, one run at a time on an otherwise idle machine (smaller dumps: best of 3). "Basic" = default analysis; "Full" = `--full-analysis` (`--obj-graph --collections --find-duplicates`). Wall-clock in `m:ss` or `s`. RSS is peak. The analysis is single-threaded. HeapothesYs rows are from commit [`57232f7`](https://github.com/parttimenerd/hprof-analyzer/commit/57232f7) (2026-11-02); those dumps were not re-measured. The `heap report` / MCP `load_dump` cached path adds ~5–6 GiB peak RSS on large dumps (e.g. 19.5 GiB on the 34 GiB dump) due to cache management overhead; wall time is comparable.
+Measured on an AMD Ryzen Threadripper PRO 3995WX (64 cores / 128 threads) with 123 GiB RAM, Linux, commit [`1a9f8ece`](https://github.com/parttimenerd/hprof-analyzer/commit/1a9f8ece), 2026-12-11, one run at a time on an otherwise idle machine (smaller dumps: best of 3). "Basic" = default analysis; "Full" = `--full-analysis` (`--obj-graph --collections --find-duplicates`). Wall-clock in `m:ss` or `s`. RSS is peak. The analysis is single-threaded. The 34 GiB row is from commit [`cd528234`](https://github.com/parttimenerd/hprof-analyzer/commit/cd528234) (same day). HeapothesYs rows are from commit [`57232f7`](https://github.com/parttimenerd/hprof-analyzer/commit/57232f7) (2026-11-02); those dumps were not re-measured. The `heap report` / MCP `load_dump` cached path adds ~5–6 GiB peak RSS on large dumps (e.g. 19.5 GiB on the 34 GiB dump) due to cache management overhead; wall time is comparable.
 
 | Workload | Dump size | Wall basic | RSS basic | Wall full | RSS full |
 |----------|-----------|------------|-----------|-----------|----------|
@@ -957,7 +957,7 @@ Measured on an AMD Ryzen Threadripper PRO 3995WX (64 cores / 128 threads) with 1
 | VS Code JVM | 1.1 GiB | 17.8 s | 572 MiB | 24.0 s | 761 MiB |
 | HeapothesYs 16g | 11 GiB | 1:08 | 967 MiB | 1:42 | 2.19 GiB |
 | HeapothesYs 28g | 20 GiB | 2:12 | 1.82 GiB | 3:27 | 3.67 GiB |
-| Real-world 34g | 34 GiB | 11:59 | 14.73 GiB | 13:58 | 18.57 GiB |
+| Real-world 34g | 34 GiB | 11:07 | 14.72 GiB | 13:05 | 18.57 GiB |
 
 For dumps ≥ 1 GiB, peak RSS is well below the dump size and needs no heap-size tuning. The standard `hprof-analyzer <dump>` command writes no files to disk. The `heap` subcommands and MCP server write a `<dump>.hprof-cache/` directory alongside the dump on first use; subsequent calls reuse it for sub-second load times. Delete it to force re-analysis or free disk space.
 
@@ -974,7 +974,7 @@ Eclipse MAT was run with `ParseHeapDump.sh -Xmx60g` (default parse, no extra rep
 | VS Code JVM | 1.1 GiB | 17.8 s | 572 MiB | 27.5 s | 4.39 GiB |
 | HeapothesYs 16g | 11 GiB | 1:08 | 967 MiB | 1:02 | 5.83 GiB |
 | HeapothesYs 28g | 20 GiB | 2:12 | 1.82 GiB | 1:55 | 7.39 GiB |
-| Real-world 34g | 34 GiB | 11:59 | 14.73 GiB | 19:18 | 79.73 GiB |
+| Real-world 34g | 34 GiB | 11:07 | 14.72 GiB | 19:18 | 79.73 GiB |
 
 Correctness is validated against MAT 1.17.0: the `compare mat` subcommand diffs a MAT System Overview export against our JSON, and the parity fixtures gate on it.
 
