@@ -33,6 +33,80 @@ pub struct IdMap {
     offsets: Vec<u32>,
     /// Build-time staging of raw addresses before sort_and_dedup().
     staging: Vec<u64>,
+    /// Radix directory over `offsets`, built on the first `index_of` (see
+    /// [`Directory`]). Reset whenever the map changes.
+    dir: std::sync::OnceLock<Directory>,
+}
+
+/// Per block, bucket `j` = the offsets whose value `>> shift` equals `j`;
+/// `start[j]..start[j + 1]` is that bucket's index range in `offsets`.
+///
+/// `index_of` used to interpolation-search the whole block. Real heaps are
+/// clumpy (TLABs, GC gaps, large arrays), so the interpolation kept bailing to
+/// a long binary search over a 2 GB array: ~1.7 µs (a dozen-plus cache misses)
+/// per random lookup on the 34 GB reference dump, ×1.65 B references in each of
+/// the 2a, 2b and inbound scans. The directory narrows a lookup to ~16
+/// contiguous offsets with one extra read. Memory: one u32 per ~16 objects
+/// (~128 MB at 514 M objects), dropped with the map.
+struct Directory {
+    /// Per block: (shift, index into `start` of the block's first bucket, bucket count).
+    blocks: Vec<(u32, usize, usize)>,
+    /// Bucket start indices (global indices into `offsets`), each block's list
+    /// followed by its end index as a sentinel.
+    start: Vec<u32>,
+}
+
+/// Target average bucket size.
+const DIR_BUCKET: usize = 16;
+
+impl Directory {
+    fn build(block_start: &[u32], offsets: &[u32]) -> Self {
+        let nb = block_start.len().saturating_sub(1);
+        let mut blocks = Vec::with_capacity(nb);
+        let mut start = Vec::with_capacity(offsets.len() / DIR_BUCKET + 2 * nb + 2);
+        for b in 0..nb {
+            let (lo, hi) = (block_start[b] as usize, block_start[b + 1] as usize);
+            let base = start.len();
+            if lo >= hi {
+                blocks.push((0, base, 0));
+                start.push(hi as u32);
+                continue;
+            }
+            let max = offsets[hi - 1] as u64;
+            let want = ((hi - lo) / DIR_BUCKET).max(1) as u64;
+            // Smallest shift giving at most `want` buckets.
+            let mut shift = 0u32;
+            while (max >> shift) + 1 > want && shift < 32 {
+                shift += 1;
+            }
+            let buckets = ((max >> shift) + 1) as usize;
+            let mut i = lo;
+            for j in 0..buckets {
+                // First index whose bucket is >= j.
+                while i < hi && ((offsets[i] as u64) >> shift) < j as u64 {
+                    i += 1;
+                }
+                start.push(i as u32);
+            }
+            start.push(hi as u32);
+            blocks.push((shift, base, buckets));
+        }
+        Self { blocks, start }
+    }
+
+    /// Index range in `offsets` that can contain offset `d` of block `b`.
+    #[inline]
+    fn range(&self, b: usize, d: u32) -> Option<(usize, usize)> {
+        let (shift, base, buckets) = *self.blocks.get(b)?;
+        let j = ((d as u64) >> shift) as usize;
+        if j >= buckets {
+            return None;
+        }
+        Some((
+            self.start[base + j] as usize,
+            self.start[base + j + 1] as usize,
+        ))
+    }
 }
 
 const BLOCK_SPAN: u64 = 1u64 << 32;
@@ -184,6 +258,7 @@ impl IdMap {
             block_start: Vec::new(),
             offsets: Vec::new(),
             staging: Vec::new(),
+            dir: std::sync::OnceLock::new(),
         }
     }
 
@@ -194,6 +269,7 @@ impl IdMap {
             block_start: Vec::new(),
             offsets: Vec::new(),
             staging: Vec::with_capacity(cap),
+            dir: std::sync::OnceLock::new(),
         }
     }
 
@@ -205,6 +281,7 @@ impl IdMap {
     /// Build the two-level index from staged addresses (sorted + deduped).
     /// Frees the u64 staging Vec afterward so only the u32 offsets remain.
     pub fn sort_and_dedup(&mut self) {
+        self.dir = std::sync::OnceLock::new();
         self.staging.sort_unstable();
         self.staging.dedup();
         self.build_from_sorted();
@@ -251,12 +328,14 @@ impl IdMap {
 
     /// Reserve capacity for `n` offsets before a run of `push_sorted_addr`.
     pub fn reserve_offsets(&mut self, n: usize) {
+        self.dir = std::sync::OnceLock::new();
         self.offsets.reserve(n);
     }
 
     /// Close the block table after a run of `push_sorted_addr` (adds the
     /// trailing sentinel). No-op for the empty map beyond the sentinel.
     pub fn finalize_sorted(&mut self) {
+        self.dir = std::sync::OnceLock::new();
         if self.block_start.is_empty() {
             self.block_start.push(0);
         } else {
@@ -322,8 +401,10 @@ impl IdMap {
             return None; // addr sits in the gap after block b, before b+1's base
         }
         let d = delta as u32;
-        let lo = self.block_start[b] as usize;
-        let hi = self.block_start[b + 1] as usize;
+        let dir = self
+            .dir
+            .get_or_init(|| Directory::build(&self.block_start, &self.offsets));
+        let (lo, hi) = dir.range(b, d)?;
         search_offsets(&self.offsets[lo..hi], d).map(|pos| lo + pos)
     }
 
@@ -366,6 +447,7 @@ impl IdMap {
             block_start: pages.block_start,
             offsets: pages.offsets,
             staging: Vec::new(),
+            dir: std::sync::OnceLock::new(),
         }
     }
 
@@ -777,6 +859,56 @@ mod tests {
         assert_eq!(m.len(), 0);
         assert!(m.is_empty());
         assert_eq!(m.index_of(1), None);
+    }
+
+    #[test]
+    fn index_of_matches_brute_force_on_clumpy_addresses() {
+        // Dense runs, large gaps, and several 4 GiB blocks: the shapes that
+        // defeated the old interpolation search.
+        let mut addrs: Vec<u64> = Vec::new();
+        let mut a: u64 = 0x1000;
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        for run in 0..2000u64 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let len = 1 + (x % 400);
+            let step = [8u64, 16, 24, 64, 4096][(x >> 20) as usize % 5];
+            for _ in 0..len {
+                addrs.push(a);
+                a += step;
+            }
+            a += if run % 300 == 299 {
+                1u64 << 33
+            } else {
+                x % 1_000_000
+            };
+        }
+        let mut m = IdMap::new();
+        for &v in &addrs {
+            m.push(v);
+        }
+        m.sort_and_dedup();
+        let sorted = {
+            let mut v = addrs.clone();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        assert_eq!(m.len(), sorted.len());
+        for (i, &v) in sorted.iter().enumerate() {
+            assert_eq!(m.index_of(v), Some(i), "addr {v:#x}");
+            assert_eq!(m.addr_at(i), v);
+        }
+        // Absent addresses: between neighbours, before the first, after the last.
+        for w in sorted.windows(2) {
+            if w[1] - w[0] > 1 {
+                assert_eq!(m.index_of(w[0] + 1), None);
+            }
+        }
+        assert_eq!(m.index_of(sorted[0] - 1), None);
+        assert_eq!(m.index_of(sorted[sorted.len() - 1] + 8), None);
+        assert_eq!(m.index_of(u64::MAX), None);
     }
 
     fn three_addr_map() -> IdMap {
