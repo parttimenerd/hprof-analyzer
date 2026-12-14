@@ -140,6 +140,170 @@ type Wants = (
     std::collections::HashSet<u64>,
 );
 
+/// Blobs captured ahead of the worklist rounds (by [`BlobFollower`] during the
+/// 2a scan): the round driver serves wanted addresses from here first and
+/// scans the dump only for the rest.
+#[derive(Default)]
+pub(crate) struct PrefetchedBlobs {
+    inst: InstMap,
+    prim: PrimMap,
+    obj: ObjMap,
+}
+
+/// What [`BlobFollower`] will capture an address as, and which of its
+/// references it then follows. Mirrors the fields the worklists read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Role {
+    /// `java.lang.Thread`: follow `name` (String) and `holder` (FieldHolder).
+    Thread,
+    /// `Thread$FieldHolder`: captured, not followed.
+    Holder,
+    /// `java.lang.String`: follow `value` (backing array).
+    Str,
+    /// `System.props` (a Hashtable): follow `table`.
+    Props,
+    /// The Hashtable's `table` Object[]: follow each non-null slot.
+    Table,
+    /// `Hashtable$Entry`: follow `key`, `value` (Strings) and `next`.
+    Entry,
+    /// A String's backing primitive array: captured, not followed.
+    Array,
+}
+
+/// Captures, during the 2a scan, the small object subgraph that
+/// [`resolve_thread_and_props`] reads: thread → name String → backing array,
+/// thread → FieldHolder, and System.props → table → entries → key/value
+/// Strings → arrays. Referents stored later in the file than their referrer
+/// are caught in the same pass, so most lookup rounds are served without
+/// another read of the dump (one full pass each on compressed dumps).
+///
+/// Only blobs are captured here; decoding stays in the worklists, and every
+/// address they want that was not captured is fetched by the normal rounds.
+/// A wanted address is (re)captured on every record seen after it became
+/// wanted, so a duplicated address keeps its LAST record, as a full scan does.
+pub(crate) struct BlobFollower {
+    id_size: usize,
+    /// Probed for every object record in 2a, hence the fast integer hasher.
+    want: super::model::FastU64Map<Role>,
+    /// Field offsets per (class, role): the followed reference fields.
+    offs: HashMap<(u64, Role), Vec<usize>>,
+    entries: usize,
+    blobs: PrefetchedBlobs,
+}
+
+impl BlobFollower {
+    /// Starts out wanting every thread object.
+    pub(crate) fn new(p1: &Pass1) -> Self {
+        let mut f = BlobFollower {
+            id_size: p1.id_size as usize,
+            want: Default::default(),
+            offs: HashMap::new(),
+            entries: 0,
+            blobs: PrefetchedBlobs::default(),
+        };
+        for &a in p1.thread_serial_to_obj_id.values() {
+            f.add(a, Role::Thread);
+        }
+        f
+    }
+
+    fn add(&mut self, addr: u64, role: Role) {
+        if addr == 0 {
+            return;
+        }
+        if role == Role::Entry {
+            if self.entries >= MAX_PROP_ENTRIES || self.want.contains_key(&addr) {
+                return;
+            }
+            self.entries += 1;
+        }
+        self.want.entry(addr).or_insert(role);
+    }
+
+    /// `System.props` address, once 2a has read java/lang/System's statics.
+    pub(crate) fn want_props(&mut self, addr: u64) {
+        self.add(addr, Role::Props);
+    }
+
+    /// True when the primitive array at `addr` should be captured (2a then
+    /// reads its bytes and calls [`Self::on_prim_array`]).
+    pub(crate) fn wants_prim(&self, addr: u64) -> bool {
+        self.want.get(&addr) == Some(&Role::Array)
+    }
+
+    pub(crate) fn on_prim_array(&mut self, addr: u64, bytes: &[u8]) {
+        if self.wants_prim(addr) {
+            self.blobs.prim.insert(addr, bytes.to_vec());
+        }
+    }
+
+    pub(crate) fn on_obj_array(&mut self, addr: u64, elems: &[u8]) {
+        if self.want.get(&addr) != Some(&Role::Table) {
+            return;
+        }
+        self.blobs.obj.insert(addr, elems.to_vec());
+        let w = self.id_size;
+        for c in elems.chunks_exact(w) {
+            self.add(read_ref(c, w), Role::Entry);
+        }
+    }
+
+    pub(crate) fn on_instance(
+        &mut self,
+        addr: u64,
+        class_id: u64,
+        blob: &[u8],
+        class_map: &HashMap<u64, crate::pass1::ClassInfo>,
+        strings: &HashMap<u64, String>,
+    ) {
+        let Some(&role) = self.want.get(&addr) else {
+            return;
+        };
+        let (fields, declaring, next): (&[&str], &str, &[Role]) = match role {
+            Role::Thread => (
+                &["name", "holder"],
+                "java/lang/Thread",
+                &[Role::Str, Role::Holder],
+            ),
+            Role::Str => (&["value"], "java/lang/String", &[Role::Array]),
+            Role::Props => (&["table"], "java/util/Hashtable", &[Role::Table]),
+            Role::Entry => (
+                &["key", "value", "next"],
+                "java/util/Hashtable$Entry",
+                &[Role::Str, Role::Str, Role::Entry],
+            ),
+            Role::Holder => (&[], "", &[]),
+            Role::Table | Role::Array => return, // not instances
+        };
+        self.blobs.inst.insert(addr, (class_id, blob.to_vec()));
+        let w = self.id_size;
+        let offs = self.offs.entry((class_id, role)).or_insert_with(|| {
+            fields
+                .iter()
+                .map(
+                    |f| match field_offset(class_id, f, declaring, class_map, strings, w) {
+                        Some((o, HprofType::Object)) => o as usize,
+                        _ => usize::MAX,
+                    },
+                )
+                .collect()
+        });
+        let refs: Vec<(u64, Role)> = offs
+            .iter()
+            .zip(next)
+            .filter(|&(&o, _)| o != usize::MAX && o + w <= blob.len())
+            .map(|(&o, &r)| (read_ref(&blob[o..], w), r))
+            .collect();
+        for (a, r) in refs {
+            self.add(a, r);
+        }
+    }
+
+    pub(crate) fn into_blobs(self) -> PrefetchedBlobs {
+        self.blobs
+    }
+}
+
 /// A bounded object-subgraph resolver that proceeds in rounds. Each round it
 /// declares the addresses it needs ([`next_wants`]), the driver fetches them in
 /// ONE shared file scan alongside other worklists, then hands the blobs back
@@ -162,6 +326,7 @@ fn drive_shared_worklists<O>(
     open: O,
     id_size: u8,
     indexed: Option<(&crate::source::HprofSource, &[crate::pass1::RecordChunk])>,
+    pre: &PrefetchedBlobs,
     lists: &mut [&mut dyn BlobWorklist],
 ) -> io::Result<()>
 where
@@ -180,12 +345,44 @@ where
         if wi.is_empty() && wp.is_empty() && wo.is_empty() {
             break;
         }
-        let (inst, prim, obj) = match indexed {
-            Some((source, chunks)) => {
-                collect_blobs_indexed(&open, source, chunks, id_size, &wi, &wp, &wo)?
+        // Serve what was prefetched; scan only for the misses.
+        let mut hit_i = InstMap::new();
+        let mut hit_p = PrimMap::new();
+        let mut hit_o = ObjMap::new();
+        wi.retain(|a| match pre.inst.get(a) {
+            Some(b) => {
+                hit_i.insert(*a, b.clone());
+                false
             }
-            None => collect_blobs(&open, id_size, &wi, &wp, &wo)?,
+            None => true,
+        });
+        wp.retain(|a| match pre.prim.get(a) {
+            Some(b) => {
+                hit_p.insert(*a, b.clone());
+                false
+            }
+            None => true,
+        });
+        wo.retain(|a| match pre.obj.get(a) {
+            Some(b) => {
+                hit_o.insert(*a, b.clone());
+                false
+            }
+            None => true,
+        });
+        let (mut inst, mut prim, mut obj) = if wi.is_empty() && wp.is_empty() && wo.is_empty() {
+            (InstMap::new(), PrimMap::new(), ObjMap::new())
+        } else {
+            match indexed {
+                Some((source, chunks)) => {
+                    collect_blobs_indexed(&open, source, chunks, id_size, &wi, &wp, &wo)?
+                }
+                None => collect_blobs(&open, id_size, &wi, &wp, &wo)?,
+            }
         };
+        inst.extend(hit_i);
+        prim.extend(hit_p);
+        obj.extend(hit_o);
         for l in lists.iter_mut() {
             l.ingest(&inst, &prim, &obj);
         }
@@ -206,19 +403,18 @@ pub(crate) fn resolve_thread_and_props<O>(
     open: O,
     plain_source: Option<&crate::source::HprofSource>,
     p1: &Pass1,
-    prefetched_thread_blobs: HashMap<u64, (u64, Vec<u8>)>,
+    prefetched: &PrefetchedBlobs,
     prefetched_props_addr: u64,
-    prefetched_props_blob: Option<(u64, Vec<u8>)>,
 ) -> io::Result<(HashMap<u32, ThreadProps>, SystemProps)>
 where
     O: Fn() -> io::Result<crate::reader::HprofReader>,
 {
-    let mut threads = ThreadWorklist::new(p1, prefetched_thread_blobs);
-    let mut props = PropsWorklist::new(&open, p1, prefetched_props_addr, prefetched_props_blob)?;
+    let mut threads = ThreadWorklist::new(p1);
+    let mut props = PropsWorklist::new(&open, p1, prefetched_props_addr)?;
     {
         let mut lists: [&mut dyn BlobWorklist; 2] = [&mut threads, &mut props];
         let indexed = plain_source.map(|s| (s, p1.record_chunks.as_slice()));
-        drive_shared_worklists(&open, p1.id_size, indexed, &mut lists)?;
+        drive_shared_worklists(&open, p1.id_size, indexed, prefetched, &mut lists)?;
     }
     Ok((threads.finish(p1), props.finish()))
 }
@@ -255,7 +451,7 @@ struct ThreadWorklist<'a> {
 }
 
 impl<'a> ThreadWorklist<'a> {
-    fn new(p1: &'a Pass1, prefetched_thread_blobs: HashMap<u64, (u64, Vec<u8>)>) -> Self {
+    fn new(p1: &'a Pass1) -> Self {
         ThreadWorklist {
             p1,
             obj_ref_width: p1.id_size as usize,
@@ -265,7 +461,7 @@ impl<'a> ThreadWorklist<'a> {
             } else {
                 0
             },
-            inst_blobs_r1: prefetched_thread_blobs,
+            inst_blobs_r1: HashMap::new(),
             thread_to_name_addr: HashMap::new(),
             thread_to_scalars: HashMap::new(),
             thread_to_holder: HashMap::new(),
@@ -652,12 +848,7 @@ struct PropsWorklist<'a> {
 }
 
 impl<'a> PropsWorklist<'a> {
-    fn new<O>(
-        open: &O,
-        p1: &'a Pass1,
-        prefetched_props_addr: u64,
-        prefetched_props_blob: Option<(u64, Vec<u8>)>,
-    ) -> io::Result<Self>
+    fn new<O>(open: &O, p1: &'a Pass1, prefetched_props_addr: u64) -> io::Result<Self>
     where
         O: Fn() -> io::Result<crate::reader::HprofReader>,
     {
@@ -695,53 +886,12 @@ impl<'a> PropsWorklist<'a> {
             found
         };
 
-        // If the props instance blob was opportunistically captured during the 2a
-        // scan, derive table_addr immediately and skip stage 0 (the first
-        // collect_blobs round that would otherwise fetch just this blob).
-        let (stage, table_addr) = match prefetched_props_blob {
-            Some((class_id, ref blob)) if props_addr != 0 => {
-                let obj_ref_width = id_size as usize;
-                let off = field_offset(
-                    class_id,
-                    "table",
-                    "java/util/Hashtable",
-                    class_map,
-                    strings,
-                    obj_ref_width,
-                )
-                .and_then(|(o, t)| {
-                    if t == HprofType::Object {
-                        Some(o as usize)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(0);
-                let taddr = if off != 0 && off + obj_ref_width <= blob.len() {
-                    read_ref(&blob[off..], obj_ref_width)
-                } else {
-                    0
-                };
-                // If we successfully decoded table_addr, start at stage 1
-                // (next_wants at stage 1 requests the table Object[]). Stage 0
-                // requested the props instance which we already have; skipping it
-                // removes one collect_blobs round (~88s on 34GB). If decoding
-                // failed (e.g. non-standard Hashtable layout), fall back to stage 0.
-                if taddr != 0 {
-                    (1u8, taddr)
-                } else {
-                    (0u8, 0u64)
-                }
-            }
-            _ => (0u8, 0u64),
-        };
-
         Ok(PropsWorklist {
             p1,
             obj_ref_width: id_size as usize,
-            stage,
+            stage: 0,
             props_addr,
-            table_addr,
+            table_addr: 0,
             entry_addrs: Vec::new(),
             all_entry_blobs: HashMap::new(),
             entry_off_cache: HashMap::new(),

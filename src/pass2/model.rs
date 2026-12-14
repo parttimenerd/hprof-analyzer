@@ -11,7 +11,7 @@ use std::{
 /// Fast identity-like hasher for u32/u64 integer keys.
 /// Fibonacci-multiplicative hash — avoids SipHash overhead in hot loops.
 #[derive(Default)]
-struct FastIntHasher(u64);
+pub(super) struct FastIntHasher(u64);
 impl std::hash::Hasher for FastIntHasher {
     #[inline]
     fn finish(&self) -> u64 {
@@ -35,7 +35,7 @@ impl std::hash::Hasher for FastIntHasher {
     }
 }
 type FastU32Map<V> = HashMap<u32, V, BuildHasherDefault<FastIntHasher>>;
-type FastU64Map<V> = HashMap<u64, V, BuildHasherDefault<FastIntHasher>>;
+pub(super) type FastU64Map<V> = HashMap<u64, V, BuildHasherDefault<FastIntHasher>>;
 
 use crate::{reader::HprofReader, types::tags, vbyte};
 

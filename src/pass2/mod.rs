@@ -557,10 +557,10 @@ impl Pass2 {
                 Vec::new()
             };
 
-        // Collect thread object addresses for capture during 2a scan.
-        let capture_thread_addrs: std::collections::HashSet<u64> =
-            p1.thread_serial_to_obj_id.values().copied().collect();
-        let mut captured_thread_blobs: HashMap<u64, (u64, Vec<u8>)> = HashMap::new();
+        // Capture the objects the thread-name / system-property lookups read
+        // (threads, their name Strings, System.props entries, ...) during 2a,
+        // so most lookup rounds need no further read of the dump.
+        let mut follower = meta::BlobFollower::new(&p1);
 
         // Pre-locate java/lang/System class addr and "props" name_id so we can
         // capture the props static field address during the 2a CLASS_DUMP scan.
@@ -660,10 +660,7 @@ impl Pass2 {
                         scan_wants_arrays,
                         &p1.class_map,
                         &p1.strings,
-                        &capture_thread_addrs,
-                        &mut captured_thread_blobs,
-                        &std::collections::HashSet::new(),
-                        &mut HashMap::new(),
+                        &mut follower,
                         system_class_addr,
                         props_name_id,
                         &mut captured_props_addr,
@@ -1005,22 +1002,12 @@ impl Pass2 {
         // lets a single collect_blobs pass serve both, cutting ~8 sequential full
         // scans (the old sum of the two resolvers) toward ~5. Byte-exact output is
         // preserved. Runs while class_map/strings/id_map are still alive.
-        // If the props blob was opportunistically captured during 2a, extract it
-        // so PropsWorklist can skip its first collect_blobs round.
-        let captured_props_blob: Option<(u64, Vec<u8>)> = if captured_props_addr != 0 {
-            captured_thread_blobs.remove(&captured_props_addr)
-        } else {
-            None
-        };
+        // Objects captured by the 2a follower serve most lookup rounds.
+        let prefetched = follower.into_blobs();
         let plain_source = source.is_plain().unwrap_or(false).then_some(source);
-        let (thread_props, (system_properties, jvm_version)) = resolve_thread_and_props(
-            &open,
-            plain_source,
-            &p1,
-            captured_thread_blobs,
-            captured_props_addr,
-            captured_props_blob,
-        )?;
+        let (thread_props, (system_properties, jvm_version)) =
+            resolve_thread_and_props(&open, plain_source, &p1, &prefetched, captured_props_addr)?;
+        drop(prefetched);
         t_phase!("thread_names done");
 
         // Opt-in approximate duplicate-java.lang.String report.  Pass A was
@@ -2002,10 +1989,7 @@ impl Pass2 {
         visit_arrays: bool,
         class_map: &HashMap<u64, crate::pass1::ClassInfo>,
         strings: &HashMap<u64, String>,
-        capture_inst: &std::collections::HashSet<u64>,
-        captured_inst: &mut HashMap<u64, (u64, Vec<u8>)>,
-        capture_obj: &std::collections::HashSet<u64>,
-        captured_obj: &mut HashMap<u64, Vec<u8>>,
+        follower: &mut meta::BlobFollower,
         system_class_addr: u64,
         props_name_id: u64,
         captured_props_addr: &mut u64,
@@ -2116,6 +2100,8 @@ impl Pass2 {
                         other => other?,
                     };
                     checked_sub!(remaining, consumed);
+                    // java/lang/System's statics name the props object.
+                    follower.want_props(*captured_props_addr);
                 }
                 heap::INSTANCE_DUMP => {
                     let addr = try_read!(r.id());
@@ -2132,27 +2118,8 @@ impl Pass2 {
                     try_read!(r.read_bytes_reuse(scratch, data_len as usize));
                     checked_sub!(remaining, ids + 4 + ids + 4 + data_len);
 
-                    // Capture blob for wanted addresses (e.g. thread objects).
-                    if !capture_inst.is_empty() && capture_inst.contains(&addr) {
-                        captured_inst.insert(addr, (class_id, scratch.clone()));
-                    }
-
-                    // Opportunistic props blob capture: if System's CLASS_DUMP was
-                    // already encountered earlier in this scan (captured_props_addr
-                    // is nonzero), and this is the props INSTANCE_DUMP, capture it.
-                    // This skips the first collect_blobs round in
-                    // resolve_thread_and_props (~88s on 34GB) when the ordering
-                    // holds (CLASS_DUMP for System precedes the Properties instance,
-                    // as is typical in OpenJDK heap dumps). Falls back gracefully if
-                    // the ordering is reversed: captured_props_addr stays 0 at this
-                    // point, the capture is skipped, and PropsWorklist fetches it via
-                    // a normal collect_blobs round.
-                    if *captured_props_addr != 0
-                        && addr == *captured_props_addr
-                        && !captured_inst.contains_key(&addr)
-                    {
-                        captured_inst.insert(addr, (class_id, scratch.clone()));
-                    }
+                    // Thread / name-String / System.props subgraph capture.
+                    follower.on_instance(addr, class_id, scratch, class_map, strings);
 
                     // Capture boxed-number instance addresses (--collections).
                     // Address-only: replaces compute_boxed_holders' Pass-1 scan.
@@ -2230,10 +2197,8 @@ impl Pass2 {
                     try_read!(r.read_bytes_reuse(scratch, byte_len as usize));
                     checked_sub!(remaining, ids + 4 + 4 + ids + byte_len);
 
-                    // Capture obj-array blob for wanted addresses (e.g. Hashtable table).
-                    if !capture_obj.is_empty() && capture_obj.contains(&addr) {
-                        captured_obj.insert(addr, scratch.clone());
-                    }
+                    // System.props `table` capture (see BlobFollower).
+                    follower.on_obj_array(addr, scratch);
 
                     // Field-decode hook must run on ALL arrays (including those not
                     // in id_map), so it mirrors scan_all_records.
@@ -2312,12 +2277,16 @@ impl Pass2 {
                         try_read!(r.skip(remaining));
                         return Ok(());
                     }
-                    if fd.is_some() || dup_prim.is_some() {
+                    let followed = follower.wants_prim(addr);
+                    if fd.is_some() || dup_prim.is_some() || followed {
                         try_read!(r.read_bytes_reuse(scratch, byte_len as usize));
                     } else {
                         try_read!(r.skip(byte_len));
                     }
                     checked_sub!(remaining, ids + 4 + 4 + 1 + byte_len);
+                    if followed {
+                        follower.on_prim_array(addr, scratch);
+                    }
                     // No object edges; shallow already set by Phase 0b.
 
                     if let Some(ref mut fds) = fd {
