@@ -134,6 +134,11 @@ impl Pass2 {
         let class_addrs: std::collections::HashSet<u64> = p1.class_map.keys().cloned().collect();
 
         let mut shallow: Vec<u32> = Vec::with_capacity(n);
+        // An instance's shallow size depends only on its class: resolve it once
+        // per class id (two hash lookups per object over ~500M objects cost
+        // tens of seconds on a 34 GB dump). UNSET = not resolved yet.
+        const UNSET: u32 = u32::MAX;
+        let mut inst_shallow_by_cid: Vec<u32> = vec![UNSET; p1.class_addr_table.len()];
         for i in 0..n {
             let cid = p1.class_ids[i];
             let sz = match p1.kind[i] {
@@ -158,17 +163,26 @@ impl Pass2 {
                 }
                 _ => {
                     // Instance: MAT calculateSizeRecursive over the super chain.
-                    let addr = p1.class_addr_table.get(cid as usize).copied().unwrap_or(0);
-                    if p1.class_map.contains_key(&addr) {
-                        instance_shallow_size(
-                            addr,
-                            &p1.class_map,
-                            ptr_size,
-                            ref_size,
-                            &mut size_cache,
-                        )
-                    } else {
-                        align_up(ptr_size + ref_size, 8) as u32
+                    match inst_shallow_by_cid.get(cid as usize) {
+                        Some(&sz) if sz != UNSET => sz,
+                        _ => {
+                            let addr = p1.class_addr_table.get(cid as usize).copied().unwrap_or(0);
+                            let sz = if p1.class_map.contains_key(&addr) {
+                                instance_shallow_size(
+                                    addr,
+                                    &p1.class_map,
+                                    ptr_size,
+                                    ref_size,
+                                    &mut size_cache,
+                                )
+                            } else {
+                                align_up(ptr_size + ref_size, 8) as u32
+                            };
+                            if let Some(slot) = inst_shallow_by_cid.get_mut(cid as usize) {
+                                *slot = sz;
+                            }
+                            sz
+                        }
                     }
                 }
             };
@@ -206,9 +220,28 @@ impl Pass2 {
         // (and object arrays). Used to build field_plans_dense after the closure drops.
         let mut class_addr_to_hist: HashMap<u64, u32> = HashMap::new();
 
+        // Per-class memo of the histogram index: the key (class address, type
+        // code, or the java/lang/Class sentinel) depends only on (kind, cid),
+        // so each class goes through `get_or_insert_class` once, at its first
+        // object, exactly as before (same class_names order).
+        // Instances and object arrays share the cid space and key (the class
+        // address), so they share `hist_by_cid`.
+        let mut hist_by_cid: Vec<u32> = vec![UNSET; p1.class_addr_table.len()];
+        let mut hist_by_prim: [u32; 256] = [UNSET; 256];
+        let mut hist_jlc: u32 = UNSET;
+
         // First pass: populate class_idx for all objects (kind-driven, no heuristics)
         for i in 0..n {
             let cid = p1.class_ids[i];
+            let memo = match p1.kind[i] {
+                3 => hist_jlc,
+                2 => hist_by_prim[(cid as u8) as usize],
+                _ => hist_by_cid.get(cid as usize).copied().unwrap_or(UNSET),
+            };
+            if memo != UNSET {
+                class_idx[i] = memo;
+                continue;
+            }
 
             match p1.kind[i] {
                 3 => {
@@ -254,6 +287,15 @@ impl Pass2 {
                         &|| p1.class_map.get(&addr).map(|ci| ci.loader_id).unwrap_or(0),
                     );
                     class_addr_to_hist.entry(addr).or_insert(class_idx[i]);
+                }
+            }
+            match p1.kind[i] {
+                3 => hist_jlc = class_idx[i],
+                2 => hist_by_prim[(cid as u8) as usize] = class_idx[i],
+                _ => {
+                    if let Some(slot) = hist_by_cid.get_mut(cid as usize) {
+                        *slot = class_idx[i];
+                    }
                 }
             }
         }
