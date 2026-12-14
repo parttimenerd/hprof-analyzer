@@ -61,7 +61,9 @@ base64 = "0.22"
 tiny_http = { version = "0.12", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 clap_complete = { version = "4", optional = true }
-flate2 = "1"
+# zlib-rs: pure-Rust zlib port (WASM-safe), ~1.5-2x faster inflate than the
+# default miniz_oxide backend. Every gzip/zip dump read goes through it.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # default-features = false drops legacy/arrays/zdict_builder C extensions; only encode/decode needed
 zstd = { version = "0.13", default-features = false, optional = true }
 # Used for reading Eclipse MAT plugin jars (DEFLATE-compressed entries) to
