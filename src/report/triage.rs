@@ -139,11 +139,16 @@ const BIG_DROP_PCT: f64 = 5.0;
 const BIG_DROP_FLOOR: u64 = 64 * 1024 * 1024;
 /// Object header overhead share above which the fixed-per-object rule fires.
 const HEADER_OVERHEAD_PCT: f64 = 20.0;
+/// Headers are mandatory JVM overhead; below this absolute size the share is
+/// not worth a warning (it fired for 10.9 MB on a 50 MB dump).
+const HEADER_OVERHEAD_MIN_BYTES: u64 = 1 << 30;
 /// Hash-map collision ratio (load-factor proxy in bp) above which hotspot fires.
 /// Bucket upper_ratio_bp > COLLISION_HIGH_BP means the map is very dense.
 const COLLISION_HIGH_BP: u32 = 9_000; // > 90% load → chain collisions likely
 /// Minimum collision-ratio tracked maps for the rule to fire.
 const COLLISION_MIN_TRACKED: u64 = 100;
+/// Minimum share of tracked maps that must be over-full (it fired at "0.0%").
+const COLLISION_MIN_PCT: f64 = 5.0;
 /// Empty-collection share above which the cemetery rule fires.
 const EMPTY_COLL_SHARE_PCT: f64 = 60.0;
 /// Absolute empty-collection count floor.
@@ -409,17 +414,187 @@ fn rules() -> Vec<Box<dyn Rule>> {
 
 /// Evaluate every rule once, in registry order, collecting the ones that fire.
 pub fn evaluate_triage(r: &Report) -> Vec<TriageSignal> {
-    let mut signals: Vec<TriageSignal> = rules().iter().filter_map(|rule| rule.eval(r)).collect();
-    if r.collection_attribution.is_none() {
-        signals.push(signal(
-            "collections-not-analyzed",
-            TriageSeverity::Info,
-            "Collection Waste Not Analyzed",
-            "Collection waste not analyzed — re-run with `--collections` to check for wasted capacity."
-                .to_string(),
-            None,
-        ));
+    let signals: Vec<TriageSignal> = rules().iter().filter_map(|rule| rule.eval(r)).collect();
+    consolidate(r, signals)
+}
+
+/// "On thread `main`, the largest stack locals are `X` (4.6 MB) in `frame`
+/// and …" — the code location behind a thread that retains the heap. The
+/// same object usually shows up in several frames (callee and callers); it is
+/// listed once, at its innermost frame (frames are top-of-stack first).
+fn thread_locals_hint(t: &crate::report::ThreadInfo) -> String {
+    let mut seen: Vec<(&str, u64)> = Vec::new();
+    let mut picks: Vec<(&str, u64, &str)> = Vec::new();
+    for f in &t.significant_frames {
+        for l in &f.locals {
+            let key = (l.display_class.as_str(), l.retained);
+            if !seen.contains(&key) {
+                seen.push(key);
+                picks.push((key.0, key.1, f.frame.as_str()));
+            }
+        }
     }
+    picks.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    picks.truncate(2);
+    if picks.is_empty() {
+        return String::new();
+    }
+    let who = t
+        .name
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .map(|n| format!("On thread `{n}`, the"))
+        .unwrap_or_else(|| "The".to_string());
+    let items: Vec<String> = picks
+        .iter()
+        .map(|(cls, ret, frame)| format!("`{cls}` ({}) in `{frame}`", format_bytes(*ret)))
+        .collect();
+    let noun = if items.len() == 1 {
+        "local is"
+    } else {
+        "locals are"
+    };
+    format!("{who} largest stack {noun} {}.", items.join(" and "))
+}
+
+/// Map-entry node classes (what `map-entry-dominance` counts).
+const MAP_ENTRY_CLASSES: &[&str] = &[
+    "java.util.HashMap$Node",
+    "java.util.HashMap$TreeNode",
+    "java.util.LinkedHashMap$Entry",
+    "java.util.concurrent.ConcurrentHashMap$Node",
+    "java.util.Hashtable$Entry",
+];
+
+/// Merge or drop signals that restate another signal. Rules are evaluated
+/// independently, so one finding often surfaces several times (a 34 GB dump
+/// produced 36 signals, several describing the same leak with different
+/// totals). In particular, a thread that merely is the GC root of the
+/// headline culprit is not a finding of its own: the headline already says
+/// what the thread holds and how.
+fn consolidate(r: &Report, mut signals: Vec<TriageSignal>) -> Vec<TriageSignal> {
+    let has = |sigs: &[TriageSignal], id: &str| sigs.iter().any(|s| s.id == id);
+    // The headline culprit, when one was resolved (not the "diffuse" fallback).
+    let culprit = r.primary_culprits.first().filter(|_| {
+        signals
+            .iter()
+            .any(|s| s.id == "headline-retainer" && s.nav_class.is_some())
+    });
+    let mut drop: Vec<&str> = Vec::new();
+
+    if let Some(c) = culprit {
+        let suspect = r.leaks.suspects.get(c.suspect_index);
+        // Threads whose retained heap is (within 5%) the headline culprit:
+        // the thread is just its GC root.
+        let explained = |t_ret: u64| t_ret >= c.retained && t_ret - c.retained <= t_ret / 20;
+        let biggest_thread = r.threads.threads.iter().max_by_key(|t| t.retained);
+        let thread_explained = biggest_thread.is_some_and(|t| explained(t.retained));
+        // Same object stated again ("X held by <holder> holds N%"). Its only
+        // extra is the holder: worthless when that is the rooting thread,
+        // but the leak root itself when it is a static-field owner — keep it then.
+        if thread_explained
+            && signals
+                .iter()
+                .any(|s| s.id == "concentration" && s.nav_class.as_deref() == Some(&c.class_name))
+        {
+            drop.push("concentration");
+        }
+        if thread_explained {
+            drop.extend(["thread-pinning", "daemon-thread-retention"]);
+        }
+        // "The biggest object is <thread>": name what the thread holds instead.
+        if let Some(s) = suspect.filter(|s| s.pretty_class != c.class_name && thread_explained) {
+            for sig in signals.iter_mut().filter(|x| x.id == "one-leak-or-many") {
+                if sig.nav_class.as_deref() == Some(&s.pretty_class) {
+                    sig.detail = sig.detail.replacen(
+                        &format!("`{}`", s.pretty_class),
+                        &format!("`{}` (via thread `{}`)", c.class_name, s.pretty_class),
+                        1,
+                    );
+                    sig.nav_class = Some(c.class_name.clone());
+                }
+            }
+        }
+        // The big-drop node holding (within 1%) the culprit's bytes is the
+        // culprit's own backing structure: one sentence in the headline.
+        if let Some(row) = r.dominator_analysis.big_drops.rows.first() {
+            // Same object as the headline (same class), or the culprit's own
+            // backing structure holding (within 1%) the culprit's bytes.
+            let close = row.display_class == c.class_name
+                || row.drop_bytes.abs_diff(c.retained) <= c.retained / 100;
+            if close && has(&signals, "big-drop-concentration") {
+                drop.push("big-drop-concentration");
+                if row.display_class != c.class_name {
+                    for sig in signals.iter_mut().filter(|x| x.id == "headline-retainer") {
+                        sig.detail.push_str(&format!(
+                            " Nearly all of it sits in one `{}` inside it.",
+                            row.display_class
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    // The headline culprit IS a thread (resolution found no single dominant
+    // child below it): "a Thread retains N%" names a GC root, not code. Add
+    // the thread's name and its largest stack locals with their frames.
+    if let Some(c) = r.primary_culprits.first() {
+        let thread = r
+            .threads
+            .threads
+            .iter()
+            .filter(|t| t.retained == c.retained)
+            .max_by_key(|t| t.retained);
+        if let Some(t) = thread {
+            let hint = thread_locals_hint(t);
+            for sig in signals.iter_mut().filter(|x| x.id == "headline-retainer") {
+                if sig.nav_class.as_deref() == Some(c.class_name.as_str()) && !hint.is_empty() {
+                    sig.detail.push(' ');
+                    sig.detail.push_str(&hint);
+                }
+            }
+        }
+    }
+    // "N% of the heap is held by Thread / Java-frame roots" says that threads
+    // hold memory, which the headline (and its stack-locals hint) already
+    // explains concretely: drop it next to a headline, else keep it as info.
+    let thread_roots_dominate = matches!(
+        r.overview
+            .gc_roots_retained_by_type
+            .first()
+            .map(|x| x.root_type.as_str()),
+        Some("Thread" | "Java Frame")
+    );
+    if thread_roots_dominate {
+        let headline_named = signals
+            .iter()
+            .any(|x| x.id == "headline-retainer" && x.nav_class.is_some());
+        if headline_named {
+            drop.push("gc-root-type");
+        } else {
+            for sig in signals.iter_mut().filter(|x| x.id == "gc-root-type") {
+                sig.severity = TriageSeverity::Info;
+            }
+        }
+    }
+    // Pool-wide thread-local leak already covers the per-entry total.
+    if has(&signals, "thread-local-pool-accumulation") {
+        drop.push("threadlocal-value-retention");
+    }
+    // Map-entry dominance already explains a swarm of map nodes and the
+    // instance-heavy heap composition.
+    if has(&signals, "map-entry-dominance") {
+        if signals.iter().any(|s| {
+            s.id == "object-swarm"
+                && s.nav_class
+                    .as_deref()
+                    .is_some_and(|c| MAP_ENTRY_CLASSES.contains(&c))
+        }) {
+            drop.push("object-swarm");
+        }
+        drop.push("heap-composition-skew");
+    }
+    signals.retain(|s| !drop.contains(&s.id.as_str()));
     signals
 }
 
@@ -1097,7 +1272,13 @@ struct OneLeakOrMany;
 impl Rule for OneLeakOrMany {
     fn eval(&self, r: &Report) -> Option<TriageSignal> {
         let rc = &r.overview.retention_concentration;
-        if rc.top1_bp == 0 && rc.num_objects_ge_1pct == 0 {
+        // Nothing to say on an empty heap or when every share rounds to 0 %:
+        // `num_objects_ge_1pct` can still be nonzero there (a counting
+        // artifact), which read as "retains 0.0% … 3 objects each hold ≥1%".
+        if r.overview.total_shallow == 0
+            || (rc.top1_bp == 0 && rc.top10_bp == 0)
+            || (rc.top1_bp == 0 && rc.num_objects_ge_1pct == 0)
+        {
             return None;
         }
         let top1_pct = rc.top1_bp as f64 / 100.0;
@@ -2166,18 +2347,17 @@ impl Rule for SessionScopeLeak {
 struct ConnectionLeak;
 impl Rule for ConnectionLeak {
     fn eval(&self, r: &Report) -> Option<TriageSignal> {
-        // Include Connection/Socket/Statement/ResultSet; exclude weak-ref wrappers and arrays.
+        // JDK sockets and JDBC connections (shared, narrow classifier).
+        use crate::report::ResourceKind;
         let row = r
             .overview
             .histogram
             .iter()
             .filter(|h| {
-                let c = &h.pretty_class;
-                !c.ends_with("[]")
-                    && !c.contains("Weak")
-                    && !c.contains("Reference")
-                    && (c.contains("Connection") || c.contains("Socket"))
-                    && h.instances >= CONNECTION_FLOOR
+                matches!(
+                    crate::report::resource_handle_kind(&h.pretty_class),
+                    Some(ResourceKind::Socket | ResourceKind::JdbcConnection)
+                ) && h.instances >= CONNECTION_FLOOR
             })
             .max_by_key(|h| h.instances)?;
         Some(signal_cls(
@@ -2189,8 +2369,7 @@ impl Rule for ConnectionLeak {
                  Wrap acquisitions in try-with-resources, or enable connection-pool leak \
                  detection (e.g. HikariCP `leakDetectionThreshold`, c3p0 \
                  `unreturnedConnectionTimeout`). \
-                 To see all resource handle counts: get_report({{section:\"resources\"}}) \
-                 or query({{oql:\"unclosed-resources\"}}).",
+                 All handle counts: see the Resource Handles section.",
                 fmt_count(row.instances),
                 row.pretty_class,
             ),
@@ -2212,7 +2391,14 @@ impl Rule for EventListenerAccumulation {
             .iter()
             .filter(|h| {
                 let c = &h.pretty_class;
+                // JDK internals (e.g. the annotation proxies' `AnnotationInvocationHandler`)
+                // are not application listeners.
+                let jdk_internal = c.starts_with("sun.")
+                    || c.starts_with("jdk.")
+                    || c.starts_with("java.lang.")
+                    || c.starts_with("com.sun.");
                 !c.ends_with("[]")
+                    && !jdk_internal
                     && (c.contains("Listener")
                         || c.contains("Observer")
                         || c.contains("Subscriber")
@@ -2535,7 +2721,7 @@ impl Rule for FixedPerObjectOverhead {
         };
         let overhead = r.overview.total_objects.saturating_mul(header_bytes);
         let pct = overhead as f64 / total as f64 * 100.0;
-        if pct < HEADER_OVERHEAD_PCT {
+        if pct < HEADER_OVERHEAD_PCT || overhead < HEADER_OVERHEAD_MIN_BYTES {
             return None;
         }
         Some(signal(
@@ -2587,6 +2773,9 @@ impl Rule for HashCollisionHotspot {
             return None;
         }
         let pct = pct_of(hot, mcr.tracked);
+        if pct < COLLISION_MIN_PCT {
+            return None;
+        }
         Some(signal(
             "hash-collision-hotspot",
             TriageSeverity::Warning,
@@ -4172,9 +4361,9 @@ impl Rule for DaemonThreadRetention {
                 "Daemon thread `{}` ({}) retains {} ({:.1}% of heap). Daemon threads \
                  should be lightweight background workers; one holding this much heap \
                  indicates an unbounded cache, queue, or circular reference reachable \
-                 only through that thread's locals or instance fields. Inspect the \
-                 thread's stack and local variables with `--thread-locals` to identify \
-                 the retaining path.",
+                 only through that thread's locals or instance fields. The thread's \
+                 stack and local variables are listed in the Threads section; follow \
+                 them to the retaining path.",
                 name,
                 class,
                 format_bytes(worst.retained),
@@ -4668,11 +4857,11 @@ impl Rule for StaticCollectionAccumulation {
             "Collection Accumulator (Static / Long-Lived)",
             format!(
                 "{} live `{}` instances retain {} ({}× their own shallow size of {}) — \
-                 a small number of large collections are keeping most of that heap alive. \
+                 these collections keep far more heap alive than they occupy. \
                  Common causes: a static `{}` that grows without eviction, or a long-lived \
                  singleton cache with unbounded growth. \
-                 Check `get_report({{section:\"leaks\"}})` to find which object holds the \
-                 largest instance, and whether it is rooted in a static field or GC root.",
+                 The Leak Suspects section shows which object holds the largest \
+                 instance, and whether it is rooted in a static field or GC root.",
                 fmt_count(best.instances),
                 best.pretty_class,
                 format_bytes(best.retained),
@@ -4752,9 +4941,8 @@ impl Rule for ThreadLocalSpreadLeak {
                  lives in the pool. Fix: call `threadLocal.remove()` in a `finally` block at \
                  the end of every task, or use `ThreadLocal.withInitial` + explicit cleanup \
                  in a pool decorator (e.g. Spring's `TaskDecorator`). \
-                 To identify the value types: get_report({{section:\"thread_locals\"}}) (requires \
-                 --find-duplicates) or query({{oql:\"retained-threads\"}}) to rank threads by \
-                 retained size.",
+                 The Threads section ranks threads by retained size and lists their \
+                 thread-local values.",
                 n,
                 example_name,
                 format_bytes(TL_POOL_SPREAD_PER_THREAD_FLOOR),
@@ -4776,20 +4964,13 @@ impl Rule for UnclosedResourceLeak {
             .histogram
             .iter()
             .filter(|h| {
-                let c = &h.pretty_class;
-                !c.ends_with("[]")
-                    && !c.contains("Weak")
-                    && !c.contains("Reference")
-                    && !c.contains("Buffered") // BufferedInputStream wrappers are normal
-                    && (c.contains("FileInputStream")
-                        || c.contains("FileOutputStream")
-                        || c.contains("FileDescriptor")
-                        || c.contains("FileChannel")
-                        || c == "java.io.InputStream"
-                        || c == "java.io.OutputStream"
-                        || c.contains("Statement")
-                        || c.contains("ResultSet"))
-                    && h.instances >= RESOURCE_HANDLE_FLOOR
+                matches!(
+                    crate::report::resource_handle_kind(&h.pretty_class),
+                    Some(
+                        crate::report::ResourceKind::File
+                            | crate::report::ResourceKind::JdbcStatement
+                    )
+                ) && h.instances >= RESOURCE_HANDLE_FLOOR
             })
             .max_by_key(|h| h.instances)?;
 
@@ -4805,8 +4986,7 @@ impl Rule for UnclosedResourceLeak {
                  or enable leak detection in your connection pool or HTTP client. \
                  On Java 9+ you can run with `-Djdk.tracePinnedThreads=full` to log \
                  pinning in virtual-thread contexts. \
-                 To see all resource-handle counts: get_report({{section:\"resources\"}}) \
-                 or query({{oql:\"unclosed-resources\"}}).",
+                 All handle counts: see the Resource Handles section.",
                 fmt_count(row.instances),
                 row.pretty_class,
             ),
@@ -5374,6 +5554,22 @@ mod tests {
         assert!(ConstantValueArrays.eval(&r).is_none());
     }
 
+    /// Found by the bug-hunt fuzzer: a degenerate heap whose shares round to
+    /// 0 % but whose ≥1 % counter is nonzero must not claim "0.0% … N
+    /// objects each hold ≥1%".
+    #[test]
+    fn one_leak_or_many_silent_on_zero_shares() {
+        let mut r = base_report();
+        r.overview.total_shallow = 1_000;
+        r.overview.retention_concentration.top1_bp = 0;
+        r.overview.retention_concentration.top10_bp = 0;
+        r.overview.retention_concentration.num_objects_ge_1pct = 3;
+        assert!(OneLeakOrMany.eval(&r).is_none());
+        r.overview.total_shallow = 0;
+        r.overview.retention_concentration.top1_bp = 5_000;
+        assert!(OneLeakOrMany.eval(&r).is_none(), "empty heap");
+    }
+
     #[test]
     fn evaluate_triage_preserves_registry_order() {
         // Build a report that fires headline + concentration + gc-waste, and
@@ -5395,6 +5591,182 @@ mod tests {
         let cp = ids.iter().position(|&x| x == "concentration").unwrap();
         let gp = ids.iter().position(|&x| x == "gc-waste").unwrap();
         assert!(hp < cp && cp < gp, "order was {ids:?}");
+    }
+
+    /// Shape of a real 34 GB dump: a worker thread (GC root) retains a
+    /// controller that holds nearly all of it in one HashMap. Only the
+    /// headline should name it; signals that restate the thread or the same
+    /// bytes are merged or dropped, and the thread is not named as the culprit.
+    #[test]
+    fn consolidate_merges_signals_about_the_headline_culprit() {
+        let mut r = base_report();
+        r.primary_culprits = vec![CulpritRef {
+            class_name: "com.app.Controller".into(),
+            suspect_index: 0,
+            retained_pct: 53.3,
+            retained: 10_540,
+            ..Default::default()
+        }];
+        r.leaks.suspects = vec![Suspect {
+            is_single: true,
+            pretty_class: "com.app.WorkerThread".into(),
+            retained: 10_580,
+            ..Default::default()
+        }];
+        r.threads.threads = vec![ThreadInfo {
+            retained: 10_580,
+            ..ThreadInfo::default()
+        }];
+        r.dominator_analysis.big_drops.rows = vec![BigDropRow {
+            display_class: "java.util.HashMap$Node[]".into(),
+            drop_bytes: 10_540,
+            retained: 10_540,
+            ..Default::default()
+        }];
+        let mk = |id: &str, nav: Option<&str>, detail: &str| {
+            let mut x = signal(id, TriageSeverity::Warning, id, detail.to_string(), None);
+            x.nav_class = nav.map(str::to_string);
+            x
+        };
+        let sigs = vec![
+            mk(
+                "headline-retainer",
+                Some("com.app.Controller"),
+                "`com.app.Controller` retains 53%.",
+            ),
+            mk(
+                "concentration",
+                Some("com.app.Controller"),
+                "held by WorkerThread",
+            ),
+            mk(
+                "one-leak-or-many",
+                Some("com.app.WorkerThread"),
+                "the biggest object, `com.app.WorkerThread`, retains 53%",
+            ),
+            mk("thread-pinning", None, "thread retains"),
+            mk("daemon-thread-retention", None, "daemon thread retains"),
+            mk(
+                "big-drop-concentration",
+                Some("java.util.HashMap$Node[]"),
+                "drops here",
+            ),
+            mk("thread-local-pool-accumulation", None, "pool"),
+            mk("threadlocal-value-retention", None, "values"),
+            mk("map-entry-dominance", None, "entries"),
+            mk("object-swarm", Some("java.util.HashMap$Node"), "swarm"),
+            mk("heap-composition-skew", None, "skew"),
+            mk("gc-waste", None, "kept"),
+        ];
+        let out = consolidate(&r, sigs);
+        let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "headline-retainer",
+                "one-leak-or-many",
+                "thread-local-pool-accumulation",
+                "map-entry-dominance",
+                "gc-waste"
+            ]
+        );
+        assert!(
+            out[0]
+                .detail
+                .contains("one `java.util.HashMap$Node[]` inside it"),
+            "{}",
+            out[0].detail
+        );
+        assert!(
+            out[1]
+                .detail
+                .contains("`com.app.Controller` (via thread `com.app.WorkerThread`)")
+        );
+        assert_eq!(out[1].nav_class.as_deref(), Some("com.app.Controller"));
+
+        // Culprit resolution stopped at the thread itself: the headline gets
+        // the thread's name and its largest stack locals with their frames.
+        let mut r2 = base_report();
+        r2.primary_culprits = vec![CulpritRef {
+            class_name: "java.lang.Thread".into(),
+            suspect_index: 0,
+            retained: 22_900,
+            ..Default::default()
+        }];
+        r2.threads.threads = vec![ThreadInfo {
+            name: Some("main".into()),
+            retained: 22_900,
+            significant_frames: vec![
+                SignificantFrame {
+                    frame: "a.Solver.initClauses (Solver.scala:115)".into(),
+                    locals: vec![
+                        SignificantLocal {
+                            display_class: "a.Solver".into(),
+                            retained: 4_600,
+                            pct: 0.0,
+                        },
+                        SignificantLocal {
+                            display_class: "a.List".into(),
+                            retained: 900,
+                            pct: 0.0,
+                        },
+                    ],
+                },
+                SignificantFrame {
+                    frame: "a.Solver.solve (Solver.scala:147)".into(),
+                    locals: vec![SignificantLocal {
+                        display_class: "a.Solver".into(),
+                        retained: 4_600,
+                        pct: 0.0,
+                    }],
+                },
+            ],
+            ..ThreadInfo::default()
+        }];
+        let out = consolidate(
+            &r2,
+            vec![mk(
+                "headline-retainer",
+                Some("java.lang.Thread"),
+                "`java.lang.Thread` retains 77%.",
+            )],
+        );
+        assert_eq!(
+            out[0].detail,
+            "`java.lang.Thread` retains 77%. On thread `main`, the largest stack locals are \
+             `a.Solver` (4.5 KB) in `a.Solver.initClauses (Solver.scala:115)` and \
+             `a.List` (900 B) in `a.Solver.initClauses (Solver.scala:115)`."
+        );
+
+        // Not thread-rooted (e.g. held by a static-field owner): the
+        // concentration signal names that owner and stays.
+        let mut r3 = base_report();
+        r3.primary_culprits = r.primary_culprits.clone();
+        r3.leaks.suspects = r.leaks.suspects.clone();
+        let ids: Vec<String> = consolidate(
+            &r3,
+            vec![
+                mk("headline-retainer", Some("com.app.Controller"), "x"),
+                mk(
+                    "concentration",
+                    Some("com.app.Controller"),
+                    "held by `StaticCacheService`",
+                ),
+            ],
+        )
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+        assert_eq!(ids, ["headline-retainer", "concentration"]);
+
+        // A thread holding much more than the culprit is a finding of its own.
+        r.threads.threads[0].retained = 20_000;
+        let sigs = vec![
+            mk("headline-retainer", Some("com.app.Controller"), "x"),
+            mk("thread-pinning", None, "thread retains"),
+        ];
+        let ids: Vec<String> = consolidate(&r, sigs).into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["headline-retainer", "thread-pinning"]);
     }
 
     #[test]
@@ -5776,6 +6148,17 @@ mod tests {
         assert!(s.detail.contains("ConnectionImpl"));
         r.overview.histogram[0].instances = 5;
         assert!(ConnectionLeak.eval(&r).is_none());
+        // Pool proxies and JDK sockets count; an APM agent's bookkeeping
+        // class named "...ConnectionData" does not.
+        for (c, fires) in [
+            ("com.zaxxer.hikari.pool.HikariProxyConnection", true),
+            ("sun.nio.ch.SocketChannelImpl", true),
+            ("com.dynatrace.agent.ConnectionData", false),
+            ("com.example.ConnectionManager", false),
+        ] {
+            r.overview.histogram = vec![hist_row(c, 5_000, 800_000)];
+            assert_eq!(ConnectionLeak.eval(&r).is_some(), fires, "{c}");
+        }
     }
 
     #[test]
@@ -5925,15 +6308,20 @@ mod tests {
     #[test]
     fn fixed_per_object_overhead_fires_on_many_small_objects() {
         let mut r = base_report();
-        // 5M objects × 16 bytes header = 80 MB; total shallow 200 MB → 40%
-        r.overview.total_objects = 5_000_000;
-        r.overview.total_shallow = 200 * 1024 * 1024;
+        // 100M objects × 16 bytes header = 1.6 GB; total shallow 4 GB → 40%
+        r.overview.total_objects = 100_000_000;
+        r.overview.total_shallow = 4 * 1024 * 1024 * 1024;
         r.overview.identifier_size_bits = 64;
         r.overview.compressed_oops = Some(false);
         let s = FixedPerObjectOverhead
             .eval(&r)
             .expect("40% header overhead must fire");
-        assert!(s.detail.contains("5,000,000"));
+        assert!(s.detail.contains("100,000,000"));
+
+        // Same 40% share, but only 80 MB of headers: below the absolute floor.
+        r.overview.total_objects = 5_000_000;
+        r.overview.total_shallow = 200 * 1024 * 1024;
+        assert!(FixedPerObjectOverhead.eval(&r).is_none());
 
         // Few objects → overhead low.
         r.overview.total_objects = 10;
@@ -7402,5 +7790,17 @@ mod tests {
         // Unrelated class: silent.
         r.overview.histogram = vec![hist_row("com.example.Service", 10_000, 100_000)];
         assert!(UnclosedResourceLeak.eval(&r).is_none());
+
+        // Former substring false positives (seen on a 34 GB dump): ORM
+        // metadata, an SQL parser's AST enum/node, and buffered wrappers.
+        for c in [
+            "org.apache.ibatis.mapping.MappedStatement",
+            "gudusoft.gsqlparser.ESqlStatementType",
+            "gudusoft.gsqlparser.stmt.TSelectSqlStatement",
+            "java.io.BufferedInputStream",
+        ] {
+            r.overview.histogram = vec![hist_row(c, 10_000, 100_000)];
+            assert!(UnclosedResourceLeak.eval(&r).is_none(), "{c}");
+        }
     }
 }

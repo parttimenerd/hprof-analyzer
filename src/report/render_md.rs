@@ -336,7 +336,7 @@ pub fn render_markdown(r: &Report) -> String {
         &r.category_rollup,
         &mut out,
     );
-    render_leak_suspects(&r.leaks, &mut out);
+    render_leak_suspects_with_culprits(&r.leaks, &r.primary_culprits, &mut out);
     render_top_consumers(&r.top, r.leaks.total_shallow, &mut out);
     render_dominator_analysis(&r.dominator_analysis, false, &mut out);
     render_threads(&r.threads, false, &mut out);
@@ -627,24 +627,7 @@ fn render_toc(r: &Report, out: &mut String) {
         }
     }
     {
-        const RESOURCE_NAMES: &[&str] = &[
-            "FileInputStream",
-            "FileOutputStream",
-            "FileDescriptor",
-            "FileChannel",
-            "Statement",
-            "ResultSet",
-            "Connection",
-            "Socket",
-        ];
-        let has_resources = r.overview.histogram.iter().any(|h| {
-            let c = &h.pretty_class;
-            !c.ends_with("[]")
-                && !c.contains("Weak")
-                && !c.contains("Reference")
-                && !c.contains("Buffered")
-                && RESOURCE_NAMES.iter().any(|n| c.contains(n))
-        });
+        let has_resources = !r.overview.resource_handles.is_empty();
         if has_resources {
             out.push_str(&SectionId::ResourceHandles.toc_bullet());
         }
@@ -754,12 +737,29 @@ pub(crate) fn render_executive_summary(r: &Report, out: &mut String) {
     // Plain-language verdict: turn the numbers above into one actionable line so
     // a reader who scans nothing else still learns where to look first. Derived
     // entirely from the suspects list already rendered — no new data.
+    // Name the refined culprit (`primary_culprits`: past GC-root holders such
+    // as threads or static owners), the same class triage headlines.
     let likely = match r.leaks.suspects.first() {
-        Some(s) if pct_of(s.retained) >= CONCENTRATION_PCT => format!(
-            "**Likely problem:** `{}` retains {} of the reachable heap — investigate this first.",
-            s.pretty_class,
-            fmt_pct(pct_of(s.retained)),
-        ),
+        Some(s) if pct_of(s.retained) >= CONCENTRATION_PCT => {
+            match r
+                .primary_culprits
+                .iter()
+                .find(|c| c.suspect_index == 0 && c.class_name != s.pretty_class)
+            {
+                Some(c) => format!(
+                    "**Likely problem:** `{}` retains {} of the reachable heap (held by `{}`) — \
+                     investigate this first.",
+                    c.class_name,
+                    fmt_pct(pct_of(c.retained)),
+                    s.pretty_class,
+                ),
+                None => format!(
+                    "**Likely problem:** `{}` retains {} of the reachable heap — investigate this first.",
+                    s.pretty_class,
+                    fmt_pct(pct_of(s.retained)),
+                ),
+            }
+        }
         Some(_) => {
             "**Likely problem:** retention is spread across several roots; no single object dominates."
                 .to_string()
@@ -783,8 +783,37 @@ pub(crate) fn render_oom_triage(r: &Report, out: &mut String) {
 Total reachable heap: {}_\n\n",
         format_bytes(r.overview.total_shallow),
     ));
+    // Same split as the HTML report: critical signals and the first
+    // TRIAGE_VISIBLE_WARNINGS warnings inline, the rest in a collapsed block.
+    use crate::report::TriageSeverity;
+    const TRIAGE_VISIBLE_WARNINGS: usize = 6;
+    let mut warnings = 0usize;
+    let mut more: Vec<&crate::report::TriageSignal> = Vec::new();
     for s in &r.triage {
-        out.push_str(&format_signal_md(s));
+        let shown = match s.severity {
+            TriageSeverity::Critical => true,
+            TriageSeverity::Warning => {
+                warnings += 1;
+                warnings <= TRIAGE_VISIBLE_WARNINGS
+            }
+            _ => false,
+        };
+        if shown {
+            out.push_str(&format_signal_md(s));
+        } else {
+            more.push(s);
+        }
+    }
+    if !more.is_empty() {
+        out.push_str(&format!(
+            "\n<details><summary>{} more signal{}</summary>\n\n",
+            more.len(),
+            if more.len() == 1 { "" } else { "s" }
+        ));
+        for s in more {
+            out.push_str(&format_signal_md(s));
+        }
+        out.push_str("\n</details>\n");
     }
     out.push('\n');
 }
@@ -796,7 +825,13 @@ fn format_signal_md(s: &crate::report::TriageSignal) -> String {
         (Some(anchor), Some(label)) => format!(" See [{label}](#{anchor})."),
         _ => String::new(),
     };
-    format!("- **{}:** {}{}\n", s.title, s.detail, link)
+    // Severity after the title: bullets keep their `**Title:**` prefix.
+    let sev = match s.severity {
+        crate::report::TriageSeverity::Critical => "critical",
+        crate::report::TriageSeverity::Warning => "warning",
+        crate::report::TriageSeverity::Info => "info",
+    };
+    format!("- **{}:** _({sev})_ {}{}\n", s.title, s.detail, link)
 }
 
 /// Whether the report has a nonzero Waste Summary to render.
@@ -1413,6 +1448,13 @@ registering JNI globals without a matching `DeleteGlobalRef`._\n\n",
         ]);
     }
     hist.render(out);
+    if o.classes_without_instances > 0 {
+        out.push_str(&format!(
+            "_{} classes without instances (retaining {} in total through static fields) are not listed._\n",
+            fmt_count(o.classes_without_instances),
+            format_bytes(o.classes_without_instances_retained),
+        ));
+    }
     if o.histogram.len() > 50 {
         let remaining = o.histogram.len() - 50;
         let tail_shallow: u64 = o.histogram[50..].iter().map(|r| r.shallow).sum();
@@ -1677,6 +1719,17 @@ class's retained total already includes its own children's)._\n\n",
 /// (root path only for single suspects; subtree only when an accumulation point
 /// exists). Byte-exact-tested.
 pub fn render_leak_suspects(l: &LeakSuspects, out: &mut String) {
+    render_leak_suspects_with_culprits(l, &[], out);
+}
+
+/// [`render_leak_suspects`] that also names each suspect's refined culprit
+/// (`Report.primary_culprits`) in its heading when it differs from the
+/// suspect itself (e.g. a thread that merely holds the real retainer).
+pub fn render_leak_suspects_with_culprits(
+    l: &LeakSuspects,
+    culprits: &[crate::report::CulpritRef],
+    out: &mut String,
+) {
     out.push_str("## Leak Suspects\n\n");
 
     if l.suspects.is_empty() {
@@ -1699,8 +1752,13 @@ GC root paths are shown for each suspect below._\n\n",
     for (rank, s) in l.suspects.iter().enumerate() {
         let pct = pct_of_heap(s.retained, l.total_shallow);
 
+        let via = culprits
+            .iter()
+            .find(|c| c.suspect_index == rank && c.class_name != s.pretty_class)
+            .map(|c| format!(" → `{}`", c.class_name))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "### {}. `{}` — retains {} ({} of {HEAP_BASIS_LABEL})\n\n",
+            "### {}. `{}`{via} — retains {} ({} of {HEAP_BASIS_LABEL})\n\n",
             rank + 1,
             s.pretty_class,
             format_bytes(s.retained),
@@ -1804,6 +1862,17 @@ Investigate only if the instance count is unexpectedly high \
                 ));
             }
             out.push_str("**Accumulated objects by class:**\n\n");
+            // The table counts direct children and groups class objects by
+            // their own type; the dominator subtree below is transitive and
+            // labels class objects by the class they represent. Same objects,
+            // so say so (it read as a contradiction).
+            out.push_str(
+                "_Note: this table counts only the suspect's directly-dominated \
+                 children and groups class objects as `java.lang.Class`. The \
+                 dominator subtree below shows the full transitive subtree and \
+                 labels those same class objects by the class they represent, so \
+                 it can list more nodes under different names._\n\n",
+            );
             let mut t = Table::new(
                 &["Class", "Instances", "Shallow", "Retained", "% of Suspect"],
                 &[
@@ -1935,6 +2004,8 @@ that holds each object (the primary referrer; an object may have several)._\n\n"
     // existed. `(GC Root)` means the instance is held directly by a GC root
     // (a Java stack frame, JNI reference, thread object, etc.) with no
     // intervening object holder.
+    // Holder breakdowns are long; Markdown expands only the largest classes.
+    const HOLDERS_MD_CLASSES: usize = 10;
     let classes_with_holders: Vec<&crate::report::ClassRow> = t
         .biggest_classes
         .iter()
@@ -1947,17 +2018,19 @@ that holds each object (the primary referrer; an object may have several)._\n\n"
 breakdown: which other class's instances most commonly dominate instances of this \
 class in the dominator tree. `(GC Root)` means the instance is held directly by a \
 GC root (e.g. a Java stack frame or JNI reference) with no intervening object \
-holder._\n\n",
+holder. `A` → `B` means `A` holds the instances through `B`._\n\n",
         );
-        for row in &classes_with_holders {
+        for row in classes_with_holders.iter().take(HOLDERS_MD_CLASSES) {
             out.push_str(&format!("**`{}`**\n\n", row.pretty_class));
             let mut ht = Table::new(
                 &["Holder Class", "Count", "Retained"],
                 &[Align::Left, Align::Right, Align::Right],
             );
             for h in &row.holders {
+                // Multi-hop holders: show the path down to the direct holder.
+                let via: String = h.via_class.iter().map(|c| format!(" → `{c}`")).collect();
                 ht.row([
-                    format!("`{}`", h.holder_class),
+                    format!("`{}`{via}", h.holder_class),
                     fmt_count(h.count),
                     format_bytes(h.retained),
                 ]);
@@ -1971,6 +2044,12 @@ holder._\n\n",
             }
             ht.render(out);
             out.push('\n');
+        }
+        if classes_with_holders.len() > HOLDERS_MD_CLASSES {
+            out.push_str(&format!(
+                "_Holder breakdown shown for the {HOLDERS_MD_CLASSES} largest of {} classes; the HTML report and JSON have all of them._\n\n",
+                classes_with_holders.len()
+            ));
         }
     }
 
@@ -2073,6 +2152,26 @@ alive — blocked or long-running threads can hold significant memory through lo
     );
 
     // ── Thread Overview table (always-on properties) ────────────────────────
+    // Full call stacks only for the threads that matter: the top
+    // THREAD_DETAIL_CAP by retained heap plus any retaining >= 1 MiB. Every
+    // thread is still listed in the overview table. (A 271-thread dump
+    // produced 272 stack sections, most of the report's 15,700 lines.)
+    const THREAD_DETAIL_CAP: usize = 20;
+    const THREAD_DETAIL_MIN_RETAINED: u64 = 1 << 20;
+    let mut by_retained: Vec<&crate::report::ThreadInfo> = t.threads.iter().collect();
+    by_retained.sort_by(|a, b| {
+        b.retained
+            .cmp(&a.retained)
+            .then(a.thread_serial.cmp(&b.thread_serial))
+    });
+    let detailed: Vec<&crate::report::ThreadInfo> = by_retained
+        .iter()
+        .enumerate()
+        .filter(|(i, th)| *i < THREAD_DETAIL_CAP || th.retained >= THREAD_DETAIL_MIN_RETAINED)
+        .map(|(_, th)| *th)
+        .collect();
+    let detailed_serials: std::collections::HashSet<u32> =
+        detailed.iter().map(|th| th.thread_serial).collect();
     out.push_str("### Thread Overview\n\n");
     out.push_str(
         "_Name, shallow/retained heap, max single-local retained, TL root count, context class loader, \
@@ -2139,7 +2238,11 @@ for the value class breakdown.\n\n",
             .map(|s| escape_string_cell(&s))
             .unwrap_or_else(|| format!("<thread {}>", th.thread_serial));
         let ctx = th.context_class_loader.as_deref().unwrap_or("—");
-        let name_link = format!("[{}](#thread-{})", name, th.thread_serial);
+        let name_link = if detailed_serials.contains(&th.thread_serial) {
+            format!("[{}](#thread-{})", name, th.thread_serial)
+        } else {
+            name.to_string()
+        };
         let mut row = vec![
             name_link,
             format_bytes(th.shallow),
@@ -2172,7 +2275,14 @@ for the value class breakdown.\n\n",
     out.push('\n');
 
     // ── Per-thread call stacks + significant-frame interleave ───────────────
-    for th in &t.threads {
+    if detailed.len() < t.threads.len() {
+        out.push_str(&format!(
+            "_Call stacks below for the {} threads retaining the most heap; the other {} are listed in the table above._\n\n",
+            detailed.len(),
+            t.threads.len() - detailed.len(),
+        ));
+    }
+    for th in detailed {
         let class = th.class_name.as_deref().unwrap_or("<unresolved>");
         out.push_str(&format!("<a id=\"thread-{}\"></a>\n\n", th.thread_serial));
         match &th.name {
@@ -2319,9 +2429,10 @@ pub(crate) fn render_top_components(tc: &TopComponents, graphs: bool, out: &mut 
         return;
     }
     out.push_str(
-        "_Retained heap grouped by class loader (component). `% Heap` is retained as a share of total \
-shallow heap (may exceed 100% — retained sets overlap). `% Retained` is retained as a share of the sum \
-of all histogram-retained sizes (always ≤ 100%)._\n\n",
+        "_Retained heap grouped by class loader (component): what would be freed if all objects of the \
+loader's classes were collected (nested objects counted once). `% Heap` is its share of the total heap; \
+components can overlap, so the column need not sum to 100%. `% Retained` is its share of the sum over \
+all components._\n\n",
     );
     let retained_max = tc.components.iter().map(|c| c.retained).max().unwrap_or(0);
     let mut headers: Vec<&str> = vec![
@@ -2869,6 +2980,8 @@ backing-array memory. {} collections analyzed ({} non-empty tracked)._\n\n",
     // (e.g. byte[1] value=49) with no actionable information.
     const MIN_LENGTH: u64 = 8;
     const MIN_INSTANCES: u64 = 5;
+    // Rows are sorted by shallow descending; the long tail is noise in Markdown.
+    const CONST_ARRAY_MD_ROWS: usize = 40;
     let interesting_rows: Vec<_> = c
         .constant_primitive_arrays
         .rows
@@ -2917,7 +3030,7 @@ few instances) are filtered as noise._",
             aligns.push(Align::Left);
         }
         let mut t = Table::new(&headers, &aligns);
-        for r in &interesting_rows {
+        for r in interesting_rows.iter().take(CONST_ARRAY_MD_ROWS) {
             let mut row = vec![
                 format!("`{}`", r.array_class),
                 fmt_count(r.length),
@@ -2938,6 +3051,16 @@ few instances) are filtered as noise._",
         }
         t.render(out);
         out.push('\n');
+        if interesting_rows.len() > CONST_ARRAY_MD_ROWS {
+            let rest = &interesting_rows[CONST_ARRAY_MD_ROWS..];
+            let rest_shallow: u64 = rest.iter().map(|r| r.shallow).sum();
+            out.push_str(&format!(
+                "_… {} more constant-array groups ({} shallow in total) omitted; \
+the HTML report and JSON list them all._\n\n",
+                fmt_count(rest.len() as u64),
+                format_bytes(rest_shallow)
+            ));
+        }
     }
 
     // ── Top Arrays ───────────────────────────────────────────────────────────
@@ -3914,10 +4037,21 @@ predecessor. Each node shows retained heap within its subtree. Tree depth is cap
             )
         };
         out.push_str(&format!("{}. {}\n", i + 1, label));
-        render_garbage_root_node(&root.children, "   ", graphs, retained_max, out);
+        // Only the largest roots get their subtree expanded; the rest stay one-liners.
+        if i < GARBAGE_ROOT_MD_EXPANDED {
+            render_garbage_root_node(&root.children, "   ", graphs, retained_max, out);
+        }
         out.push('\n');
     }
+    if roots.len() > GARBAGE_ROOT_MD_EXPANDED {
+        out.push_str(&format!(
+            "_Subtrees expanded for the top {GARBAGE_ROOT_MD_EXPANDED} roots only; the HTML report and JSON carry all of them._\n\n"
+        ));
+    }
 }
+
+/// Garbage-root dominator trees expanded in Markdown (the rest are one line each).
+const GARBAGE_ROOT_MD_EXPANDED: usize = 5;
 
 fn render_garbage_root_node(
     nodes: &[UnreachableGarbageRoot],
@@ -4984,59 +5118,49 @@ pub(crate) fn render_static_collections(o: &crate::report::SystemOverview, out: 
 /// by instance count. High counts suggest resources acquired but never closed.
 pub(crate) fn render_resource_handles(o: &crate::report::SystemOverview, out: &mut String) {
     use crate::md::{Align, Table};
-    const RESOURCE_NAMES: &[&str] = &[
-        "FileInputStream",
-        "FileOutputStream",
-        "FileDescriptor",
-        "FileChannel",
-        "Statement",
-        "ResultSet",
-        "Connection",
-        "Socket",
-        "java.io.InputStream",
-        "java.io.OutputStream",
-    ];
-    let mut rows: Vec<&crate::report::HistRow> = o
-        .histogram
-        .iter()
-        .filter(|h| {
-            let c = &h.pretty_class;
-            !c.ends_with("[]")
-                && !c.contains("Weak")
-                && !c.contains("Reference")
-                && !c.contains("Buffered")
-                && RESOURCE_NAMES.iter().any(|n| c.contains(n))
-        })
-        .collect();
-    if rows.is_empty() {
+    use crate::report::ResourceKind;
+    if o.resource_handles.is_empty() {
         return;
     }
-    rows.sort_by(|a, b| {
-        b.instances
-            .cmp(&a.instances)
-            .then_with(|| a.pretty_class.cmp(&b.pretty_class))
-    });
-
     out.push_str("## Resource Handles\n\n");
     out.push_str(
-        "_File, stream, and JDBC resource handle classes ranked by instance count. \
+        "_JDK file and socket handles and JDBC connections/statements, ranked by live instances. \
         High counts suggest resources acquired but never closed. \
         Fix: wrap acquisitions in **try-with-resources**. \
         See the Triage section for `connection-leak` and `unclosed-resource-leak` signals._\n\n",
     );
     let mut t = Table::new(
-        &["Class", "Instances", "Shallow", "Retained"],
-        &[Align::Left, Align::Right, Align::Right, Align::Right],
+        &["Class", "Kind", "Instances", "Shallow", "Retained"],
+        &[
+            Align::Left,
+            Align::Left,
+            Align::Right,
+            Align::Right,
+            Align::Right,
+        ],
     );
-    for h in &rows {
+    for h in &o.resource_handles {
+        let kind = match h.kind {
+            ResourceKind::File => "file",
+            ResourceKind::Socket => "socket",
+            ResourceKind::JdbcConnection => "JDBC connection",
+            ResourceKind::JdbcStatement => "JDBC statement",
+        };
         t.row([
             format!("`{}`", h.pretty_class),
+            kind.to_string(),
             fmt_count(h.instances),
             format_bytes(h.shallow),
             format_bytes(h.retained),
         ]);
     }
     t.render(out);
+    if o.resource_handles_more > 0 {
+        out.push_str(&format!(
+            "_… {} more resource-handle classes with fewer instances._\n",
+            fmt_count(o.resource_handles_more)
+        ));
+    }
     out.push('\n');
 }
 
@@ -5519,5 +5643,164 @@ mod tests {
             !chart_block.contains("gamma"),
             "capped chart must omit gamma: {chart_block}"
         );
+    }
+}
+
+#[cfg(test)]
+mod thread_and_triage_render_tests {
+    use super::*;
+    use crate::report::{ThreadInfo, ThreadOverview, TriageSeverity, TriageSignal};
+
+    fn thread(serial: u32, retained: u64) -> ThreadInfo {
+        ThreadInfo {
+            thread_serial: serial,
+            name: Some(format!("worker-{serial}")),
+            class_name: Some("java.lang.Thread".into()),
+            frames: vec![format!("com.example.Frame{serial}.run (Frame.java:1)")],
+            retained,
+            shallow: 64,
+            ..Default::default()
+        }
+    }
+
+    fn render(threads: Vec<ThreadInfo>) -> String {
+        let mut out = String::new();
+        render_threads(&ThreadOverview { threads }, false, &mut out);
+        out
+    }
+
+    fn detail_sections(md: &str) -> usize {
+        md.lines().filter(|l| l.starts_with("### Thread ")).count()
+    }
+
+    #[test]
+    fn thirty_small_threads_only_top_twenty_get_sections() {
+        // Retained rises with serial, all far below 1 MiB.
+        let threads: Vec<ThreadInfo> = (1..=30).map(|s| thread(s, s as u64 * 1000)).collect();
+        let md = render(threads);
+        // "### Thread Overview" does not match "### Thread " + digit sections.
+        let sections: Vec<&str> = md
+            .lines()
+            .filter(|l| l.starts_with("### Thread ") && !l.starts_with("### Thread Overview"))
+            .collect();
+        assert_eq!(sections.len(), 20, "{sections:?}");
+        // Top 20 by retained = serials 11..=30.
+        for s in 11..=30 {
+            assert!(
+                md.contains(&format!("### Thread {s} \"worker-{s}\"")),
+                "serial {s} should have a section"
+            );
+            assert!(md.contains(&format!("[worker-{s}](#thread-{s})")));
+        }
+        for s in 1..=10 {
+            assert!(
+                !md.contains(&format!("### Thread {s} \"")),
+                "serial {s} must not have a section"
+            );
+            // Still listed in the overview table, but not linked.
+            assert!(
+                md.contains(&format!("| worker-{s} ")),
+                "serial {s} in table"
+            );
+            assert!(!md.contains(&format!("(#thread-{s})")));
+        }
+        assert!(
+            md.contains(
+                "Call stacks below for the 20 threads retaining the most heap; the other 10 \
+                 are listed in the table above."
+            ),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn threads_over_one_mib_always_get_sections() {
+        // 25 threads >= 1 MiB (exceeds the cap of 20) + 5 tiny ones.
+        let mut threads: Vec<ThreadInfo> =
+            (1..=25).map(|s| thread(s, (2 << 20) + s as u64)).collect();
+        threads.extend((26..=30).map(|s| thread(s, s as u64)));
+        let md = render(threads);
+        let n = md
+            .lines()
+            .filter(|l| l.starts_with("### Thread ") && !l.starts_with("### Thread Overview"))
+            .count();
+        assert_eq!(n, 25);
+        assert!(md.contains("Call stacks below for the 25 threads"));
+        assert!(md.contains("the other 5 are listed"));
+        assert!(!md.contains("(#thread-30)"));
+    }
+
+    #[test]
+    fn few_threads_all_detailed_and_no_note() {
+        let md = render((1..=5).map(|s| thread(s, 10)).collect());
+        assert_eq!(detail_sections(&md) - 1, 5); // minus "### Thread Overview"
+        assert!(!md.contains("Call stacks below for the"));
+    }
+
+    fn signal(id: usize, severity: TriageSeverity) -> TriageSignal {
+        TriageSignal {
+            id: format!("sig-{id}"),
+            severity,
+            title: format!("Title{id}"),
+            detail: format!("detail {id}"),
+            anchor: None,
+            anchor_label: None,
+            bytes: None,
+            nav_class: None,
+        }
+    }
+
+    #[test]
+    fn triage_inlines_critical_and_first_six_warnings_rest_in_details() {
+        let mut r = Report::default();
+        r.triage.push(signal(0, TriageSeverity::Info));
+        r.triage.push(signal(1, TriageSeverity::Critical));
+        for i in 2..10 {
+            r.triage.push(signal(i, TriageSeverity::Warning)); // 8 warnings: 2..=9
+        }
+        r.triage.push(signal(10, TriageSeverity::Critical));
+        r.triage.push(signal(11, TriageSeverity::Info));
+        let mut out = String::new();
+        render_oom_triage(&r, &mut out);
+        let details_at = out.find("<details>").expect("details block");
+        let (inline, rest) = out.split_at(details_at);
+        for id in [1usize, 10, 2, 3, 4, 5, 6, 7] {
+            assert!(
+                inline.contains(&format!("**Title{id}:**")),
+                "Title{id} inline"
+            );
+        }
+        // 7th and 8th warnings, plus both infos, are collapsed.
+        for id in [8usize, 9, 0, 11] {
+            assert!(
+                !inline.contains(&format!("**Title{id}:**")),
+                "Title{id} hidden"
+            );
+            assert!(
+                rest.contains(&format!("**Title{id}:**")),
+                "Title{id} in details"
+            );
+        }
+        assert!(rest.contains("4 more signals</summary>"), "{rest}");
+        assert!(rest.trim_end().ends_with("</details>"));
+    }
+
+    #[test]
+    fn triage_without_overflow_has_no_details_block_and_singular_wording() {
+        let mut r = Report::default();
+        for i in 0..3 {
+            r.triage.push(signal(i, TriageSeverity::Warning));
+        }
+        let mut out = String::new();
+        render_oom_triage(&r, &mut out);
+        assert!(!out.contains("<details>"));
+        // Exactly one overflow signal -> singular.
+        let mut r = Report::default();
+        for i in 0..7 {
+            r.triage.push(signal(i, TriageSeverity::Warning));
+        }
+        let mut out = String::new();
+        render_oom_triage(&r, &mut out);
+        assert!(out.contains("1 more signal</summary>"), "{out}");
     }
 }

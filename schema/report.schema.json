@@ -848,18 +848,18 @@
           "type": "string"
         },
         "pct": {
-          "description": "Retained heap as a percentage of total reachable shallow heap.\nMay exceed 100% because a component's retained set can overlap with\nother components' retained sets (retained is a transitive closure,\nnot a partition of the heap).",
+          "description": "`retained` as a percentage of total reachable shallow heap (≤ 100%;\ncomponents can overlap, so the column need not sum to 100%).",
           "format": "double",
           "type": "number"
         },
         "pct_of_retained": {
           "default": 0.0,
-          "description": "Retained heap as a percentage of the sum of all per-class histogram\nretained sizes. Stays ≤ 100% in practice and is easier to interpret.",
+          "description": "`retained` as a percentage of the sum over all components.",
           "format": "double",
           "type": "number"
         },
         "retained": {
-          "description": "Total retained heap attributed to this component.",
+          "description": "Bytes freed if all objects of this loader's classes were collected\n(nested objects of the same loader counted once).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1985,7 +1985,7 @@
           "type": "array"
         },
         "retained": {
-          "description": "Sum of retained heap of those instances.",
+          "description": "Retained heap of those instances, excluding instances nested under\nanother instance of the target class (already counted there), so the\nholders of a class never sum above its histogram retained size.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -2016,7 +2016,7 @@
           "type": "string"
         },
         "dominated_retained": {
-          "description": "Aggregate retained heap of the dominated objects.",
+          "description": "Aggregate retained heap of the dominated objects, excluding objects\nnested under another object of the dominated class (counted there).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -3425,6 +3425,65 @@
       },
       "type": "object"
     },
+    "ResourceHandleRow": {
+      "description": "One live resource-handle class (file, socket, JDBC), ranked by instances.",
+      "properties": {
+        "instances": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ResourceKind"
+        },
+        "pretty_class": {
+          "type": "string"
+        },
+        "retained": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shallow": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pretty_class",
+        "kind",
+        "instances",
+        "shallow",
+        "retained"
+      ],
+      "type": "object"
+    },
+    "ResourceKind": {
+      "description": "What kind of OS/database resource a class wraps (see\n`report::resource_handle_kind`).",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "JDK file stream / channel / descriptor.",
+          "type": "string"
+        },
+        {
+          "const": "socket",
+          "description": "JDK socket / socket channel.",
+          "type": "string"
+        },
+        {
+          "const": "jdbc_connection",
+          "description": "JDBC connection (driver or pool proxy).",
+          "type": "string"
+        },
+        {
+          "const": "jdbc_statement",
+          "description": "JDBC statement or result set.",
+          "type": "string"
+        }
+      ]
+    },
     "RetainerRow": {
       "description": "One row of the merged Top Retainers table (§813).",
       "properties": {
@@ -3955,6 +4014,20 @@
           "minimum": 0,
           "type": "integer"
         },
+        "classes_without_instances": {
+          "default": 0,
+          "description": "Classes without instances retaining < 16 KiB, omitted from `histogram`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "classes_without_instances_retained": {
+          "default": 0,
+          "description": "Total retained bytes of those omitted classes (their static fields).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "classloaders_loaded": {
           "description": "Count of DISTINCT class-loader addresses among loaded classes (boot\nloader counted once when present). This is \"loaders referenced by loaded\nclasses\", NOT MAT's loader-object count — not a parity-gated scalar.",
           "format": "uint64",
@@ -4062,6 +4135,7 @@
           "type": "number"
         },
         "histogram": {
+          "description": "One row per class, retained desc. Classes without instances are listed\nonly when they retain >= 16 KiB (through static fields); the rest\n(~100k rows on a large dump, a tiny share of the heap) are summarised\nin `classes_without_instances[_retained]`. All classes still count in\n`loader_rollup` and `duplicate_classes`.",
           "items": {
             "$ref": "#/$defs/HistRow"
           },
@@ -4112,6 +4186,19 @@
             "utf8_records": 0
           },
           "description": "HPROF record census: raw record-type counts for the dump (UTF8,\nLOAD_CLASS/UNLOAD_CLASS, stack frames/traces, heap segments, per-object\ndumps, per-GC-root-tag). Additive; not parity-compared. Carried from\npass1 counters via the graph. `#[serde(default)]` so pre-v5 reports\n(which lack the field) still deserialize."
+        },
+        "resource_handles": {
+          "description": "Live resource-handle classes (files, sockets, JDBC), instances desc,\ncapped at `RESOURCE_HANDLES_CAP`; see `resource_handles_more`.",
+          "items": {
+            "$ref": "#/$defs/ResourceHandleRow"
+          },
+          "type": "array"
+        },
+        "resource_handles_more": {
+          "description": "Resource-handle classes beyond the cap.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "retention_concentration": {
           "$ref": "#/$defs/RetentionSummary",

@@ -41,4 +41,11 @@ impl Bitset {
     pub fn get(&self, i: usize) -> bool {
         (self.words[i >> 6] >> (i & 63)) & 1 != 0
     }
+
+    /// Like [`Self::get`], but `false` past the end (e.g. an empty bitset).
+    pub fn contains(&self, i: usize) -> bool {
+        self.words
+            .get(i >> 6)
+            .is_some_and(|w| (w >> (i & 63)) & 1 != 0)
+    }
 }

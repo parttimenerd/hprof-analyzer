@@ -406,6 +406,10 @@ pub struct Graph {
     /// Marks objects that have an ancestor of the same class in the dominator
     /// tree (used to suppress double-counting in class-level retained roll-ups).
     pub has_same_class_ancestor: crate::bitset::Bitset,
+    /// Retained bytes per class loader (loader id → bytes) without double
+    /// counting nested objects of the same loader; feeds Top Components.
+    /// Empty when the retained stage did not compute it.
+    pub loader_retained: crate::retained::LoaderRetained,
     /// Per-object HPROF allocation stack-trace serial, 1:1 with objects. Only
     /// populated when `--alloc-sites` is set (moved out of `p1` during build);
     /// empty otherwise. Consumed by the report's alloc-site aggregation and not
@@ -2455,6 +2459,7 @@ mod obj_graph_tests {
             idom: vec![],
             retained: vec![],
             has_same_class_ancestor: crate::bitset::Bitset::default(),
+            loader_retained: Default::default(),
             alloc_stack_serial: vec![],
             alloc_frames_by_serial: None,
             record_census: Default::default(),

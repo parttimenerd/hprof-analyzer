@@ -56,18 +56,19 @@ _At-a-glance digest; see the sections below for full detail._
 
 _Automated signals pointing to where memory concentrates and what to investigate first. Total reachable heap: 29.8 MB_
 
-- **Headline Retainer:** `java.lang.Thread` (a single object) retains 22.9 MB (76.7% of reachable heap). See [Leak Suspects](#leak-suspects).
-- **Heap Shape:** deep — long dominator chains suggest nested collections or linked structures; the depth histogram shows the distribution; use the Big Drops table to find the retaining objects — 90% of objects within depth 11273, max depth 41355. See [Dominator-Depth Distribution](#dominator-depth-distribution).
-- **One Leak or Many:** the single biggest object, `java.lang.Thread`, retains 76.7% and the top 10 retain 92.6% of the heap; 4 objects each hold ≥1%. See [Top Consumers](#top-consumers).
-- **Class-Loader Reload (Low Count):** `scala.collection.immutable.$colon$colon` is loaded by 2 class loaders (8.6 MB retained) — possible reload, but count is low; investigate only if count grows. See [Duplicate Classes](#duplicate-classes).
-- **Thread Pinning:** thread `main` retains 22.9 MB (76.7% of heap) via 124 thread-local GC root references — a running thread is pinning a disproportionate share of the heap. Inspect the thread's stack frames and ThreadLocal values. See [Threads](#threads).
-- **Sparse Object Arrays:** 38,119 object arrays are ≤20% full (5.9 MB wasted on null slots) — sparse or multi-dimensional array structures consuming excess memory. Replace with a `HashMap` / `SparseArray`, a `List` that grows on demand, or a dedicated sparse-matrix library. See [Collections](#collections).
-- **Fixed per-Object Header Overhead:** 10.9 MB (36.6% of heap) consumed by JVM object headers alone (952,666 objects × 12 B each) — consider replacing wrapper objects with primitive arrays, off-heap buffers, or primitive-specialized collections. See [Object Header Overhead](#object-header-overhead).
-- **Hash-Map Collision Hotspot:** 6 of 533 tracked maps (1.1%) have a load factor > 90% — over-packed hash tables cause long collision chains and degrade lookup performance. Increase initial capacity or lower the load factor (pass `initialCapacity` and `loadFactor` to the constructor, default is 0.75). See [Collections](#collections).
-- **Empty-Collection Cemetery:** 5,841 of 6,710 tracked collections (87.0%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
-- **Deep Retention Chain (Linked-List Shape):** The dominator tree's longest chain is 41,355 hops — this is a linked-list-shaped heap. Memory is being accumulated object-by-object in an unbounded chain (e.g. `LinkedList`, `ArrayDeque` backed by a linked structure, or a recursive data structure). Consider replacing with an array-backed container (`ArrayList`, `ArrayDeque`) or bounding growth. See [Dominator Analysis](#dominator-analysis).
-- **Self-Referential Class Accumulation:** `cafesat.asts.core.Trees$ConnectiveApplication` is self-referential — 35,073 of its 43,982 instances (79.7%) are nested inside another `cafesat.asts.core.Trees$ConnectiveApplication` instance, forming a recursive tree/chain shape that totals 3.9 MB (13.0% of reachable heap). This is a common OOM pattern for tree/graph data structures that grow without a size bound (e.g. a cache keyed by node, a session tree that never prunes). Check whether `cafesat.asts.core.Trees$ConnectiveApplication` has an unbounded self-referential field (a `List<cafesat.asts.core.Trees$ConnectiveApplication>`/`Map<K,cafesat.asts.core.Trees$ConnectiveApplication>` child collection, or a parent/sibling back-reference) and whether instances are ever removed once added. See [System Overview](#system-overview).
-- **Collection Waste Not Analyzed:** Collection waste not analyzed — re-run with `--collections` to check for wasted capacity.
+- **Headline Retainer:** _(critical)_ `java.lang.Thread` (a single object) retains 22.9 MB (76.7% of reachable heap). On thread `main`, the largest stack locals are `cafesat.sat.Solver` (4.6 MB) in `cafesat.sat.Solver.initClauses (Solver.scala:115)` and `scala.collection.immutable.$colon$colon` (3.2 MB) in `scala.collection.immutable.List.foreach (List.scala:333)`. See [Leak Suspects](#leak-suspects).
+- **Deep Retention Chain (Linked-List Shape):** _(warning)_ The dominator tree's longest chain is 41,355 hops — this is a linked-list-shaped heap. Memory is being accumulated object-by-object in an unbounded chain (e.g. `LinkedList`, `ArrayDeque` backed by a linked structure, or a recursive data structure). Consider replacing with an array-backed container (`ArrayList`, `ArrayDeque`) or bounding growth. See [Dominator Analysis](#dominator-analysis).
+- **Self-Referential Class Accumulation:** _(warning)_ `cafesat.asts.core.Trees$ConnectiveApplication` is self-referential — 35,073 of its 43,982 instances (79.7%) are nested inside another `cafesat.asts.core.Trees$ConnectiveApplication` instance, forming a recursive tree/chain shape that totals 3.9 MB (13.0% of reachable heap). This is a common OOM pattern for tree/graph data structures that grow without a size bound (e.g. a cache keyed by node, a session tree that never prunes). Check whether `cafesat.asts.core.Trees$ConnectiveApplication` has an unbounded self-referential field (a `List<cafesat.asts.core.Trees$ConnectiveApplication>`/`Map<K,cafesat.asts.core.Trees$ConnectiveApplication>` child collection, or a parent/sibling back-reference) and whether instances are ever removed once added. See [System Overview](#system-overview).
+
+<details><summary>5 more signals</summary>
+
+- **Heap Shape:** _(info)_ deep — long dominator chains suggest nested collections or linked structures; the depth histogram shows the distribution; use the Big Drops table to find the retaining objects — 90% of objects within depth 11273, max depth 41355. See [Dominator-Depth Distribution](#dominator-depth-distribution).
+- **One Leak or Many:** _(info)_ the single biggest object, `java.lang.Thread`, retains 76.7% and the top 10 retain 92.6% of the heap; 4 objects each hold ≥1%. See [Top Consumers](#top-consumers).
+- **Class-Loader Reload (Low Count):** _(info)_ `scala.collection.immutable.$colon$colon` is loaded by 2 class loaders (8.6 MB retained) — possible reload, but count is low; investigate only if count grows. See [Duplicate Classes](#duplicate-classes).
+- **Sparse Object Arrays:** _(info)_ 38,119 object arrays are ≤20% full (5.9 MB wasted on null slots) — sparse or multi-dimensional array structures consuming excess memory. Replace with a `HashMap` / `SparseArray`, a `List` that grows on demand, or a dedicated sparse-matrix library. See [Collections](#collections).
+- **Empty-Collection Cemetery:** _(info)_ 5,841 of 6,710 tracked collections (87.0%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
+
+</details>
 
 ## Waste Summary
 
@@ -223,7 +224,7 @@ _Every loaded class with its instance count, shallow heap (own bytes), and retai
 | 48 | `sun.security.util.KnownOIDs`                     |       264 |  10.3 KB |     40 B |  88.5 KB |   0.3% | ▏                |
 | 49 | `java.util.ArrayList`                             |       102 |   2.4 KB |     24 B |  83.6 KB |   0.3% | ▏                |
 | 50 | `org.renaissance.core.BenchmarkSuite`             |         1 |     32 B |     32 B |  77.0 KB |   0.3% | ▏                |
-_… 2,917 more classes, 638.9 KB shallow / 2.9 MB retained (see HTML report for full list)._
+_… 1,053 more classes, 638.9 KB shallow / 2.7 MB retained (see HTML report for full list)._
 
 ### Classes by Category
 
@@ -312,143 +313,143 @@ _Class names loaded by more than one class loader. The same class loaded N times
 
 **`scala.collection.immutable.$colon$colon`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |   146,151 |  3.3 MB |   8.6 MB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |        30 |   720 B |   5.8 KB | ▏                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |   146,151 |  3.3 MB |   8.6 MB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |        30 |   720 B |   5.8 KB | ▏                |
 
 **`scala.runtime.ObjectRef`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         1 |    16 B | 962.2 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |      8 B | ▏                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         1 |    16 B | 962.2 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |      8 B | ▏                |
 
 **`scala.collection.immutable.HashMap`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         2 |    32 B |  51.6 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |     24 B | ▏                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         2 |    32 B |  51.6 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |     24 B | ▏                |
 
 **`scala.math.BigInt$`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         1 |    16 B |   8.2 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         1 |    16 B |   8.2 KB | ████████████████ |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         1 |    16 B |   8.2 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         1 |    16 B |   8.2 KB | ████████████████ |
 
 **`scala.math.BigInt[]`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         1 |  8.0 KB |   8.0 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         1 |  8.0 KB |   8.0 KB | ████████████████ |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         1 |  8.0 KB |   8.0 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         1 |  8.0 KB |   8.0 KB | ████████████████ |
 
 **`scala.collection.mutable.ListBuffer`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xce800048 |         1 |    32 B |   6.3 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xc0412288 |         0 |     0 B |   1.0 KB | ██▌              |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xce800048` |         1 |    32 B |   6.3 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xc0412288` |         0 |     0 B |   1.0 KB | ██▌              |
 
 **`scala.Option[]`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |        18 |  1008 B |   3.5 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |      0 B |                  |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |        18 |  1008 B |   3.5 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |      0 B |                  |
 
 **`scala.Some`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |       158 |  2.5 KB |   2.6 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |        18 |   288 B |    568 B | ███▍             |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |       158 |  2.5 KB |   2.6 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |        18 |   288 B |    568 B | ███▍             |
 
 **`scala.collection.immutable.LazyList$`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         1 |    16 B |   1.0 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         1 |    16 B |   1.0 KB | ████████████████ |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         1 |    16 B |   1.0 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         1 |    16 B |   1.0 KB | ████████████████ |
 
 **`scala.collection.StrictOptimizedLinearSeqOps`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         0 |     0 B |   1.9 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |     72 B | ▌                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         0 |     0 B |   1.9 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |     72 B | ▌                |
 
 **`scala.collection.mutable.AbstractBuffer`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         0 |     0 B |   1.8 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |     80 B | ▋                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         0 |     0 B |   1.8 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |     80 B | ▋                |
 
 **`scala.collection.ArrayOps$`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         1 |    16 B |    936 B | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         1 |    16 B |    680 B | ███████████▌     |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         1 |    16 B |    936 B | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         1 |    16 B |    680 B | ███████████▌     |
 
 **`scala.collection.mutable.HashMap`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         1 |    32 B |    848 B | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         3 |    96 B |    712 B | █████████████▍   |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         1 |    32 B |    848 B | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         3 |    96 B |    712 B | █████████████▍   |
 
 **`scala.collection.immutable.LazyList`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         1 |    24 B |    744 B | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         1 |    24 B |    744 B | ████████████████ |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         1 |    24 B |    744 B | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         1 |    24 B |    744 B | ████████████████ |
 
 **`scala.collection.LinearSeqOps`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         0 |     0 B |   1.3 KB | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |    120 B | █▍               |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         0 |     0 B |   1.3 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |    120 B | █▍               |
 
 **`scala.collection.StrictOptimizedIterableOps`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         0 |     0 B |   1016 B | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |    112 B | █▊               |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         0 |     0 B |   1016 B | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |    112 B | █▊               |
 
 **`scala.collection.immutable.Range`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         0 |     0 B |    920 B | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |     32 B | ▌                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         0 |     0 B |    920 B | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |     32 B | ▌                |
 
 **`scala.collection.IterableOnceOps`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         0 |     0 B |    664 B | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |    224 B | █████▍           |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         0 |     0 B |    664 B | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |    224 B | █████▍           |
 
 **`scala.collection.mutable.HashMap$Node[]`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xc0412288 |         1 |    80 B |    400 B | ████████████████ |
-| `java/net/URLClassLoader` @0xce800048 |         3 |   240 B |    368 B | ██████████████▋  |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xc0412288` |         1 |    80 B |    400 B | ████████████████ |
+| `java/net/URLClassLoader @ 0xce800048` |         3 |   240 B |    368 B | ██████████████▋  |
 
 **`scala.collection.immutable.Map`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0xce800048 |         0 |     0 B |    640 B | ████████████████ |
-| `java/net/URLClassLoader` @0xc0412288 |         0 |     0 B |     96 B | ██▍              |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0xce800048` |         0 |     0 B |    640 B | ████████████████ |
+| `java/net/URLClassLoader @ 0xc0412288` |         0 |     0 B |     96 B | ██▍              |
 
 ## Leak Suspects
 
@@ -5723,173 +5724,173 @@ _For each class above with holder data, the immediate-dominator class breakdown.
 
 **`java.lang.Thread`**
 
-| Holder Class                                      |  Count | Retained |                  |
-| ------------------------------------------------- | -----: | -------: | ---------------- |
-| `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |  32.8 MB | ████████████████ |
-| `(GC Root)`                                       |     25 |  22.9 MB | ███████████▏     |
-| `java.lang.Class`                                 |  1,348 |   2.7 MB | █▎               |
-| `scala.collection.immutable.BitmapIndexedMapNode` |    218 | 121.5 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`             |    149 |  90.1 KB | ▏                |
-| `java.util.ArrayList`                             |    102 |  81.1 KB | ▏                |
-| `java.lang.Object[][]`                            |    269 |  37.8 KB | ▏                |
-| `java.lang.invoke.LambdaForm$Name`                |    405 |  11.7 KB | ▏                |
-| `java.util.concurrent.CopyOnWriteArrayList`       |     77 |   7.5 KB | ▏                |
-| `java.util.ImmutableCollections$MapN`             |      6 |   6.6 KB | ▏                |
+| Holder Class                                          |  Count | Retained |                  |
+| ----------------------------------------------------- | -----: | -------: | ---------------- |
+| `(GC Root)`                                           |     25 |  22.9 MB | ████████████████ |
+| `java.lang.Class`                                     |  1,348 |    576 B | ▏                |
+| `java.lang.Object[]`                                  |      2 |    576 B | ▏                |
+|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |   8.4 MB | █████▊           |
+|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | █▊               |
+|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  87.0 KB | ▏                |
+|   ↳ `java.util.ArrayList`                             |    102 |  81.1 KB | ▏                |
+|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 |  51.4 KB | ▏                |
+|   ↳ `java.lang.Object[][]`                            |    269 |  37.8 KB | ▏                |
+|   ↳ `java.lang.invoke.LambdaForm$Name`                |    405 |  11.7 KB | ▏                |
+|   ↳ `java.util.concurrent.CopyOnWriteArrayList`       |     77 |   7.5 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                      |      4 |   2.7 KB | ▏                |
+| `java.lang.Object[][]`                                |    269 |    576 B | ▏                |
+| `java.lang.OutOfMemoryError`                          |      4 |    576 B | ▏                |
+| `java.lang.invoke.LambdaForm$Name`                    |    405 |    576 B | ▏                |
+| `java.util.ArrayDeque`                                |     14 |    576 B | ▏                |
+| `java.util.ArrayList`                                 |    102 |    576 B | ▏                |
+| `java.util.IdentityHashMap`                           |      3 |    576 B | ▏                |
+| `java.util.ImmutableCollections$ListN`                |     31 |    576 B | ▏                |
 
 **`java.lang.Object[]`**
 
-| Holder Class                                                        |  Count | Retained |                  |
-| ------------------------------------------------------------------- | -----: | -------: | ---------------- |
-| `scala.collection.immutable.BitmapIndexedSetNode`                   | 22,791 |  32.8 MB | ████████████████ |
-|   ↳ `java.lang.Object[]`                                            | 22,701 |  25.3 MB | ████████████▎    |
-|   ↳ `scala.collection.immutable.HashSet`                            |     83 |   8.6 MB | ████▏            |
-|   ↳ `java.lang.Thread`                                              |      7 | 365.5 KB | ▏                |
-| `scala.collection.immutable.HashSet`                                |     83 |   8.6 MB | ████▏            |
-| `java.lang.Class`                                                   |  1,348 |   2.7 MB | █▎               |
-|   ↳ `java.lang.Object[]`                                            |    793 |  69.4 KB | ▏                |
-|   ↳ `java.lang.invoke.DirectMethodHandle$Constructor`               |    111 |   7.7 KB | ▏                |
-|   ↳ `java.lang.invoke.MemberName`                                   |     95 |   1.5 KB | ▏                |
-|   ↳ `java.lang.Class`                                               |     18 |    432 B | ▏                |
-|   ↳ `cafesat.api.FormulaBuilder$$$Lambda+0x00007de4a41bc0a8`        |      1 |    288 B | ▏                |
-|   ↳ `cafesat.sat.Solver$$Lambda+0x00007de4a41f23a8`                 |      1 |    232 B | ▏                |
-|   ↳ `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bdef0`            |      1 |    224 B | ▏                |
-|   ↳ `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41c1420`            |      1 |    224 B | ▏                |
-|   ↳ `cafesat.sat.ConjunctiveNormalForm$$$Lambda+0x00007de4a41d87e0` |      1 |    200 B | ▏                |
-|   ↳ `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bea48`            |      1 |    120 B | ▏                |
-| `scala.collection.immutable.BitmapIndexedMapNode`                   |    218 | 121.5 KB | ▏                |
-|   ↳ `java.lang.Object[]`                                            |    217 |  84.8 KB | ▏                |
-|   ↳ `scala.collection.immutable.HashMap`                            |      1 |  51.5 KB | ▏                |
-| `(GC Root)`                                                         |      4 | 106.6 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`                               |    149 |  90.1 KB | ▏                |
-|   ↳ `sun.util.cldr.CLDRLocaleProviderAdapter`                       |      1 |  60.3 KB | ▏                |
-|   ↳ `java.lang.module.ModuleDescriptor`                             |     92 |  28.1 KB | ▏                |
-|   ↳ `java.lang.module.ModuleDescriptor$Exports`                     |     26 |   2.1 KB | ▏                |
-|   ↳ `java.lang.Object[]`                                            |     23 |   1.7 KB | ▏                |
-|   ↳ `jdk.internal.module.SystemModuleFinders$SystemModuleFinder`    |      1 |    536 B | ▏                |
-|   ↳ `java.lang.module.Configuration`                                |      1 |    536 B | ▏                |
-|   ↳ `java.lang.Class`                                               |      4 |    312 B | ▏                |
-| `java.util.ArrayList`                                               |    102 |  81.1 KB | ▏                |
-|   ↳ `java.net.URLClassLoader`                                       |      2 |  73.2 KB | ▏                |
-|   ↳ `jdk.internal.loader.ClassLoaders$AppClassLoader`               |      1 |   2.9 KB | ▏                |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`                   |     31 |   2.8 KB | ▏                |
-|   ↳ `java.util.HashMap$Node`                                        |     22 |   1.7 KB | ▏                |
-|   ↳ `java.security.Provider$Service`                                |     30 |   1.5 KB | ▏                |
-|   ↳ `jdk.internal.loader.URLClassPath`                              |      6 |    440 B | ▏                |
-|   ↳ `java.util.logging.LogManager$RootLogger`                       |      1 |    208 B | ▏                |
-|   ↳ `scala.collection.convert.JavaCollectionWrappers$JListWrapper`  |      1 |    176 B | ▏                |
-|   ↳ `java.lang.module.ModuleDescriptor$Version`                     |      3 |    152 B | ▏                |
-|   ↳ `java.util.logging.Logger`                                      |      1 |    128 B | ▏                |
-| `java.net.URLClassLoader`                                           |      2 |  73.2 KB | ▏                |
-| `sun.util.cldr.CLDRLocaleProviderAdapter`                           |      1 |  60.3 KB | ▏                |
-| `java.lang.Object[]`                                                |    135 |  54.0 KB | ▏                |
-|   ↳ `scala.collection.immutable.BitmapIndexedSetNode`               | 22,791 |  32.8 MB | ████████████████ |
-|   ↳ `java.lang.Class`                                               |  1,348 |   2.7 MB | █▎               |
-|   ↳ `scala.collection.immutable.BitmapIndexedMapNode`               |    218 | 121.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$SetN`                           |    149 |  90.1 KB | ▏                |
-|   ↳ `java.util.ArrayList`                                           |    102 |  81.1 KB | ▏                |
-|   ↳ `java.lang.Object[]`                                            |    135 |  54.0 KB | ▏                |
-|   ↳ `java.lang.Object[][]`                                          |    269 |  37.8 KB | ▏                |
-|   ↳ `java.lang.invoke.LambdaForm$Name`                              |    405 |  11.7 KB | ▏                |
-|   ↳ `java.util.concurrent.CopyOnWriteArrayList`                     |     77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`                           |      6 |   6.6 KB | ▏                |
+| Holder Class                                                                  |  Count | Retained |                  |
+| ----------------------------------------------------------------------------- | -----: | -------: | ---------------- |
+| `scala.collection.immutable.BitmapIndexedSetNode`                             | 22,791 |   8.4 MB | ████████████████ |
+|   ↳ `scala.collection.immutable.HashSet`                                      |     83 |   8.0 MB | ███████████████▎ |
+|   ↳ `java.lang.Thread`                                                        |      7 | 365.5 KB | ▋                |
+|   ↳ `java.lang.Object[]`                                                      | 22,701 |     72 B | ▏                |
+| `scala.collection.immutable.HashSet`                                          |     83 |   8.0 MB | ███████████████▎ |
+| `java.lang.Class`                                                             |  1,348 |   2.7 MB | █████            |
+|   ↳ `java.lang.Object[]`                                                      |    793 |  69.4 KB | ▏                |
+|   ↳ `java.lang.invoke.MemberName`                                             |     95 |   1.5 KB | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007de4a40d2a28`                              |      1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007de4a40d7750`                           |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40dd6a0` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de018` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de990` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40def38` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40df4e0` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40e0000` |      1 |     48 B | ▏                |
+| `(GC Root)`                                                                   |      4 | 106.6 KB | ▏                |
+| `java.util.ImmutableCollections$SetN`                                         |    149 |  87.0 KB | ▏                |
+|   ↳ `sun.util.cldr.CLDRLocaleProviderAdapter`                                 |      1 |  60.3 KB | ▏                |
+|   ↳ `java.lang.module.ModuleDescriptor`                                       |     92 |  28.1 KB | ▏                |
+|   ↳ `java.lang.Object[]`                                                      |     23 |   1.6 KB | ▏                |
+|   ↳ `jdk.internal.module.SystemModuleFinders$SystemModuleFinder`              |      1 |    536 B | ▏                |
+|   ↳ `java.lang.module.Configuration`                                          |      1 |    536 B | ▏                |
+|   ↳ `java.lang.Class`                                                         |      4 |    312 B | ▏                |
+|   ↳ `java.lang.module.ModuleDescriptor$Exports`                               |     26 |     80 B | ▏                |
+| `java.util.ArrayList`                                                         |    102 |  81.1 KB | ▏                |
+|   ↳ `java.net.URLClassLoader`                                                 |      2 |  73.2 KB | ▏                |
+|   ↳ `jdk.internal.loader.ClassLoaders$AppClassLoader`                         |      1 |   2.9 KB | ▏                |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`                             |     31 |   2.8 KB | ▏                |
+|   ↳ `java.util.HashMap$Node`                                                  |     22 |   1.7 KB | ▏                |
+|   ↳ `java.security.Provider$Service`                                          |     30 |   1.5 KB | ▏                |
+|   ↳ `jdk.internal.loader.URLClassPath`                                        |      6 |    440 B | ▏                |
+|   ↳ `java.util.logging.LogManager$RootLogger`                                 |      1 |    208 B | ▏                |
+|   ↳ `scala.collection.convert.JavaCollectionWrappers$JListWrapper`            |      1 |    176 B | ▏                |
+|   ↳ `java.lang.module.ModuleDescriptor$Version`                               |      3 |    152 B | ▏                |
+|   ↳ `java.util.logging.Logger`                                                |      1 |    128 B | ▏                |
+| `java.net.URLClassLoader`                                                     |      2 |  73.2 KB | ▏                |
+| `sun.util.cldr.CLDRLocaleProviderAdapter`                                     |      1 |  60.3 KB | ▏                |
+| `scala.collection.immutable.BitmapIndexedMapNode`                             |    218 |  51.4 KB | ▏                |
+|   ↳ `scala.collection.immutable.HashMap`                                      |      1 |  51.5 KB | ▏                |
+|   ↳ `java.lang.Object[]`                                                      |    217 |     72 B | ▏                |
+| `scala.collection.immutable.HashMap`                                          |      1 |  51.4 KB | ▏                |
 
 **`scala.collection.immutable.$colon$colon`**
 
 | Holder Class                                        |   Count | Retained |                  |
 | --------------------------------------------------- | ------: | -------: | ---------------- |
-| `scala.collection.immutable.$colon$colon`           | 102,166 | 84.65 GB | ████████████████ |
-|   ↳ `scala.collection.immutable.$colon$colon`       | 102,166 | 84.65 GB | ████████████████ |
-|   ↳ `cafesat.asts.core.Trees$ConnectiveApplication` |  43,982 |   5.5 MB | ▏                |
-|   ↳ `java.lang.Thread`                              |       2 |   4.2 MB | ▏                |
-|   ↳ `scala.runtime.ObjectRef`                       |       1 | 962.1 KB | ▏                |
-| `cafesat.asts.core.Trees$ConnectiveApplication`     |  43,982 |   5.5 MB | ▏                |
-|   ↳ `java.lang.Thread`                              |   8,909 |   3.9 MB | ▏                |
-|   ↳ `scala.collection.immutable.$colon$colon`       |  35,073 |   3.2 MB | ▏                |
-| `java.lang.Thread`                                  |       2 |   4.2 MB | ▏                |
+| `java.lang.Thread`                                  |       2 |   4.2 MB | ████████████████ |
 |   ↳ `java.lang.Object[]`                            |       2 |    576 B | ▏                |
-| `scala.runtime.ObjectRef`                           |       1 | 962.1 KB | ▏                |
-|   ↳ `java.lang.Thread`                              |       1 | 962.1 KB | ▏                |
+| `cafesat.asts.core.Trees$ConnectiveApplication`     |  43,982 |   3.5 MB | █████████████▎   |
+|   ↳ `java.lang.Thread`                              |   8,909 |   3.9 MB | ██████████████▊  |
+|   ↳ `scala.collection.immutable.$colon$colon`       |  35,073 |      0 B |                  |
+| `scala.runtime.ObjectRef`                           |       1 | 962.1 KB | ███▌             |
+|   ↳ `java.lang.Thread`                              |       1 | 962.1 KB | ███▌             |
 | `java.lang.Object[]`                                |       2 |    576 B | ▏                |
+| `scala.collection.immutable.$colon$colon`           | 102,166 |      0 B |                  |
+|   ↳ `java.lang.Thread`                              |       2 |   4.2 MB | ████████████████ |
+|   ↳ `cafesat.asts.core.Trees$ConnectiveApplication` |  43,982 |   3.5 MB | █████████████▎   |
+|   ↳ `scala.runtime.ObjectRef`                       |       1 | 962.1 KB | ███▌             |
+|   ↳ `scala.collection.immutable.$colon$colon`       | 102,166 |      0 B |                  |
 
 **`scala.collection.immutable.BitmapIndexedSetNode`**
 
 | Holder Class                                          |  Count | Retained |                  |
 | ----------------------------------------------------- | -----: | -------: | ---------------- |
-| `scala.collection.immutable.BitmapIndexedSetNode`     | 22,791 |  32.8 MB | ████████████████ |
-| `java.lang.Object[]`                                  | 22,701 |  25.3 MB | ████████████▎    |
-|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |  32.8 MB | ████████████████ |
-|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | █▎               |
-|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 | 121.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  90.1 KB | ▏                |
+| `scala.collection.immutable.HashSet`                  |     83 |   8.0 MB | ████████████████ |
+|   ↳ `java.lang.Thread`                                |      2 |   8.0 MB | ████████████████ |
+|   ↳ `java.lang.Class`                                 |      1 |     16 B | ▏                |
+|   ↳ `java.lang.Object[]`                              |     82 |      0 B |                  |
+| `java.lang.Thread`                                    |      7 | 365.5 KB | ▋                |
+|   ↳ `java.lang.Object[]`                              |      2 |    576 B | ▏                |
+| `java.lang.Class`                                     |  1,348 |     72 B | ▏                |
+| `java.lang.Object[]`                                  | 22,701 |     72 B | ▏                |
+|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |   8.4 MB | ████████████████ |
+|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | █████▎           |
+|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  87.0 KB | ▏                |
 |   ↳ `java.util.ArrayList`                             |    102 |  81.1 KB | ▏                |
-|   ↳ `java.lang.Object[]`                              |    135 |  54.0 KB | ▏                |
+|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 |  51.4 KB | ▏                |
 |   ↳ `java.lang.Object[][]`                            |    269 |  37.8 KB | ▏                |
 |   ↳ `java.lang.invoke.LambdaForm$Name`                |    405 |  11.7 KB | ▏                |
 |   ↳ `java.util.concurrent.CopyOnWriteArrayList`       |     77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   6.6 KB | ▏                |
-| `scala.collection.immutable.HashSet`                  |     83 |   8.6 MB | ████▏            |
-|   ↳ `java.lang.Thread`                                |      2 |   8.0 MB | ███▉             |
-|   ↳ `java.lang.Object[]`                              |     82 | 630.7 KB | ▎                |
-|   ↳ `java.lang.Class`                                 |      1 |     16 B | ▏                |
-| `java.lang.Class`                                     |  1,349 |   2.7 MB | █▎               |
-| `java.lang.Thread`                                    |      7 | 365.5 KB | ▏                |
-|   ↳ `java.lang.Object[]`                              |      2 |    576 B | ▏                |
-| `scala.collection.immutable.BitmapIndexedMapNode`     |    218 | 121.5 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`                 |    149 |  90.1 KB | ▏                |
-| `java.util.ArrayList`                                 |    102 |  81.1 KB | ▏                |
-| `java.lang.Object[][]`                                |    269 |  37.8 KB | ▏                |
-| `java.lang.invoke.LambdaForm$Name`                    |    405 |  11.7 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                      |      4 |   2.7 KB | ▏                |
+| `java.lang.Object[][]`                                |    269 |     72 B | ▏                |
+| `java.lang.OutOfMemoryError`                          |      4 |     72 B | ▏                |
+| `java.lang.invoke.LambdaForm$Name`                    |    405 |     72 B | ▏                |
+| `java.util.ArrayDeque`                                |     14 |     72 B | ▏                |
+| `java.util.ArrayList`                                 |    102 |     72 B | ▏                |
+| `java.util.EnumMap`                                   |      6 |     72 B | ▏                |
 
 **`scala.collection.immutable.HashSet`**
 
-| Holder Class                                          |  Count | Retained |                  |
-| ----------------------------------------------------- | -----: | -------: | ---------------- |
-| `scala.collection.immutable.BitmapIndexedSetNode`     | 22,791 |  32.8 MB | ████████████████ |
-| `java.lang.Thread`                                    |      2 |   8.0 MB | ███▉             |
-|   ↳ `java.lang.Object[]`                              |      2 |    576 B | ▏                |
-| `java.lang.Object[]`                                  |     82 | 630.7 KB | ▎                |
-|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |  32.8 MB | ████████████████ |
-|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | █▎               |
-|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 | 121.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  90.1 KB | ▏                |
-|   ↳ `java.util.ArrayList`                             |    102 |  81.1 KB | ▏                |
-|   ↳ `java.lang.Object[]`                              |    135 |  54.0 KB | ▏                |
-|   ↳ `java.lang.Object[][]`                            |    269 |  37.8 KB | ▏                |
-|   ↳ `java.lang.invoke.LambdaForm$Name`                |    405 |  11.7 KB | ▏                |
-|   ↳ `java.util.concurrent.CopyOnWriteArrayList`       |     77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   6.6 KB | ▏                |
-| `scala.collection.immutable.BitmapIndexedMapNode`     |    218 | 121.5 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`                 |    149 |  90.1 KB | ▏                |
-| `java.util.ArrayList`                                 |    102 |  81.1 KB | ▏                |
-| `java.lang.Object[][]`                                |    269 |  37.8 KB | ▏                |
-| `java.lang.invoke.LambdaForm$Name`                    |    405 |  11.7 KB | ▏                |
-| `java.lang.invoke.DirectMethodHandle$Constructor`     |    111 |   7.7 KB | ▏                |
-| `java.util.concurrent.CopyOnWriteArrayList`           |     77 |   7.5 KB | ▏                |
+| Holder Class                                                                  | Count | Retained |                  |
+| ----------------------------------------------------------------------------- | ----: | -------: | ---------------- |
+| `java.lang.Thread`                                                            |     2 |   8.0 MB | ████████████████ |
+|   ↳ `java.lang.Object[]`                                                      |     2 |    576 B | ▏                |
+| `java.lang.Class`                                                             |     1 |     16 B | ▏                |
+|   ↳ `java.lang.Object[]`                                                      |   793 |  69.4 KB | ▏                |
+|   ↳ `java.lang.invoke.MemberName`                                             |    95 |   1.5 KB | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007de4a40d2a28`                              |     1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007de4a40d7750`                           |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40dd6a0` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de018` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de990` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40def38` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40df4e0` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40e0000` |     1 |     48 B | ▏                |
+| `java.lang.invoke.MemberName`                                                 |    95 |     16 B | ▏                |
+| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40dc778`     |     1 |     16 B | ▏                |
+| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40dd6a0`     |     1 |     16 B | ▏                |
+| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de018`     |     1 |     16 B | ▏                |
+| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de990`     |     1 |     16 B | ▏                |
+| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40def38`     |     1 |     16 B | ▏                |
+| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40df4e0`     |     1 |     16 B | ▏                |
+| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40e0000`     |     1 |     16 B | ▏                |
 
 **`cafesat.sat.Literal`**
 
 | Holder Class                                          |  Count | Retained |                  |
 | ----------------------------------------------------- | -----: | -------: | ---------------- |
-| `scala.collection.immutable.BitmapIndexedSetNode`     | 22,791 |  32.8 MB | ████████████████ |
-| `scala.collection.immutable.Set$Set2`                 | 89,256 |   3.4 MB | █▋               |
-|   ↳ `java.lang.Object[]`                              | 44,628 |   4.4 MB | ██▏              |
-| `java.lang.Class`                                     |  1,348 |   2.7 MB | █▎               |
-| `scala.collection.immutable.Set$Set3`                 | 26,244 |   1.0 MB | ▍                |
-|   ↳ `java.lang.Object[]`                              |  8,748 |   1.2 MB | ▌                |
-| `java.lang.Object[]`                                  |  9,718 | 379.6 KB | ▏                |
-|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |  32.8 MB | ████████████████ |
-|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | █▎               |
-|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 | 121.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  90.1 KB | ▏                |
-|   ↳ `java.util.ArrayList`                             |    102 |  81.1 KB | ▏                |
-|   ↳ `java.lang.Object[]`                              |    135 |  54.0 KB | ▏                |
+| `scala.collection.immutable.Set$Set2`                 | 89,256 |   3.4 MB | ████████████████ |
+|   ↳ `java.lang.Object[]`                              | 44,628 |   4.4 MB | ████████████████ |
+| `scala.collection.immutable.Set$Set3`                 | 26,244 |   1.0 MB | ████▋            |
+|   ↳ `java.lang.Object[]`                              |  8,748 |   1.2 MB | █████▋           |
+| `java.lang.Class`                                     |  1,348 | 379.6 KB | █▋               |
+| `java.lang.Object[]`                                  |  9,718 | 379.6 KB | █▋               |
+|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |   8.4 MB | ████████████████ |
+|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | ████████████▌    |
+|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  87.0 KB | ▍                |
+|   ↳ `java.util.ArrayList`                             |    102 |  81.1 KB | ▎                |
+|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 |  51.4 KB | ▏                |
 |   ↳ `java.lang.Object[][]`                            |    269 |  37.8 KB | ▏                |
 |   ↳ `java.lang.invoke.LambdaForm$Name`                |    405 |  11.7 KB | ▏                |
 |   ↳ `java.util.concurrent.CopyOnWriteArrayList`       |     77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   6.6 KB | ▏                |
-| `scala.collection.immutable.BitmapIndexedMapNode`     |    218 | 121.5 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`                 |    149 |  90.1 KB | ▏                |
-| `java.util.ArrayList`                                 |    102 |  81.1 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                      |      4 |   2.7 KB | ▏                |
+| `scala.collection.immutable.BitmapIndexedSetNode`     | 22,791 | 379.6 KB | █▋               |
+| `java.util.ImmutableCollections$SetN`                 |    149 |  87.0 KB | ▍                |
+| `java.util.ArrayList`                                 |    102 |  81.1 KB | ▎                |
+| `scala.collection.immutable.BitmapIndexedMapNode`     |    218 |  51.4 KB | ▏                |
 | `java.lang.Object[][]`                                |    269 |  37.8 KB | ▏                |
 | `java.lang.invoke.LambdaForm$Name`                    |    405 |  11.7 KB | ▏                |
 
@@ -5905,265 +5906,278 @@ _For each class above with holder data, the immediate-dominator class breakdown.
 
 | Holder Class                                          |  Count | Retained |                  |
 | ----------------------------------------------------- | -----: | -------: | ---------------- |
-| `scala.collection.immutable.BitmapIndexedSetNode`     | 22,791 |  32.8 MB | ████████████████ |
-| `java.lang.Object[]`                                  | 44,628 |   4.4 MB | ██▏              |
-|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |  32.8 MB | ████████████████ |
-|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | █▎               |
-|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 | 121.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  90.1 KB | ▏                |
-|   ↳ `java.util.ArrayList`                             |    102 |  81.1 KB | ▏                |
-|   ↳ `java.lang.Object[]`                              |    135 |  54.0 KB | ▏                |
+| `java.lang.Object[]`                                  | 44,628 |   4.4 MB | ████████████████ |
+|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |   8.4 MB | ████████████████ |
+|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | █████████▌       |
+|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  87.0 KB | ▎                |
+|   ↳ `java.util.ArrayList`                             |    102 |  81.1 KB | ▎                |
+|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 |  51.4 KB | ▏                |
 |   ↳ `java.lang.Object[][]`                            |    269 |  37.8 KB | ▏                |
 |   ↳ `java.lang.invoke.LambdaForm$Name`                |    405 |  11.7 KB | ▏                |
 |   ↳ `java.util.concurrent.CopyOnWriteArrayList`       |     77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   6.6 KB | ▏                |
-| `java.lang.Class`                                     |  1,348 |   2.7 MB | █▎               |
-| `scala.collection.immutable.BitmapIndexedMapNode`     |    218 | 121.5 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`                 |    149 |  90.1 KB | ▏                |
-| `java.util.ArrayList`                                 |    102 |  81.1 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                      |      4 |   2.7 KB | ▏                |
+| `scala.collection.immutable.BitmapIndexedSetNode`     | 22,791 |   4.4 MB | ████████████████ |
+| `java.lang.Class`                                     |  1,348 |   2.7 MB | █████████▌       |
+| `java.util.ImmutableCollections$SetN`                 |    149 |  87.0 KB | ▎                |
+| `java.util.ArrayList`                                 |    102 |  81.1 KB | ▎                |
+| `scala.collection.immutable.BitmapIndexedMapNode`     |    218 |  51.4 KB | ▏                |
 | `java.lang.Object[][]`                                |    269 |  37.8 KB | ▏                |
 | `java.lang.invoke.LambdaForm$Name`                    |    405 |  11.7 KB | ▏                |
 | `java.util.concurrent.CopyOnWriteArrayList`           |     77 |   7.5 KB | ▏                |
-| `java.util.ImmutableCollections$MapN`                 |      6 |   6.6 KB | ▏                |
+| `java.util.ImmutableCollections$MapN`                 |      6 |   5.6 KB | ▏                |
 
 **`cafesat.sat.Vector[]`**
 
 | Holder Class           | Count | Retained |                  |
 | ---------------------- | ----: | -------: | ---------------- |
-| `java.lang.Thread`     |     1 |   4.6 MB | ████████████████ |
-| `cafesat.sat.Solver`   |     1 |   4.3 MB | ██████████████▉  |
+| `cafesat.sat.Solver`   |     1 |   4.3 MB | ████████████████ |
 |   ↳ `java.lang.Thread` |     1 |   4.6 MB | ████████████████ |
+| `java.lang.Thread`     |     1 |   4.3 MB | ████████████████ |
 
 **`cafesat.sat.Vector`**
 
 | Holder Class             |  Count | Retained |                  |
 | ------------------------ | -----: | -------: | ---------------- |
-| `cafesat.sat.Solver`     |      1 |   4.3 MB | ████████████████ |
-| `cafesat.sat.Vector[]`   | 36,614 |   4.2 MB | ███████████████▍ |
+| `cafesat.sat.Solver`     |      1 |   4.2 MB | ████████████████ |
+| `cafesat.sat.Vector[]`   | 36,614 |   4.2 MB | ████████████████ |
 |   ↳ `cafesat.sat.Solver` |      1 |   4.3 MB | ████████████████ |
 
 **`cafesat.asts.core.Trees$ConnectiveApplication`**
 
 | Holder Class                                        |   Count | Retained |                  |
 | --------------------------------------------------- | ------: | -------: | ---------------- |
-| `cafesat.asts.core.Trees$ConnectiveApplication`     |  43,982 |   5.5 MB | ████████████████ |
-| `java.lang.Thread`                                  |   8,909 |   3.9 MB | ███████████▎     |
+| `java.lang.Thread`                                  |   8,909 |   3.9 MB | ████████████████ |
 |   ↳ `java.lang.Object[]`                            |       2 |    576 B | ▏                |
-| `scala.collection.immutable.$colon$colon`           |  35,073 |   3.2 MB | █████████▍       |
-|   ↳ `scala.collection.immutable.$colon$colon`       | 102,166 | 84.65 GB | ████████████████ |
-|   ↳ `cafesat.asts.core.Trees$ConnectiveApplication` |  43,982 |   5.5 MB | ████████████████ |
-|   ↳ `java.lang.Thread`                              |       2 |   4.2 MB | ████████████▏    |
-|   ↳ `scala.runtime.ObjectRef`                       |       1 | 962.1 KB | ██▋              |
-| `scala.runtime.ObjectRef`                           |       1 | 962.1 KB | ██▋              |
 | `java.lang.Object[]`                                |       2 |    576 B | ▏                |
+| `cafesat.asts.core.Trees$ConnectiveApplication`     |  43,982 |      0 B |                  |
+| `scala.collection.immutable.$colon$colon`           |  35,073 |      0 B |                  |
+|   ↳ `java.lang.Thread`                              |       2 |   4.2 MB | ████████████████ |
+|   ↳ `cafesat.asts.core.Trees$ConnectiveApplication` |  43,982 |   3.5 MB | ██████████████▎  |
+|   ↳ `scala.runtime.ObjectRef`                       |       1 | 962.1 KB | ███▉             |
+|   ↳ `scala.collection.immutable.$colon$colon`       | 102,166 |      0 B |                  |
+| `scala.runtime.ObjectRef`                           |       1 |      0 B |                  |
 
 **`cafesat.sat.Solver$Clause`**
 
 | Holder Class                                        |   Count | Retained |                  |
 | --------------------------------------------------- | ------: | -------: | ---------------- |
-| `cafesat.asts.core.Trees$ConnectiveApplication`     |  43,982 |   5.5 MB | ████████████████ |
-| `java.lang.Thread`                                  |       2 |   4.2 MB | ████████████▏    |
-| `scala.collection.immutable.$colon$colon`           |  65,565 |   3.6 MB | ██████████▌      |
-|   ↳ `scala.collection.immutable.$colon$colon`       | 102,166 | 84.65 GB | ████████████████ |
-|   ↳ `cafesat.asts.core.Trees$ConnectiveApplication` |  43,982 |   5.5 MB | ████████████████ |
-|   ↳ `java.lang.Thread`                              |       2 |   4.2 MB | ████████████▏    |
-|   ↳ `scala.runtime.ObjectRef`                       |       1 | 962.1 KB | ██▋              |
-| `scala.runtime.ObjectRef`                           |       1 | 962.1 KB | ██▋              |
+| `java.lang.Thread`                                  |       2 |   3.6 MB | ████████████████ |
+| `scala.collection.immutable.$colon$colon`           |  65,565 |   3.6 MB | ████████████████ |
+|   ↳ `java.lang.Thread`                              |       2 |   4.2 MB | ████████████████ |
+|   ↳ `cafesat.asts.core.Trees$ConnectiveApplication` |  43,982 |   3.5 MB | ███████████████▎ |
+|   ↳ `scala.runtime.ObjectRef`                       |       1 | 962.1 KB | ████▏            |
+|   ↳ `scala.collection.immutable.$colon$colon`       | 102,166 |      0 B |                  |
+| `cafesat.asts.core.Trees$ConnectiveApplication`     |  43,982 |   3.5 MB | ███████████████▎ |
+| `scala.runtime.ObjectRef`                           |       1 | 962.1 KB | ████▏            |
 
 **`java.lang.Class`**
 
 | Holder Class                                          |  Count | Retained |                  |
 | ----------------------------------------------------- | -----: | -------: | ---------------- |
-| `scala.collection.immutable.BitmapIndexedSetNode`     | 22,791 |  32.8 MB | ████████████████ |
-| `(GC Root)`                                           |  1,669 |   3.5 MB | █▋               |
-| `scala.collection.immutable.BitmapIndexedMapNode`     |    218 | 121.5 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`                 |    149 |  90.1 KB | ▏                |
-| `java.util.ArrayList`                                 |    102 |  81.1 KB | ▏                |
-| `java.lang.Object[]`                                  |    793 |  69.4 KB | ▏                |
-|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |  32.8 MB | ████████████████ |
-|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | █▎               |
-|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 | 121.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  90.1 KB | ▏                |
-|   ↳ `java.util.ArrayList`                             |    102 |  81.1 KB | ▏                |
-|   ↳ `java.lang.Object[]`                              |    135 |  54.0 KB | ▏                |
+| `(GC Root)`                                           |  1,669 |   3.5 MB | ████████████████ |
+| `java.lang.Object[]`                                  |    793 |  69.4 KB | ▎                |
+|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` | 22,791 |   8.4 MB | ████████████████ |
+|   ↳ `java.lang.Class`                                 |  1,348 |   2.7 MB | ████████████▎    |
+|   ↳ `java.util.ImmutableCollections$SetN`             |    149 |  87.0 KB | ▍                |
+|   ↳ `java.util.ArrayList`                             |    102 |  81.1 KB | ▎                |
+|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |    218 |  51.4 KB | ▏                |
 |   ↳ `java.lang.Object[][]`                            |    269 |  37.8 KB | ▏                |
 |   ↳ `java.lang.invoke.LambdaForm$Name`                |    405 |  11.7 KB | ▏                |
 |   ↳ `java.util.concurrent.CopyOnWriteArrayList`       |     77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   6.6 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`             |      6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                      |      4 |   2.7 KB | ▏                |
+| `java.util.ArrayList`                                 |    102 |  69.4 KB | ▎                |
+| `java.util.ImmutableCollections$SetN`                 |    149 |  69.4 KB | ▎                |
+| `scala.collection.immutable.BitmapIndexedSetNode`     | 22,791 |  69.4 KB | ▎                |
+| `scala.collection.immutable.BitmapIndexedMapNode`     |    218 |  51.4 KB | ▏                |
 | `java.lang.Object[][]`                                |    269 |  37.8 KB | ▏                |
-| `java.lang.invoke.DirectMethodHandle`                 |    247 |  27.8 KB | ▏                |
-| `java.lang.invoke.LambdaForm`                         |    186 |  15.8 KB | ▏                |
 | `java.lang.invoke.LambdaForm$Name`                    |    405 |  11.7 KB | ▏                |
+| `java.util.concurrent.CopyOnWriteArrayList`           |     77 |   7.5 KB | ▏                |
+| `java.util.ImmutableCollections$MapN`                 |      6 |   5.6 KB | ▏                |
 
 **`cafesat.sat.Solver$Clause[]`**
 
 | Holder Class               |  Count | Retained |                  |
 | -------------------------- | -----: | -------: | ---------------- |
-| `java.lang.Thread`         |      1 |   4.6 MB | ████████████████ |
-| `cafesat.sat.Vector[]`     | 36,614 |   4.2 MB | ██████████████▍  |
-| `cafesat.sat.Vector`       | 36,614 |   3.4 MB | ███████████▌     |
-|   ↳ `cafesat.sat.Vector[]` | 36,614 |   4.2 MB | ██████████████▍  |
-| `cafesat.sat.Solver`       |      1 |  71.5 KB | ▏                |
+| `cafesat.sat.Vector`       | 36,614 |   3.4 MB | ████████████████ |
+|   ↳ `cafesat.sat.Vector[]` | 36,614 |   4.2 MB | ████████████████ |
+| `cafesat.sat.Vector[]`     | 36,614 |   3.4 MB | ████████████████ |
+| `cafesat.sat.Solver`       |      1 |  71.5 KB | ▎                |
 |   ↳ `java.lang.Thread`     |      1 |   4.6 MB | ████████████████ |
+| `java.lang.Thread`         |      1 |  71.5 KB | ▎                |
 
 **`int[]`**
 
 | Holder Class                                      |  Count | Retained |                  |
 | ------------------------------------------------- | -----: | -------: | ---------------- |
-| `scala.collection.immutable.HashSet`              |     83 |   8.6 MB | ████████████████ |
-| `java.lang.Thread`                                |     13 |   5.0 MB | █████████▏       |
-| `scala.collection.immutable.$colon$colon`         | 65,565 |   3.6 MB | ██████▋          |
-| `cafesat.sat.Solver$Clause`                       | 65,565 |   1.6 MB | ██▉              |
-|   ↳ `scala.collection.immutable.$colon$colon`     | 65,565 |   3.6 MB | ██████▋          |
-| `scala.collection.immutable.BitmapIndexedSetNode` | 22,409 | 659.0 KB | █▏               |
-|   ↳ `java.lang.Object[]`                          | 22,701 |  25.3 MB | ████████████████ |
-|   ↳ `scala.collection.immutable.HashSet`          |     83 |   8.6 MB | ████████████████ |
-|   ↳ `java.lang.Thread`                            |      7 | 365.5 KB | ▋                |
-| `cafesat.sat.Solver`                              |      2 | 143.1 KB | ▎                |
-|   ↳ `java.lang.Thread`                            |      1 |   4.6 MB | ████████▌        |
-| `java.util.zip.ZipFile$Source`                    |     20 | 113.2 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`             |    149 |  90.1 KB | ▏                |
-| `java.util.ArrayList`                             |    102 |  81.1 KB | ▏                |
-| `cafesat.common.FixedIntStack`                    |      1 |  71.5 KB | ▏                |
-|   ↳ `cafesat.sat.Solver`                          |      1 |  71.6 KB | ▏                |
+| `cafesat.sat.Solver$Clause`                       | 65,565 |   1.6 MB | ████████████████ |
+|   ↳ `scala.collection.immutable.$colon$colon`     | 65,565 |   3.6 MB | ████████████████ |
+| `scala.collection.immutable.$colon$colon`         | 65,565 |   1.6 MB | ████████████████ |
+| `scala.collection.immutable.BitmapIndexedSetNode` | 22,409 | 659.0 KB | ██████▎          |
+|   ↳ `scala.collection.immutable.HashSet`          |     83 |   8.0 MB | ████████████████ |
+|   ↳ `java.lang.Thread`                            |      7 | 365.5 KB | ███▌             |
+|   ↳ `java.lang.Object[]`                          | 22,701 |     72 B | ▏                |
+| `scala.collection.immutable.HashSet`              |     83 | 659.0 KB | ██████▎          |
+| `java.lang.Thread`                                |      7 | 365.5 KB | ███▌             |
+| `cafesat.sat.Solver`                              |      2 | 143.1 KB | █▍               |
+|   ↳ `java.lang.Thread`                            |      1 |   4.6 MB | ████████████████ |
+| `java.lang.Thread`                                |      1 | 143.1 KB | █▍               |
+| `java.util.zip.ZipFile$Source`                    |     20 | 113.2 KB | █                |
+| `cafesat.common.FixedIntStack`                    |      1 |  71.5 KB | ▋                |
+|   ↳ `cafesat.sat.Solver`                          |      1 |  71.6 KB | ▋                |
+| `jdk.internal.math.FDBigInteger`                  |    341 |  24.2 KB | ▏                |
+|   ↳ `jdk.internal.math.FDBigInteger[]`            |    340 |  34.8 KB | ▎                |
+|   ↳ `java.lang.Object[]`                          |      1 |     48 B | ▏                |
 
 **`scala.runtime.LazyVals$`**
 
-| Holder Class                                                    | Count | Retained |                  |
-| --------------------------------------------------------------- | ----: | -------: | ---------------- |
-| `java.lang.Object[]`                                            |   793 |  69.4 KB | ████████████████ |
-| `java.lang.invoke.DirectMethodHandle$Constructor`               |   111 |   7.7 KB | █▊               |
-| `java.lang.invoke.MemberName`                                   |    95 |   1.5 KB | ▎                |
-| `cafesat.api.FormulaBuilder$$$Lambda+0x00007de4a41bc0a8`        |     1 |    288 B | ▏                |
-| `cafesat.sat.Solver$$Lambda+0x00007de4a41f23a8`                 |     1 |    232 B | ▏                |
-| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bdef0`            |     1 |    224 B | ▏                |
-| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41c1420`            |     1 |    224 B | ▏                |
-| `cafesat.sat.ConjunctiveNormalForm$$$Lambda+0x00007de4a41d87e0` |     1 |    200 B | ▏                |
-| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41be680`            |     1 |    120 B | ▏                |
-| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bea48`            |     1 |    120 B | ▏                |
+| Holder Class                                             | Count | Retained |                  |
+| -------------------------------------------------------- | ----: | -------: | ---------------- |
+| `byte[][]`                                               |     1 |      0 B |                  |
+| `cafesat.api.FormulaBuilder$$$Lambda+0x00007de4a41989b0` |     1 |      0 B |                  |
+| `cafesat.api.FormulaBuilder$$$Lambda+0x00007de4a41bc0a8` |     1 |      0 B |                  |
+| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bd1a0`     |     1 |      0 B |                  |
+| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bdef0`     |     1 |      0 B |                  |
+| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41be2b8`     |     1 |      0 B |                  |
+| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41be680`     |     1 |      0 B |                  |
+| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bea48`     |     1 |      0 B |                  |
+| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bee10`     |     1 |      0 B |                  |
+| `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bfb98`     |     1 |      0 B |                  |
 
 **`java.lang.Object`**
 
 | Holder Class                                          |   Count | Retained |                  |
 | ----------------------------------------------------- | ------: | -------: | ---------------- |
-| `scala.collection.immutable.BitmapIndexedSetNode`     |  22,791 |  32.8 MB | ████████████████ |
-| `java.lang.Object[]`                                  | 131,072 |   2.0 MB | ▉                |
-|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` |  22,791 |  32.8 MB | ████████████████ |
-|   ↳ `java.lang.Class`                                 |   1,348 |   2.7 MB | █▎               |
-|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |     218 | 121.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$SetN`             |     149 |  90.1 KB | ▏                |
-|   ↳ `java.util.ArrayList`                             |     102 |  81.1 KB | ▏                |
-|   ↳ `java.lang.Object[]`                              |     135 |  54.0 KB | ▏                |
-|   ↳ `java.lang.Object[][]`                            |     269 |  37.8 KB | ▏                |
+| `java.lang.Object[]`                                  | 131,072 |   2.0 MB | ████████████████ |
+|   ↳ `scala.collection.immutable.BitmapIndexedSetNode` |  22,791 |   8.4 MB | ████████████████ |
+|   ↳ `java.lang.Class`                                 |   1,348 |   2.7 MB | ████████████████ |
+|   ↳ `java.util.ImmutableCollections$SetN`             |     149 |  87.0 KB | ▋                |
+|   ↳ `java.util.ArrayList`                             |     102 |  81.1 KB | ▋                |
+|   ↳ `scala.collection.immutable.BitmapIndexedMapNode` |     218 |  51.4 KB | ▍                |
+|   ↳ `java.lang.Object[][]`                            |     269 |  37.8 KB | ▎                |
 |   ↳ `java.lang.invoke.LambdaForm$Name`                |     405 |  11.7 KB | ▏                |
 |   ↳ `java.util.concurrent.CopyOnWriteArrayList`       |      77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`             |       6 |   6.6 KB | ▏                |
-| `java.util.concurrent.ConcurrentHashMap$Node[]`       |   5,576 | 475.7 KB | ▏                |
-| `scala.collection.immutable.BitmapIndexedMapNode`     |     218 | 121.5 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`                 |     149 |  90.1 KB | ▏                |
-| `java.util.ArrayList`                                 |     102 |  81.1 KB | ▏                |
-| `java.util.concurrent.ConcurrentHashMap$Node`         |   2,549 |  39.8 KB | ▏                |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node[]`   |   5,576 | 475.7 KB | ▏                |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`     |   1,431 | 106.6 KB | ▏                |
-| `java.lang.Object[][]`                                |     269 |  37.8 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`             |       6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                      |       4 |   2.7 KB | ▏                |
+| `scala.collection.immutable.BitmapIndexedSetNode`     |  22,791 |   2.0 MB | ████████████████ |
+| `java.util.ImmutableCollections$SetN`                 |     149 |  87.0 KB | ▋                |
+| `java.util.ArrayList`                                 |     102 |  81.1 KB | ▋                |
+| `scala.collection.immutable.BitmapIndexedMapNode`     |     218 |  51.4 KB | ▍                |
+| `java.util.concurrent.ConcurrentHashMap$Node`         |   2,549 |  39.8 KB | ▎                |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node[]`   |   5,576 | 472.2 KB | ███▋             |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`     |   1,431 |      0 B |                  |
+| `java.util.concurrent.ConcurrentHashMap$Node[]`       |   5,576 |  39.8 KB | ▎                |
+| `java.lang.Object[][]`                                |     269 |  37.8 KB | ▎                |
 | `java.lang.invoke.LambdaForm$Name`                    |     405 |  11.7 KB | ▏                |
-| `java.lang.invoke.DirectMethodHandle$Constructor`     |     111 |   7.7 KB | ▏                |
+| `java.util.ImmutableCollections$MapN`                 |       6 |   5.6 KB | ▏                |
 
 **`byte[]`**
 
 | Holder Class                                        |  Count | Retained |                  |
 | --------------------------------------------------- | -----: | -------: | ---------------- |
-| `java.util.HashMap$Node[]`                          |  7,595 |   1.5 MB | ████████████████ |
-| `java.lang.String`                                  | 23,882 |   1.1 MB | ███████████▊     |
-|   ↳ `java.util.HashMap$Node`                        |  7,397 | 600.7 KB | ██████▏          |
-|   ↳ `java.lang.Class`                               |  1,718 | 106.6 KB | █                |
-|   ↳ `java.util.LinkedHashMap$Entry`                 |  1,140 | 104.2 KB | █                |
-|   ↳ `java.lang.Object[]`                            |  1,399 |  78.1 KB | ▊                |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`   |  1,055 |  71.5 KB | ▋                |
-|   ↳ `java.lang.invoke.MethodType`                   |    413 |  43.3 KB | ▍                |
-|   ↳ `cafesat.asts.core.Trees$PredicateSymbol`       |    729 |  34.2 KB | ▎                |
+| `java.lang.String`                                  | 23,882 |   1.1 MB | ████████████████ |
+|   ↳ `java.util.HashMap$Node`                        |  7,397 | 600.7 KB | ████████▍        |
+|   ↳ `java.lang.Class`                               |  1,718 | 106.6 KB | █▍               |
+|   ↳ `java.util.LinkedHashMap$Entry`                 |  1,140 | 104.2 KB | █▍               |
+|   ↳ `java.lang.Object[]`                            |  1,399 |  78.1 KB | █                |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`   |  1,055 |  71.5 KB | ▉                |
+|   ↳ `java.lang.invoke.MethodType`                   |    413 |  43.3 KB | ▌                |
+|   ↳ `cafesat.asts.core.Trees$PredicateSymbol`       |    729 |  34.2 KB | ▍                |
 |   ↳ `java.lang.invoke.MemberName`                   |    389 |  24.5 KB | ▎                |
 |   ↳ `java.lang.String[]`                            |    252 |  14.5 KB | ▏                |
 |   ↳ `java.net.URI`                                  |    129 |   7.5 KB | ▏                |
-| `java.util.zip.ZipFile$Source`                      |     10 | 713.5 KB | ███████▎         |
-| `java.util.concurrent.ConcurrentHashMap`            |     93 | 614.4 KB | ██████▎          |
-| `java.lang.Object[]`                                |  2,192 | 147.5 KB | █▌               |
-| `java.util.LinkedHashMap$Entry`                     |  1,140 | 104.2 KB | █                |
-| `byte[][]`                                          |    345 |  92.8 KB | ▉                |
-|   ↳ `java.lang.Class`                               |      1 |  94.1 KB | ▉                |
-| `java.util.concurrent.ConcurrentHashMap$Node`       |    229 |  59.6 KB | ▌                |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node[]` |  5,576 | 475.7 KB | ████▉            |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`   |  1,431 | 106.6 KB | █                |
-| `java.lang.invoke.MethodType`                       |    413 |  43.3 KB | ▍                |
-| `cafesat.asts.core.Trees$PredicateSymbol`           |    729 |  34.2 KB | ▎                |
+| `java.util.zip.ZipFile$Source`                      |     10 | 713.5 KB | █████████▉       |
+| `java.util.LinkedHashMap$Entry`                     |  1,140 | 104.2 KB | █▍               |
+| `byte[][]`                                          |    345 |  92.8 KB | █▎               |
+|   ↳ `java.lang.Class`                               |      1 |  94.1 KB | █▎               |
+| `java.lang.Object[]`                                |  1,399 |  78.1 KB | █                |
+| `java.util.concurrent.ConcurrentHashMap$Node`       |    229 |  59.6 KB | ▊                |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node[]` |  5,576 | 472.2 KB | ██████▌          |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`   |  1,431 |      0 B |                  |
+| `java.lang.invoke.MethodType`                       |    413 |  43.3 KB | ▌                |
+| `cafesat.asts.core.Trees$PredicateSymbol`           |    729 |  34.2 KB | ▍                |
+| `java.util.concurrent.ConcurrentHashMap`            |     93 |  33.2 KB | ▍                |
+| `java.util.concurrent.ConcurrentHashMap$Node[]`     |    116 |  33.2 KB | ▍                |
+|   ↳ `java.util.concurrent.ConcurrentHashMap`        |     93 | 609.7 KB | ████████▌        |
 
 **`java.lang.String`**
 
-| Holder Class                                                        |  Count | Retained |                  |
-| ------------------------------------------------------------------- | -----: | -------: | ---------------- |
-| `scala.collection.immutable.BitmapIndexedSetNode`                   | 22,791 |  32.8 MB | ████████████████ |
-| `java.util.HashMap$Node[]`                                          |  7,635 |   1.5 MB | ▋                |
-| `java.util.concurrent.ConcurrentHashMap`                            |     93 | 614.4 KB | ▎                |
-| `(GC Root)`                                                         |  9,115 | 606.0 KB | ▎                |
-| `java.util.HashMap$Node`                                            |  7,397 | 600.7 KB | ▎                |
-|   ↳ `java.util.HashMap$Node[]`                                      |  7,595 |   1.5 MB | ▋                |
-|   ↳ `java.util.HashMap$Node`                                        |  2,572 | 539.9 KB | ▎                |
-| `java.util.LinkedHashMap`                                           |  1,200 | 151.7 KB | ▏                |
-| `scala.collection.immutable.BitmapIndexedMapNode`                   |    218 | 121.5 KB | ▏                |
-| `java.lang.Class`                                                   |  1,718 | 106.6 KB | ▏                |
-|   ↳ `java.lang.Object[]`                                            |    793 |  69.4 KB | ▏                |
-|   ↳ `java.lang.invoke.DirectMethodHandle$Constructor`               |    111 |   7.7 KB | ▏                |
-|   ↳ `java.lang.invoke.MemberName`                                   |     95 |   1.5 KB | ▏                |
-|   ↳ `java.lang.Class`                                               |     18 |    432 B | ▏                |
-|   ↳ `cafesat.api.FormulaBuilder$$$Lambda+0x00007de4a41bc0a8`        |      1 |    288 B | ▏                |
-|   ↳ `cafesat.sat.Solver$$Lambda+0x00007de4a41f23a8`                 |      1 |    232 B | ▏                |
-|   ↳ `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bdef0`            |      1 |    224 B | ▏                |
-|   ↳ `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41c1420`            |      1 |    224 B | ▏                |
-|   ↳ `cafesat.sat.ConjunctiveNormalForm$$$Lambda+0x00007de4a41d87e0` |      1 |    200 B | ▏                |
-|   ↳ `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bea48`            |      1 |    120 B | ▏                |
-| `java.util.LinkedHashMap$Entry`                                     |  1,140 | 104.2 KB | ▏                |
-|   ↳ `java.util.LinkedHashMap`                                       |  1,200 | 151.7 KB | ▏                |
-| `java.util.ImmutableCollections$SetN`                               |    149 |  90.1 KB | ▏                |
+| Holder Class                                                                  |  Count | Retained |                  |
+| ----------------------------------------------------------------------------- | -----: | -------: | ---------------- |
+| `(GC Root)`                                                                   |  9,115 | 606.0 KB | ████████████████ |
+| `java.util.HashMap$Node`                                                      |  7,397 | 600.7 KB | ███████████████▊ |
+|   ↳ `java.util.HashMap$Node[]`                                                |  7,595 |   1.5 MB | ████████████████ |
+|   ↳ `java.util.HashMap$Node`                                                  |  2,572 |      0 B |                  |
+| `java.util.HashMap$Node[]`                                                    |  7,595 | 600.7 KB | ███████████████▊ |
+| `java.lang.Class`                                                             |  1,718 | 106.6 KB | ██▊              |
+|   ↳ `java.lang.Object[]`                                                      |    793 |  69.4 KB | █▊               |
+|   ↳ `java.lang.invoke.MemberName`                                             |     95 |   1.5 KB | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007de4a40d2a28`                              |      1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007de4a40d7750`                           |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40dd6a0` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de018` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de990` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40def38` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40df4e0` |      1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40e0000` |      1 |     48 B | ▏                |
+| `java.util.LinkedHashMap`                                                     |  1,200 | 104.2 KB | ██▊              |
+| `java.util.LinkedHashMap$Entry`                                               |  1,140 | 104.2 KB | ██▊              |
+|   ↳ `java.util.LinkedHashMap`                                                 |  1,200 | 151.7 KB | ████             |
+| `java.lang.Object[]`                                                          |  1,399 |  78.1 KB | ██               |
+|   ↳ `scala.collection.immutable.BitmapIndexedSetNode`                         | 22,791 |   8.4 MB | ████████████████ |
+|   ↳ `java.lang.Class`                                                         |  1,348 |   2.7 MB | ████████████████ |
+|   ↳ `java.util.ImmutableCollections$SetN`                                     |    149 |  87.0 KB | ██▎              |
+|   ↳ `java.util.ArrayList`                                                     |    102 |  81.1 KB | ██▏              |
+|   ↳ `scala.collection.immutable.BitmapIndexedMapNode`                         |    218 |  51.4 KB | █▎               |
+|   ↳ `java.lang.Object[][]`                                                    |    269 |  37.8 KB | ▉                |
+|   ↳ `java.lang.invoke.LambdaForm$Name`                                        |    405 |  11.7 KB | ▎                |
+|   ↳ `java.util.concurrent.CopyOnWriteArrayList`                               |     77 |   7.5 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`                                     |      6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                                              |      4 |   2.7 KB | ▏                |
+| `java.util.ArrayList`                                                         |    102 |  78.1 KB | ██               |
+| `java.util.ImmutableCollections$SetN`                                         |    149 |  78.1 KB | ██               |
+| `scala.collection.immutable.BitmapIndexedSetNode`                             | 22,791 |  78.1 KB | ██               |
 
 **`java.util.HashMap`**
 
-| Holder Class                                                        | Count | Retained |                  |
-| ------------------------------------------------------------------- | ----: | -------: | ---------------- |
-| `java.lang.ref.SoftReference`                                       |     8 |   1.1 MB | ████████████████ |
-| `java.util.jar.Manifest`                                            |     8 |   1.1 MB | ███████████████▋ |
-|   ↳ `java.lang.ref.SoftReference`                                   |     8 |   1.1 MB | ████████████████ |
-| `org.renaissance.core.ModuleLoader`                                 |     2 | 147.6 KB | ██               |
-|   ↳ `java.util.Optional`                                            |     1 |  73.8 KB | █                |
-|   ↳ `java.lang.Thread`                                              |     1 |  73.8 KB | █                |
-| `java.lang.Thread`                                                  |     1 | 137.1 KB | █▊               |
-|   ↳ `java.lang.Object[]`                                            |     2 |    576 B | ▏                |
-| `java.util.Optional`                                                |     1 |  73.8 KB | █                |
-| `java.lang.Object[]`                                                |   795 |  70.0 KB | ▉                |
-| `java.util.HashSet`                                                 |   212 |  63.4 KB | ▊                |
-|   ↳ `java.util.HashMap$Node`                                        |   140 |  28.3 KB | ▍                |
-|   ↳ `java.util.Collections$UnmodifiableSet`                         |     5 |  24.0 KB | ▎                |
-|   ↳ `java.lang.Module`                                              |    62 |  13.3 KB | ▏                |
-|   ↳ `java.lang.Class`                                               |     2 |    496 B | ▏                |
-|   ↳ `java.nio.file.attribute.PosixFilePermissions$1`                |     2 |    480 B | ▏                |
-|   ↳ `jdk.internal.jimage.ImageReader$SharedImageReader`             |     1 |    176 B | ▏                |
-| `java.lang.Module`                                                  |    56 |  48.4 KB | ▋                |
-|   ↳ `java.util.HashMap$Node`                                        |     4 |   1.7 KB | ▏                |
-|   ↳ `java.net.URLClassLoader`                                       |     2 |     96 B | ▏                |
-|   ↳ `java.lang.Class`                                               |     1 |     48 B | ▏                |
-|   ↳ `jdk.internal.loader.ClassLoaders$BootClassLoader`              |     1 |     48 B | ▏                |
-|   ↳ `jdk.internal.loader.ClassLoaders$PlatformClassLoader`          |     1 |     48 B | ▏                |
-| `java.util.concurrent.ConcurrentHashMap$Node[]`                     |    31 |  41.9 KB | ▌                |
-| `java.lang.Class`                                                   |    21 |  37.1 KB | ▌                |
-|   ↳ `java.lang.Object[]`                                            |   793 |  69.4 KB | ▉                |
-|   ↳ `java.lang.invoke.DirectMethodHandle$Constructor`               |   111 |   7.7 KB | ▏                |
-|   ↳ `java.lang.invoke.MemberName`                                   |    95 |   1.5 KB | ▏                |
-|   ↳ `java.lang.Class`                                               |    18 |    432 B | ▏                |
-|   ↳ `cafesat.api.FormulaBuilder$$$Lambda+0x00007de4a41bc0a8`        |     1 |    288 B | ▏                |
-|   ↳ `cafesat.sat.Solver$$Lambda+0x00007de4a41f23a8`                 |     1 |    232 B | ▏                |
-|   ↳ `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bdef0`            |     1 |    224 B | ▏                |
-|   ↳ `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41c1420`            |     1 |    224 B | ▏                |
-|   ↳ `cafesat.sat.ConjunctiveNormalForm$$$Lambda+0x00007de4a41d87e0` |     1 |    200 B | ▏                |
-|   ↳ `cafesat.asts.fol.Manip$$$Lambda+0x00007de4a41bea48`            |     1 |    120 B | ▏                |
+| Holder Class                                                                  | Count | Retained |                  |
+| ----------------------------------------------------------------------------- | ----: | -------: | ---------------- |
+| `java.lang.ref.SoftReference`                                                 |     8 |   1.1 MB | ████████████████ |
+| `java.util.jar.Manifest`                                                      |     8 |   1.1 MB | ████████████████ |
+|   ↳ `java.lang.ref.SoftReference`                                             |     8 |   1.1 MB | ████████████████ |
+| `org.renaissance.core.ModuleLoader`                                           |     2 | 147.6 KB | ██               |
+|   ↳ `java.util.Optional`                                                      |     1 |  73.8 KB | █                |
+|   ↳ `java.lang.Thread`                                                        |     1 |  73.8 KB | █                |
+| `java.lang.Thread`                                                            |     1 | 137.1 KB | █▉               |
+|   ↳ `java.lang.Object[]`                                                      |     2 |    576 B | ▏                |
+| `java.util.Optional`                                                          |     1 |  73.8 KB | █                |
+| `java.lang.Module`                                                            |    56 |  47.7 KB | ▋                |
+|   ↳ `java.util.HashMap$Node`                                                  |     4 |   1.7 KB | ▏                |
+|   ↳ `java.net.URLClassLoader`                                                 |     2 |     96 B | ▏                |
+|   ↳ `java.lang.Class`                                                         |     1 |     48 B | ▏                |
+|   ↳ `jdk.internal.loader.ClassLoaders$BootClassLoader`                        |     1 |     48 B | ▏                |
+|   ↳ `jdk.internal.loader.ClassLoaders$PlatformClassLoader`                    |     1 |     48 B | ▏                |
+| `java.lang.Class`                                                             |    21 |  37.1 KB | ▌                |
+|   ↳ `java.lang.Object[]`                                                      |   793 |  69.4 KB | ▉                |
+|   ↳ `java.lang.invoke.MemberName`                                             |    95 |   1.5 KB | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007de4a40d2a28`                              |     1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007de4a40d7750`                           |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40dd6a0` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de018` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40de990` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40def38` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40df4e0` |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007de4a40e0000` |     1 |     48 B | ▏                |
+| `java.lang.Object[]`                                                          |   793 |  37.1 KB | ▌                |
+| `java.util.HashSet`                                                           |   212 |  36.0 KB | ▍                |
+|   ↳ `java.util.HashMap$Node`                                                  |   140 |  28.3 KB | ▍                |
+|   ↳ `java.util.Collections$UnmodifiableSet`                                   |     5 |  24.0 KB | ▎                |
+|   ↳ `java.lang.Module`                                                        |    62 |  13.3 KB | ▏                |
+|   ↳ `java.lang.Class`                                                         |     2 |    496 B | ▏                |
+|   ↳ `java.nio.file.attribute.PosixFilePermissions$1`                          |     2 |    480 B | ▏                |
+|   ↳ `jdk.internal.jimage.ImageReader$SharedImageReader`                       |     1 |    176 B | ▏                |
+| `java.util.HashMap$Node`                                                      |   140 |  28.3 KB | ▍                |
 
 ### Retained Size Distribution
 
@@ -6297,7 +6311,7 @@ _Name, shallow/retained heap, max single-local retained, TL root count, context 
 
 <a id="thread-1"></a>
 
-### Thread 1 "main" (java/lang/Thread)
+### Thread 1 "main" (java.lang.Thread)
 
 _Local roots: 124._
 
@@ -6323,39 +6337,22 @@ _Showing top 20 of 124 by retained heap; retained sizes overlap, so totals may e
 
 _Frame percentages are of this thread's 22.9 MB retained heap._
 
-- `scala.collection.IterableOnceOps.count (IterableOnce.scala:618)`
-  - `scala.collection.immutable.SetIterator` retains 160 B (<0.1% of thread retained)
-- `scala.collection.IterableOnceOps.exists (IterableOnce.scala:604)`
-  - `scala.collection.immutable.SetIterator` retains 160 B (<0.1% of thread retained)
-  - `cafesat.sat.Solver$$Lambda+0x00007de4a41f5a08` retains 16 B (<0.1% of thread retained)
-- `scala.collection.IterableOnceOps.exists$ (IterableOnce.scala:601)`
-  - `cafesat.sat.Solver$$Lambda+0x00007de4a41f5a08` retains 16 B (<0.1% of thread retained)
-  - `scala.collection.immutable.HashSet` retains 16 B (<0.1% of thread retained)
-- `scala.collection.AbstractIterable.exists (Iterable.scala:933)`
-  - `cafesat.sat.Solver$$Lambda+0x00007de4a41f5a08` retains 16 B (<0.1% of thread retained)
-  - `scala.collection.immutable.HashSet` retains 16 B (<0.1% of thread retained)
 - `cafesat.sat.Solver.$anonfun$initClauses$1 (Solver.scala:124)`
   - `scala.runtime.ObjectRef` retains 962.1 KB (3.2% of thread retained)
-  - `scala.collection.immutable.HashSet` retains 16 B (<0.1% of thread retained)
 - `scala.collection.immutable.List.foreach (List.scala:333)`
   - `scala.collection.immutable.$colon$colon` retains 3.2 MB (10.9% of thread retained)
-  - `cafesat.sat.Solver$$Lambda+0x00007de4a41f7bd0` retains 24 B (<0.1% of thread retained)
 - `cafesat.sat.Solver.initClauses (Solver.scala:115)`
   - `cafesat.sat.Solver` retains 4.6 MB (15.5% of thread retained)
   - `scala.collection.immutable.$colon$colon` retains 962.2 KB (3.2% of thread retained)
   - `scala.runtime.ObjectRef` retains 962.1 KB (3.2% of thread retained)
 - `cafesat.sat.Solver.solve (Solver.scala:147)`
   - `cafesat.sat.Solver` retains 4.6 MB (15.5% of thread retained)
-  - `cafesat.sat.Literal[]` retains 16 B (<0.1% of thread retained)
-  - `scala.collection.immutable.Nil$` retains 16 B (<0.1% of thread retained)
 - `cafesat.api.Solver$.solveForSatisfiability (Solver.scala:84)`
   - `cafesat.asts.core.Trees$ConnectiveApplication` retains 208.8 KB (0.7% of thread retained)
-  - `cafesat.api.Formulas$Formula` retains 16 B (<0.1% of thread retained)
-  - `cafesat.api.Solver$` retains 16 B (<0.1% of thread retained)
 
 <a id="thread-2"></a>
 
-### Thread 2 "Reference Handler" (java/lang/ref/Reference$ReferenceHandler)
+### Thread 2 "Reference Handler" (java.lang.ref.Reference$ReferenceHandler)
 
 _Local roots: 0._
 
@@ -6365,7 +6362,7 @@ _Local roots: 0._
 
 <a id="thread-3"></a>
 
-### Thread 3 "Finalizer" (java/lang/ref/Finalizer$FinalizerThread)
+### Thread 3 "Finalizer" (java.lang.ref.Finalizer$FinalizerThread)
 
 _Local roots: 7._
 
@@ -6377,25 +6374,17 @@ _Local roots: 7._
 | `java.lang.ref.NativeReferenceQueue$Lock` |    ×3 |    16 B |     16 B |
 | `java.lang.System$2`                      |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 200 B retained heap._
-
+- `java.lang.Object.wait0 (Native Method)`
 - `java.lang.Object.wait (Object.java:366)`
-  - `java.lang.ref.NativeReferenceQueue$Lock` retains 16 B (<0.1% of thread retained)
 - `java.lang.Object.wait (Object.java:339)`
-  - `java.lang.ref.NativeReferenceQueue$Lock` retains 16 B (<0.1% of thread retained)
 - `java.lang.ref.NativeReferenceQueue.await (NativeReferenceQueue.java:48)`
-  - `java.lang.ref.NativeReferenceQueue` retains 40 B (<0.1% of thread retained)
 - `java.lang.ref.ReferenceQueue.remove0 (ReferenceQueue.java:158)`
-  - `java.lang.ref.NativeReferenceQueue` retains 40 B (<0.1% of thread retained)
 - `java.lang.ref.NativeReferenceQueue.remove (NativeReferenceQueue.java:89)`
-  - `java.lang.ref.NativeReferenceQueue` retains 40 B (<0.1% of thread retained)
-  - `java.lang.ref.NativeReferenceQueue$Lock` retains 16 B (<0.1% of thread retained)
 - `java.lang.ref.Finalizer$FinalizerThread.run (Finalizer.java:173)`
-  - `java.lang.System$2` retains 16 B (<0.1% of thread retained)
 
 <a id="thread-6"></a>
 
-### Thread 6 "Common-Cleaner" (jdk/internal/misc/InnocuousThread)
+### Thread 6 "Common-Cleaner" (jdk.internal.misc.InnocuousThread)
 
 _Local roots: 12._
 
@@ -6410,28 +6399,16 @@ _Local roots: 12._
 | `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` |    ×2 |    24 B |     24 B |
 | `jdk.internal.ref.CleanerImpl`                                          |    ×3 |    24 B |     24 B |
 
-_Frame percentages are of this thread's 160 B retained heap._
-
+- `jdk.internal.misc.Unsafe.park (Native Method)`
 - `java.util.concurrent.locks.LockSupport.parkNanos (LockSupport.java:269)`
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` retains 24 B (<0.1% of thread retained)
 - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await (AbstractQueuedSynchronizer.java:1886)`
-  - `java.util.concurrent.TimeUnit` retains 80 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode` retains 32 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` retains 24 B (<0.1% of thread retained)
 - `java.lang.ref.ReferenceQueue.await (ReferenceQueue.java:71)`
-  - `java.lang.ref.ReferenceQueue` retains 48 B (<0.1% of thread retained)
 - `java.lang.ref.ReferenceQueue.remove0 (ReferenceQueue.java:143)`
-  - `java.lang.ref.ReferenceQueue` retains 48 B (<0.1% of thread retained)
 - `java.lang.ref.ReferenceQueue.remove (ReferenceQueue.java:218)`
-  - `java.lang.ref.ReferenceQueue` retains 48 B (<0.1% of thread retained)
 - `jdk.internal.ref.CleanerImpl.run (CleanerImpl.java:140)`
-  - `jdk.internal.ref.CleanerImpl` retains 24 B (<0.1% of thread retained)
 - `java.lang.Thread.runWith (Thread.java:1596)`
-  - `java.lang.Class` retains 128 B (<0.1% of thread retained)
-  - `jdk.internal.ref.CleanerImpl` retains 24 B (<0.1% of thread retained)
 - `java.lang.Thread.run (Thread.java:1583)`
-  - `java.lang.Class` retains 128 B (<0.1% of thread retained)
-  - `jdk.internal.ref.CleanerImpl` retains 24 B (<0.1% of thread retained)
+- `jdk.internal.misc.InnocuousThread.run (InnocuousThread.java:186)`
 
 ## ThreadLocal Analysis
 
@@ -6445,15 +6422,15 @@ _Values stored in thread-local slots, grouped by value class. Stale entries have
 
 ## Top Components
 
-_Retained heap grouped by class loader (component). `% Heap` is retained as a share of total shallow heap (may exceed 100% — retained sets overlap). `% Retained` is retained as a share of the sum of all histogram-retained sizes (always ≤ 100%)._
+_Retained heap grouped by class loader (component): what would be freed if all objects of the loader's classes were collected (nested objects counted once). `% Heap` is its share of the total heap; components can overlap, so the column need not sum to 100%. `% Retained` is its share of the sum over all components._
 
-| Component                                              | Retained | % Heap | % Retained | Top Classes                                                                                                                                                                                                                                   |                  |
-| ------------------------------------------------------ | -------: | -----: | ---------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| `java/net/URLClassLoader`                              |  62.3 MB | 209.0% |      49.1% | `scala.collection.immutable.$colon$colon` (8.6 MB), `scala.collection.immutable.BitmapIndexedSetNode` (8.4 MB), `scala.collection.immutable.HashSet` (8.0 MB), `cafesat.sat.Literal` (4.8 MB), `cafesat.sat.Solver` (4.6 MB)                  | ████████████████ |
-| `<boot>`                                               |  61.7 MB | 207.1% |      48.7% | `java.lang.Thread` (22.9 MB), `java.lang.Object[]` (11.4 MB), `java.lang.Class` (3.5 MB), `int[]` (2.6 MB), `java.lang.Object` (2.0 MB)                                                                                                       | ███████████████▊ |
-| `java/net/URLClassLoader`                              |   2.6 MB |   8.8% |       2.1% | `scala.runtime.LazyVals$` (2.5 MB), `org.renaissance.harness.ConfigParser$$anon$1` (13.0 KB), `scala.math.BigInt$` (8.2 KB), `scala.math.BigInt[]` (8.0 KB), `scopt.ORunner$` (7.9 KB)                                                        | ▋                |
-| `jdk/internal/loader/ClassLoaders$AppClassLoader`      | 235.5 KB |   0.8% |       0.2% | `org.renaissance.core.ModuleLoader` (149.8 KB), `org.renaissance.core.BenchmarkSuite` (77.0 KB), `org.renaissance.core.BenchmarkDescriptor` (2.3 KB), `org.renaissance.core.Launcher` (1.6 KB), `org.renaissance.core.ResourceUtils` (1.2 KB) | ▏                |
-| `jdk/internal/loader/ClassLoaders$PlatformClassLoader` |   7.4 KB |  <0.1% |      <0.1% | `sun.util.resources.cldr.provider.CLDRLocaleDataMetaInfo` (7.4 KB)                                                                                                                                                                            | ▏                |
+| Component                                              | Retained | % Heap | % Retained | Top Classes                                                                                                                                                                                                                                                                                 |                  |
+| ------------------------------------------------------ | -------: | -----: | ---------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `<boot>`                                               |  29.8 MB | 100.0% |      56.7% | `java.lang.Thread` (22.9 MB), `java.lang.Object[]` (11.4 MB), `java.lang.Class` (3.5 MB), `int[]` (2.6 MB), `java.lang.Object` (2.0 MB)                                                                                                                                                     | ████████████████ |
+| `java/net/URLClassLoader`                              |  22.6 MB |  75.7% |      43.0% | `scala.collection.immutable.$colon$colon` (8.6 MB), `scala.collection.immutable.BitmapIndexedSetNode` (8.4 MB), `scala.collection.immutable.HashSet` (8.0 MB), `cafesat.sat.Literal` (4.8 MB), `cafesat.sat.Solver` (4.6 MB)                                                                | ████████████     |
+| `jdk/internal/loader/ClassLoaders$AppClassLoader`      | 150.4 KB |   0.5% |       0.3% | `org.renaissance.core.ModuleLoader` (149.8 KB), `org.renaissance.core.BenchmarkSuite` (77.0 KB), `org.renaissance.core.BenchmarkDescriptor` (2.3 KB), `org.renaissance.core.BenchmarkDescriptor$Configuration` (704 B), `org.renaissance.core.BenchmarkSuite$SuiteBenchmarkContext` (280 B) | ▏                |
+| `java/net/URLClassLoader`                              |  20.6 KB |   0.1% |      <0.1% | `scala.runtime.LazyVals$` (2.5 MB), `org.renaissance.harness.ConfigParser$$anon$1` (13.0 KB), `scala.math.BigInt$` (8.2 KB), `scala.math.BigInt[]` (8.0 KB), `scopt.ORunner$` (7.9 KB)                                                                                                      | ▏                |
+| `jdk/internal/loader/ClassLoaders$PlatformClassLoader` |     16 B |  <0.1% |      <0.1% | `sun.util.resources.cldr.provider.CLDRLocaleDataMetaInfo` (7.4 KB)                                                                                                                                                                                                                          | ▏                |
 
 ## Arrays by Size
 
@@ -6718,29 +6695,13 @@ _Memory tied up in avoidable objects — duplicate strings, duplicate primitive 
 
 _Combined ranking of `Class#field` references and stack-frame locals by retained heap. Retained totals can exceed heap size for linked structures (e.g. `List#next`) where each node retains its entire tail — treat as relative, not additive._
 
-| Name                                                                          | Kind        | Retained |
-| ----------------------------------------------------------------------------- | ----------- | -------: |
-| cafesat.sat.Solver#initClauses()                                              | Stack Frame |   6.5 MB |
-| cafesat.sat.Solver#solve()                                                    | Stack Frame |   4.6 MB |
-| scala.collection.immutable.List#foreach()                                     | Stack Frame |   3.2 MB |
-| cafesat.sat.Solver#$anonfun$initClauses$1()                                   | Stack Frame | 962.2 KB |
-| cafesat.api.Solver$#solveForSatisfiability()                                  | Stack Frame | 208.8 KB |
-| scala.collection.IterableOnceOps#exists()                                     | Stack Frame |    176 B |
-| scala.collection.IterableOnceOps#count()                                      | Stack Frame |    160 B |
-| java.lang.Thread#run()                                                        | Stack Frame |    152 B |
-| java.lang.Thread#runWith()                                                    | Stack Frame |    152 B |
-| java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject#await() | Stack Frame |    136 B |
-| java.lang.ref.ReferenceQueue#remove0()                                        | Stack Frame |     88 B |
-| java.lang.ref.NativeReferenceQueue#remove()                                   | Stack Frame |     56 B |
-| java.lang.ref.ReferenceQueue#await()                                          | Stack Frame |     48 B |
-| java.lang.ref.ReferenceQueue#remove()                                         | Stack Frame |     48 B |
-| java.lang.ref.NativeReferenceQueue#await()                                    | Stack Frame |     40 B |
-| java.lang.Object#wait()                                                       | Stack Frame |     32 B |
-| scala.collection.AbstractIterable#exists()                                    | Stack Frame |     32 B |
-| scala.collection.IterableOnceOps#exists$()                                    | Stack Frame |     32 B |
-| java.util.concurrent.locks.LockSupport#parkNanos()                            | Stack Frame |     24 B |
-| jdk.internal.ref.CleanerImpl#run()                                            | Stack Frame |     24 B |
-| java.lang.ref.Finalizer$FinalizerThread#run()                                 | Stack Frame |     16 B |
+| Name                                         | Kind        | Retained |
+| -------------------------------------------- | ----------- | -------: |
+| cafesat.sat.Solver#initClauses()             | Stack Frame |   6.5 MB |
+| cafesat.sat.Solver#solve()                   | Stack Frame |   4.6 MB |
+| scala.collection.immutable.List#foreach()    | Stack Frame |   3.2 MB |
+| cafesat.sat.Solver#$anonfun$initClauses$1()  | Stack Frame | 962.1 KB |
+| cafesat.api.Solver$#solveForSatisfiability() | Stack Frame | 208.8 KB |
 
 ## Reference Chains
 
@@ -7034,84 +6995,20 @@ _Top garbage-root subtrees by retained heap — unreachable objects with no reac
 6. **int[]** — 2.4 KB (1 object in subtree) ▏               
 
 7. **java.lang.ref.SoftReference** — 1.6 KB (36 objects in subtree) ▏               
-   └─ java.lang.Class$ReflectionData — 1.6 KB ▏               
-       └─ java.lang.reflect.Field[] — 1.5 KB ▏               
-           ├─ java.lang.reflect.Field — 136 B ▏               
-           │   └─ java.lang.String — 64 B ▏               
-           │       └─ byte[] — 40 B ▏               
-           ├─ java.lang.reflect.Field — 128 B ▏               
-           │   └─ java.lang.String — 56 B ▏               
-           │       └─ byte[] — 32 B ▏               
-           ├─ java.lang.reflect.Field — 128 B ▏               
-           │   └─ java.lang.String — 56 B ▏               
-           │       └─ byte[] — 32 B ▏               
-           ├─ java.lang.reflect.Field — 128 B ▏               
-           │   └─ java.lang.String — 56 B ▏               
-           │       └─ byte[] — 32 B ▏               
-           ├─ java.lang.reflect.Field — 128 B ▏               
-           │   └─ java.lang.String — 56 B ▏               
-           │       └─ byte[] — 32 B ▏               
-           ├─ java.lang.reflect.Field — 128 B ▏               
-           │   └─ java.lang.String — 56 B ▏               
-           │       └─ byte[] — 32 B ▏               
-           ├─ java.lang.reflect.Field — 128 B ▏               
-           │   └─ java.lang.String — 56 B ▏               
-           │       └─ byte[] — 32 B ▏               
-           └─ java.lang.reflect.Field — 120 B ▏               
-               └─ java.lang.String — 48 B ▏               
-                   └─ byte[] — 24 B ▏               
 
 8. **int[]** — 1.6 KB (1 object in subtree) ▏               
 
 9. **java.lang.ref.SoftReference** — 1.1 KB (26 objects in subtree) ▏               
-   └─ java.lang.Class$ReflectionData — 1.1 KB ▏               
-       └─ java.lang.reflect.Field[] — 1016 B ▏               
-           ├─ java.lang.reflect.Field — 200 B ▏               
-           │   ├─ java.lang.String — 80 B ▏               
-           │   │   └─ byte[] — 56 B ▏               
-           │   └─ java.lang.String — 48 B ▏               
-           │       └─ byte[] — 24 B ▏               
-           ├─ java.lang.reflect.Field — 176 B ▏               
-           │   ├─ java.lang.String — 56 B ▏               
-           │   │   └─ byte[] — 32 B ▏               
-           │   └─ java.lang.String — 48 B ▏               
-           │       └─ byte[] — 24 B ▏               
-           ├─ java.lang.reflect.Field — 136 B ▏               
-           │   └─ java.lang.String — 64 B ▏               
-           │       └─ byte[] — 40 B ▏               
-           ├─ java.lang.reflect.Field — 136 B ▏               
-           │   └─ java.lang.String — 64 B ▏               
-           │       └─ byte[] — 40 B ▏               
-           ├─ java.lang.reflect.Field — 128 B ▏               
-           │   └─ java.lang.String — 56 B ▏               
-           │       └─ byte[] — 32 B ▏               
-           ├─ java.lang.reflect.Field — 120 B ▏               
-           │   └─ java.lang.String — 48 B ▏               
-           │       └─ byte[] — 24 B ▏               
-           └─ java.lang.reflect.Field — 72 B ▏               
 
 10. **java.lang.ref.SoftReference** — 912 B (19 objects in subtree) ▏               
-   └─ java.lang.Class$ReflectionData — 872 B ▏               
-       ├─ java.lang.reflect.Method[] — 544 B ▏               
-       │   ├─ java.lang.reflect.Method — 304 B ▏               
-       │   │   ├─ java.lang.String — 120 B ▏               
-       │   │   │   └─ byte[] — 96 B ▏               
-       │   │   ├─ java.lang.String — 72 B ▏               
-       │   │   │   └─ byte[] — 48 B ▏               
-       │   │   └─ java.lang.Class[] — 24 B ▏               
-       │   └─ java.lang.reflect.Method — 216 B ▏               
-       │       └─ java.lang.String — 128 B ▏               
-       │           └─ byte[] — 104 B ▏               
-       └─ java.lang.reflect.Constructor[] — 264 B ▏               
-           └─ java.lang.reflect.Constructor — 240 B ▏               
-               └─ jdk.internal.reflect.DirectConstructorHandleAccessor — 168 B ▏               
-                   └─ java.lang.invoke.DirectMethodHandle$Constructor — 144 B ▏               
+
+_Subtrees expanded for the top 5 roots only; the HTML report and JSON carry all of them._
 
 ## Allocation Sites
 
 _Objects grouped by the stack trace that allocated them — shows where heap was created, not necessarily what is keeping it alive. Only available when the dump was captured with the HPROF agent (JDK 8 and earlier). Each site is a candidate to allocate less by pooling, caching, or deferring construction._
 
-_Allocation-site records are present but contain no per-frame data. The HPROF agent must be invoked with `depth=8` or higher to record method-level allocation stacks: `-agentlib:hprof=heap=dump,depth=8`._
+_Allocation tracking not captured. This requires the HPROF agent (`-agentlib:hprof=heap=dump,depth=8`), which was removed in JDK 9. Standard `jmap`/`jcmd` dumps do not include per-site allocation stacks._
 
 ## Retention Concentration
 

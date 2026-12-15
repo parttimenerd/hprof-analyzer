@@ -84,6 +84,10 @@ const IMMEDIATE_DOMINATORS_CAP: usize = 30;
 /// the V5 two-sided sankey. 20k covers ~10 dominator pairs per class for heaps
 /// with up to ~2000 significant classes, enabling the full pivot navigation.
 const IMDOM_PAIRS_CAP: usize = 20_000;
+/// Pairs always kept (largest first) before the significance filter applies.
+const IMDOM_PAIRS_ALWAYS: usize = 2_000;
+/// Later pairs need at least `total_heap / this` bytes (0.001% of the heap).
+const IMDOM_PAIRS_MIN_HEAP_FRACTION: u64 = 100_000;
 /// Cap on the TOTAL number of nodes emitted across a group suspect's merged
 /// shortest-paths-to-GC-roots prefix tree. Once reached, existing matching
 /// nodes keep accumulating counts/retained (so totals stay meaningful) but no
@@ -538,11 +542,121 @@ fn build_type_ref_graph(g: &Graph) -> Vec<TypeEdge> {
     edges
 }
 
+/// Preference order when one object is a GC root of several types: the type
+/// that best explains why it is alive comes first (lower = preferred). Thread
+/// objects and stack references name concrete code; a JNI global or sticky
+/// class root on the same object adds nothing.
+fn root_type_rank(label: &str) -> u8 {
+    match label {
+        "Thread" => 0,
+        "Java Frame" => 1,
+        "JNI Local" => 2,
+        "Native Stack" => 3,
+        "Thread Block" => 4,
+        "Busy Monitor" | "JNI Monitor" => 5,
+        "System Class" | "Sticky Class" => 6,
+        "Interned String" => 7,
+        "JNI Global" => 8,
+        _ => 9,
+    }
+}
+
+/// A stack-frame local is listed in a thread's significant frames only when it
+/// retains at least this much (the full stack is listed separately).
+const SIGNIFICANT_LOCAL_MIN_BYTES: u64 = 64 * 1024;
+/// Max locals listed per significant frame.
+const SIGNIFICANT_LOCALS_PER_FRAME: usize = 10;
+
+/// Of two GC-root type tags on the same object, the one that better explains
+/// why it is alive (see `root_type_rank`). Not `min` of the raw tag: JNI Global
+/// is tag 0x01 and Thread 0x08, so `min` labelled every thread object (which
+/// the JVM also holds through a JNI global) as "JNI Global".
+fn preferred_root_type(a: u8, b: u8) -> u8 {
+    let rank = |t: u8| root_type_rank(gc_root_type_label_opt(t).unwrap_or(""));
+    if (rank(b), b) < (rank(a), a) { b } else { a }
+}
+
+/// A histogram row for a class without instances is kept (static fields) when
+/// it retains at least this much; smaller ones are only counted.
+pub const HIST_STATIC_ONLY_MIN_RETAINED: u64 = 16 * 1024;
+
+/// Max rows in `SystemOverview.resource_handles`.
+pub const RESOURCE_HANDLES_CAP: usize = 25;
+
+/// Classify `class` (pretty name) as a resource handle, or `None`.
+///
+/// Deliberately narrow, because a substring match on "Connection"/"Statement"
+/// flagged enums, ORM metadata and APM agent classes as leaked handles:
+/// * file / socket: JDK classes only (`java.*`, `sun.*`, `jdk.*`) whose simple
+///   name is a concrete handle type;
+/// * JDBC: simple name ends in `Connection` / `Statement` / `ResultSet`
+///   (optionally `…Impl`) AND the package is JDBC-like (`jdbc`, or a pool:
+///   HikariCP, DBCP, c3p0, IBM `jcc`). That keeps driver and pool proxy
+///   classes and drops e.g. `org.apache.ibatis.mapping.MappedStatement` or a
+///   SQL parser's `TSelectSqlStatement`.
+pub fn resource_handle_kind(class: &str) -> Option<crate::report::ResourceKind> {
+    use crate::report::ResourceKind;
+    if class.ends_with("[]") {
+        return None;
+    }
+    let (pkg, simple) = class.rsplit_once('.').unwrap_or(("", class));
+    let jdk = pkg.starts_with("java.") || pkg.starts_with("sun.") || pkg.starts_with("jdk.");
+    if jdk {
+        const FILE: &[&str] = &[
+            "FileInputStream",
+            "FileOutputStream",
+            "RandomAccessFile",
+            "FileChannelImpl",
+            "FileDescriptor",
+        ];
+        if FILE.contains(&simple) {
+            return Some(ResourceKind::File);
+        }
+        if simple.ends_with("Socket")
+            || simple.ends_with("SocketImpl")
+            || simple.ends_with("SocketChannelImpl")
+            || simple == "DatagramChannelImpl"
+        {
+            return Some(ResourceKind::Socket);
+        }
+        return None;
+    }
+    let pkg_l = pkg.to_ascii_lowercase();
+    if !["jdbc", "hikari", "dbcp", "c3p0", "jcc"]
+        .iter()
+        .any(|p| pkg_l.contains(p))
+    {
+        return None;
+    }
+    let base = simple.strip_suffix("Impl").unwrap_or(simple);
+    if base.ends_with("Connection") {
+        Some(ResourceKind::JdbcConnection)
+    } else if base.ends_with("Statement") || base.ends_with("ResultSet") {
+        Some(ResourceKind::JdbcStatement)
+    } else {
+        None
+    }
+}
+
+/// Retained bytes object `o` contributes to a per-class roll-up (holder
+/// tables, dominator pairs): 0 when a dominator ancestor has the same class,
+/// because `o`'s bytes are already inside that ancestor's retained size.
+/// Same rule as the class histogram, so a class's roll-ups never exceed its
+/// histogram retained size (or the heap). Without it a linked chain counts
+/// every node's whole tail again (observed: 25 GB "retained" on a 21 GB heap).
+fn class_rollup_retained(g: &Graph, o: usize) -> u64 {
+    if g.has_same_class_ancestor.contains(o) {
+        0
+    } else {
+        g.retained[o]
+    }
+}
+
 /// Compute all report aggregates from the graph.
 ///
 /// Ordering mirrors the previous three separate render calls so callers keep
 /// the same free-as-you-go RSS discipline: the system-overview group is
-/// computed first (the only reader of `has_same_class_ancestor`), then the
+/// computed first (main reader of `has_same_class_ancestor`), then the
 /// leak-suspect group (the only reader of `dc_offsets`/`dc_targets`), then top
 /// consumers. Takes `dc_offsets` and `dc_targets` by value so it can free them
 /// (~4 GB on large dumps) immediately after their last use (before the remaining
@@ -677,7 +791,7 @@ pub fn build_model(
     let threads = build_thread_overview(g, overview.total_shallow);
     t_bm!("thread_overview");
     crate::trace::probe("build_model: after thread_overview aggregates");
-    let top_components = build_top_components(&overview);
+    let top_components = build_top_components(&overview, &g.loader_retained);
     t_bm!("top_components");
     crate::trace::probe("build_model: after top_components aggregates");
     crate::trace::probe("build_model: after drop(dc+cap) — before type_ref/references/collections");
@@ -973,12 +1087,12 @@ fn build_nio_buffer_owners(g: &Graph, root_path_max_depth: usize) -> Vec<NioBuff
     let vroot = n as u32;
     let undef = u32::MAX;
 
-    // Build root_type_of: dense_idx → root type byte (lower = more specific).
+    // Build root_type_of: dense_idx → its most explanatory root type.
     let mut root_type_of: std::collections::HashMap<u32, u8> = std::collections::HashMap::new();
     for (idx, &ty) in g.gc_root_indices.iter().zip(g.gc_root_types.iter()) {
         root_type_of
             .entry(*idx)
-            .and_modify(|e| *e = (*e).min(ty))
+            .and_modify(|e| *e = preferred_root_type(*e, ty))
             .or_insert(ty);
     }
 
@@ -1982,15 +2096,19 @@ const COMPONENT_TOP_CLASSES: usize = 5;
 /// Eclipse-MAT-style "Top Components": group the class histogram by class loader
 /// (component) and sum retained heap; report the top components with their top
 /// classes. A bounded fold over `overview.histogram` (rows <= #loaders), so
-/// RSS-safe. `pct` is against the total reachable heap (total_shallow) — NOT the
-/// sum of per-class retained, which double-counts class objects and can inflate
-/// the denominator ~3.5× (the caption in render_md explicitly documents that
-/// component percentages can exceed 100%).
-fn build_top_components(overview: &SystemOverview) -> TopComponents {
+/// RSS-safe. A component's retained size comes from `loader_retained` (computed
+/// in the retained-size DFS, nested objects of one loader counted once), so it
+/// never exceeds the heap and `pct` (against total_shallow) stays <= 100%.
+/// Summing per-class retained instead would double-count every object nested
+/// under another object of the same loader (observed: 658% on a 34 GB dump).
+/// Falls back to that per-class sum only when `loader_retained` is empty.
+fn build_top_components(
+    overview: &SystemOverview,
+    loader_retained: &crate::retained::LoaderRetained,
+) -> TopComponents {
     use std::collections::HashMap;
 
     let total_shallow = overview.total_shallow;
-    let total_hist_retained: u64 = overview.histogram.iter().map(|r| r.retained).sum();
 
     struct Acc {
         label: String,
@@ -2016,8 +2134,11 @@ fn build_top_components(overview: &SystemOverview) -> TopComponents {
     }
 
     let mut components: Vec<Component> = by_loader
-        .into_values()
-        .map(|mut acc| {
+        .into_iter()
+        .map(|(loader_id, mut acc)| {
+            if let Some(&r) = loader_retained.get(&loader_id) {
+                acc.retained = r;
+            }
             // Top classes within the component, retained desc (tie-break name asc).
             acc.classes.sort_by(|a, b| {
                 b.retained
@@ -2030,16 +2151,11 @@ fn build_top_components(overview: &SystemOverview) -> TopComponents {
             } else {
                 0.0
             };
-            let pct_of_retained = if total_hist_retained > 0 {
-                acc.retained as f64 / total_hist_retained as f64 * 100.0
-            } else {
-                0.0
-            };
             Component {
                 loader_label: acc.label,
                 retained: acc.retained,
                 pct,
-                pct_of_retained,
+                pct_of_retained: 0.0, // filled below, once all components are known
                 top_classes: acc.classes,
             }
         })
@@ -2057,6 +2173,14 @@ fn build_top_components(overview: &SystemOverview) -> TopComponents {
                 ak.cmp(&bk)
             })
     });
+    let total_component_retained: u64 = components.iter().map(|c| c.retained).sum();
+    for c in &mut components {
+        c.pct_of_retained = if total_component_retained > 0 {
+            c.retained as f64 / total_component_retained as f64 * 100.0
+        } else {
+            0.0
+        };
+    }
     components.truncate(TOP_COMPONENTS);
     TopComponents { components }
 }
@@ -2171,7 +2295,7 @@ fn build_dominator_analysis(
                 for &c in kids {
                     let cu = c as usize;
                     let cu_sh = g.shallow[cu] as u64;
-                    let cu_ret = g.retained[cu];
+                    let cu_ret = class_rollup_retained(g, cu);
                     let cci_raw = g.class_idx[cu] as usize;
                     de.domd_count += 1;
                     de.domd_shallow += cu_sh;
@@ -2251,7 +2375,7 @@ fn build_dominator_analysis(
             }
             let cci = remap[cci_raw] as usize;
             let cu_sh = g.shallow[ku] as u64;
-            let cu_ret = g.retained[ku];
+            let cu_ret = class_rollup_retained(g, ku);
             gc_root_dom.domd_count += 1;
             gc_root_dom.domd_shallow += cu_sh;
             let key = ((gc_root_sentinel as u64) << 32) | (cci as u64);
@@ -2359,7 +2483,17 @@ fn build_dominator_analysis(
             .then(a.dominated_class.cmp(&b.dominated_class))
     });
     let pairs_total_count = pairs_vec.len() as u64;
-    let pairs_truncated = pairs_vec.len() > IMDOM_PAIRS_CAP;
+    // Beyond the first IMDOM_PAIRS_ALWAYS rows keep only pairs that account
+    // for a noticeable share of the heap: the long tail of KB-sized pairs was
+    // most of the 20k rows (and of the report size) but never worth a pivot.
+    let min_bytes = total_shallow / IMDOM_PAIRS_MIN_HEAP_FRACTION;
+    let mut kept = 0usize;
+    pairs_vec.retain(|p| {
+        kept += 1;
+        kept <= IMDOM_PAIRS_ALWAYS || p.dominated_retained.max(p.dominated_shallow) >= min_bytes
+    });
+    let pairs_truncated =
+        pairs_vec.len() as u64 != pairs_total_count || pairs_vec.len() > IMDOM_PAIRS_CAP;
     pairs_vec.truncate(IMDOM_PAIRS_CAP);
     let immediate_dominators = ImmediateDominators {
         rows,
@@ -2494,7 +2628,15 @@ impl<'g> AllocAgg<'g> {
         e.2 += self.g.retained[i];
     }
 
-    pub fn finish(self) -> AllocSites {
+    pub fn finish(mut self) -> AllocSites {
+        // A trace without frames says "allocated somewhere" for every object it
+        // covers (HotSpot attaches one dummy frameless trace to every object
+        // when allocation tracking is off). It is no information: drop it, and
+        // report "no traces" when nothing else is left.
+        if let Some(frames) = self.g.alloc_frames_by_serial.as_ref() {
+            self.agg
+                .retain(|serial, _| frames.get(serial).is_some_and(|f| !f.is_empty()));
+        }
         if self.agg.is_empty() {
             return AllocSites {
                 traces_present: false,
@@ -2540,6 +2682,15 @@ impl<'g> AllocAgg<'g> {
     }
 }
 
+/// True when at least one allocation stack trace in the dump has frames.
+/// When false, alloc-site aggregation cannot produce anything useful and the
+/// per-object serial stream (one pass over all objects) can be skipped.
+pub fn alloc_traces_have_frames(g: &Graph) -> bool {
+    g.alloc_frames_by_serial
+        .as_ref()
+        .is_some_and(|m| m.values().any(|f| !f.is_empty()))
+}
+
 /// Core alloc-site aggregation, parameterised by the per-object serial source
 /// (`serials` yields one serial per object index, in index order). This lets the
 /// caller feed serials either from the dense `g.alloc_stack_serial` Vec or by
@@ -2571,7 +2722,7 @@ pub(crate) fn build_thread_overview(g: &Graph, total_shallow: u64) -> ThreadOver
                 g.class_idx
                     .get(t.thread_obj_idx as usize)
                     .and_then(|&ci| g.class_names.get(ci as usize))
-                    .cloned()
+                    .map(|s| pretty_class_name(s))
             };
             let local_objects = Some(
                 g.thread_local_samples
@@ -2759,6 +2910,13 @@ fn build_significant_frames(
                 .cmp(&a.retained)
                 .then(a.display_class.cmp(&b.display_class))
         });
+        // "Significant": small locals (a 40 B String) say nothing about where
+        // memory goes and made this the bulk of the thread section.
+        locals_out.retain(|l| l.retained >= SIGNIFICANT_LOCAL_MIN_BYTES);
+        locals_out.truncate(SIGNIFICANT_LOCALS_PER_FRAME);
+        if locals_out.is_empty() {
+            continue;
+        }
         frames_out.push(SignificantFrame {
             frame,
             locals: locals_out,
@@ -3286,7 +3444,7 @@ fn build_system_overview(
         for (idx, &ty) in g.gc_root_indices.iter().zip(g.gc_root_types.iter()) {
             root_type_of
                 .entry(*idx)
-                .and_modify(|e| *e = (*e).min(ty))
+                .and_modify(|e| *e = preferred_root_type(*e, ty))
                 .or_insert(ty);
         }
 
@@ -3436,7 +3594,13 @@ fn build_system_overview(
                 }
             })
             .collect();
-        rows.sort_unstable_by_key(|r| std::cmp::Reverse(r.shallow));
+        // Ties broken by name: `by_cat` is a HashMap, so equal-shallow
+        // categories otherwise came out in a different order on every run.
+        rows.sort_unstable_by(|a, b| {
+            b.shallow
+                .cmp(&a.shallow)
+                .then_with(|| a.category.cmp(&b.category))
+        });
         rows
     };
 
@@ -3597,10 +3761,13 @@ fn build_system_overview(
                     total_retained: 0,
                     per_loader: HashMap::new(),
                 });
-            let label = row
-                .loader_label
-                .clone()
-                .unwrap_or_else(|| format!("loader@{:#x}", row.loader_id));
+            // Duplicate classes come from distinct loaders that often share a
+            // loader class name: keep the id so the rows can be told apart.
+            let label = match &row.loader_label {
+                Some(l) if row.loader_id != 0 => format!("{l} @ {:#x}", row.loader_id),
+                Some(l) => l.clone(),
+                None => format!("loader@{:#x}", row.loader_id),
+            };
             if d.loader_ids.insert(row.loader_id) && d.loaders.len() < LOADER_CAP {
                 d.loaders.push(label.clone());
             }
@@ -3686,8 +3853,26 @@ fn build_system_overview(
         // by_type: root_type_label → (count, retained, HashMap<class_name → (count, retained)>)
         type ByTypeMap = HashMap<String, (u64, u64, HashMap<String, (u64, u64)>)>;
         let mut by_type: ByTypeMap = HashMap::new();
+        // An object can be rooted several times (a thread object is usually
+        // also a JNI global). Counting it under every type made the rows
+        // overlap and named "JNI Global" as holding 85% of a heap that was
+        // really held by thread objects. Attribute each object to its single
+        // most explanatory root type instead (see `root_type_rank`).
+        let mut best: HashMap<u32, (u8, &'static str)> = HashMap::new();
         for (&idx, &ty) in g.gc_root_indices.iter().zip(g.gc_root_types.iter()) {
             if let Some(label) = gc_root_type_label_opt(ty) {
+                let rank = root_type_rank(label);
+                let e = best.entry(idx).or_insert((rank, label));
+                if rank < e.0 {
+                    *e = (rank, label);
+                }
+            }
+        }
+        let mut best: Vec<(u32, &'static str)> =
+            best.into_iter().map(|(i, (_, l))| (i, l)).collect();
+        best.sort_unstable_by_key(|&(i, _)| i);
+        for (idx, label) in best {
+            {
                 let i = idx as usize;
                 let retained = g.retained.get(i).copied().unwrap_or(0);
                 let cls = class_display(g, i);
@@ -3740,6 +3925,43 @@ fn build_system_overview(
         None
     };
 
+    // Drop loaded-but-never-instantiated classes that retain (almost) nothing
+    // from the published histogram — after the loader rollup and duplicate-
+    // class folds above, which need every row. A class without instances can
+    // still retain a lot through its static fields (419 MB for one class on a
+    // 34 GB dump), so those rows stay; the dropped tail (~100k rows there,
+    // 15 MB in total) is summarised by count and retained bytes.
+    let (mut classes_without_instances, mut classes_without_instances_retained) = (0u64, 0u64);
+    histogram.retain(|r| {
+        let keep = r.instances > 0 || r.retained >= HIST_STATIC_ONLY_MIN_RETAINED;
+        if !keep {
+            classes_without_instances += 1;
+            classes_without_instances_retained += r.retained;
+        }
+        keep
+    });
+    let (resource_handles, resource_handles_more) = {
+        let mut rows: Vec<crate::report::ResourceHandleRow> = histogram
+            .iter()
+            .filter_map(|h| {
+                resource_handle_kind(&h.pretty_class).map(|kind| crate::report::ResourceHandleRow {
+                    pretty_class: h.pretty_class.clone(),
+                    kind,
+                    instances: h.instances,
+                    shallow: h.shallow,
+                    retained: h.retained,
+                })
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            b.instances
+                .cmp(&a.instances)
+                .then_with(|| a.pretty_class.cmp(&b.pretty_class))
+        });
+        let more = rows.len().saturating_sub(RESOURCE_HANDLES_CAP) as u64;
+        rows.truncate(RESOURCE_HANDLES_CAP);
+        (rows, more)
+    };
     let overview = SystemOverview {
         source_name: g.source_name.clone(),
         file_path: g.file_path.clone(),
@@ -3778,6 +4000,10 @@ fn build_system_overview(
         unreachable_histogram,
         histogram,
         histogram_truncated_to: None,
+        classes_without_instances,
+        classes_without_instances_retained,
+        resource_handles,
+        resource_handles_more,
         system_properties: g
             .system_properties
             .iter()
@@ -4031,7 +4257,7 @@ pub(crate) fn build_leak_suspects(
     for (idx, &ty) in g.gc_root_indices.iter().zip(g.gc_root_types.iter()) {
         root_type_of
             .entry(*idx)
-            .and_modify(|e| *e = (*e).min(ty))
+            .and_modify(|e| *e = preferred_root_type(*e, ty))
             .or_insert(ty);
     }
 
@@ -5471,7 +5697,7 @@ fn build_top_consumers(
             if par == vroot {
                 let e = &mut gc_root_accum[rank];
                 e.0 += 1;
-                e.1 += g.retained[obj];
+                e.1 += class_rollup_retained(g, obj);
                 continue;
             }
             if par as usize >= n {
@@ -5483,7 +5709,7 @@ fn build_top_consumers(
             }
             let e = level1_accum[rank].entry(par_ci).or_insert((0, 0));
             e.0 += 1;
-            e.1 += g.retained[obj];
+            e.1 += class_rollup_retained(g, obj);
         }
         t_tc!("holder_pass1");
 
@@ -5523,7 +5749,7 @@ fn build_top_consumers(
             }
             let e = level2_accum[ci].entry(par_ci).or_insert((0, 0));
             e.0 += 1;
-            e.1 += g.retained[obj];
+            e.1 += class_rollup_retained(g, obj);
         }
         t_tc!("holder_pass2");
 
@@ -5564,7 +5790,7 @@ fn build_top_consumers(
                 }
                 let e = level3_accum[ci].entry(par_ci).or_insert((0, 0));
                 e.0 += 1;
-                e.1 += g.retained[obj];
+                e.1 += class_rollup_retained(g, obj);
             }
         }
         t_tc!("holder_pass3");
@@ -5628,45 +5854,55 @@ fn build_top_consumers(
                 // are NOT already direct (level-1) holders. via_class records
                 // the intermediate path from direct dominator toward the target.
                 //
-                // multi_hop[upstream_hci] = (total_count, total_retained, via_path)
+                // multi_hop[(upstream_hci, via_path)] = (total_count, total_retained)
                 // via_path is ordered: [direct_l1_holder, ..., direct_l2_holder]
                 // i.e. for a 2-hop chain A→B→Target: via=[B]
                 //      for a 3-hop chain A→B→C→Target: via=[C, B]  (innermost first)
-                let mut multi_hop: std::collections::HashMap<usize, (u64, u64, Vec<String>, u64)> =
+                // One row per (upstream class, path): summing an upstream class
+                // over several paths while showing only one `via` made rows
+                // like "A via B" exceed what B itself holds.
+                let mut multi_hop: std::collections::HashMap<(usize, Vec<usize>), (u64, u64)> =
                     std::collections::HashMap::new();
+                // Target bytes held through each direct holder class. A path
+                // A → B → Target can carry at most what B holds of the target;
+                // level2/level3 tallies are B's (or C's) OWN retained size,
+                // which also covers everything else B holds. Without this cap
+                // the multi-hop rows reported up to ~2× the class's retained.
+                let direct_ret: std::collections::HashMap<usize, u64> =
+                    v.iter().map(|&(hci, _, ret)| (hci, ret)).collect();
 
                 // 2-hop: level-2 holders of level-1 holders
+                let mut two_hop_hcis: std::collections::HashSet<usize> =
+                    std::collections::HashSet::new();
                 for &(hci, ..) in &v {
                     if hci >= class_count {
                         continue;
                     }
+                    let cap = direct_ret.get(&hci).copied().unwrap_or(0);
                     for (&hci2, &(cnt2, ret2)) in &level2_accum[hci] {
                         if level1_hcis.contains(&hci2) || hci2 >= g.class_names.len() {
                             continue;
                         }
-                        let via = vec![pretty_class_name(&g.class_names[hci])];
-                        let e = multi_hop.entry(hci2).or_insert((0, 0, via.clone(), 0));
+                        two_hop_hcis.insert(hci2);
+                        let e = multi_hop.entry((hci2, vec![hci])).or_insert((0, 0));
                         e.0 += cnt2;
-                        e.1 += ret2;
-                        if ret2 > e.3 {
-                            e.2 = via;
-                            e.3 = ret2;
-                        }
+                        e.1 += ret2.min(cap);
                     }
                 }
 
                 // 3-hop: level-3 holders of level-2 holders (that weren't
                 // already surfaced as direct or 2-hop holders)
-                let two_hop_hcis: std::collections::HashSet<usize> =
-                    multi_hop.keys().copied().collect();
                 for &(hci, ..) in &v {
                     if hci >= class_count {
                         continue;
                     }
-                    for &hci2 in level2_accum[hci].keys() {
+                    let cap1 = direct_ret.get(&hci).copied().unwrap_or(0);
+                    for (&hci2, &(_, ret2)) in &level2_accum[hci] {
                         if hci2 >= class_count {
                             continue;
                         }
+                        // A → C → B → Target carries at most what C → B does.
+                        let cap = cap1.min(ret2);
                         for (&hci3, &(cnt3, ret3)) in &level3_accum[hci2] {
                             if level1_hcis.contains(&hci3)
                                 || two_hop_hcis.contains(&hci3)
@@ -5675,28 +5911,23 @@ fn build_top_consumers(
                             {
                                 continue;
                             }
-                            let via = vec![
-                                pretty_class_name(&g.class_names[hci2]),
-                                pretty_class_name(&g.class_names[hci]),
-                            ];
-                            let e = multi_hop.entry(hci3).or_insert((0, 0, via.clone(), 0));
+                            let e = multi_hop.entry((hci3, vec![hci2, hci])).or_insert((0, 0));
                             e.0 += cnt3;
-                            e.1 += ret3;
-                            if ret3 > e.3 {
-                                e.2 = via;
-                                e.3 = ret3;
-                            }
+                            e.1 += ret3.min(cap);
                         }
                     }
                 }
 
-                for (hci_up, (cnt, ret, via, _)) in multi_hop {
+                for ((hci_up, path), (cnt, ret)) in multi_hop {
                     row.push(crate::report::HolderRow {
                         holder_class: pretty_class_name(&g.class_names[hci_up]),
                         count: cnt,
                         retained: ret,
                         level2: vec![],
-                        via_class: via,
+                        via_class: path
+                            .iter()
+                            .map(|&c| pretty_class_name(&g.class_names[c]))
+                            .collect(),
                     });
                 }
 
@@ -5704,6 +5935,7 @@ fn build_top_consumers(
                     b.retained
                         .cmp(&a.retained)
                         .then(a.holder_class.cmp(&b.holder_class))
+                        .then(a.via_class.cmp(&b.via_class))
                 });
                 row.truncate(HOLDER_CAP);
 
@@ -5724,6 +5956,7 @@ fn build_top_consumers(
                         b.retained
                             .cmp(&a.retained)
                             .then(a.holder_class.cmp(&b.holder_class))
+                            .then(a.via_class.cmp(&b.via_class))
                     });
                     row.truncate(HOLDER_CAP);
                 }
@@ -6628,5 +6861,178 @@ mod culprit_resolution_tests {
         assert!(!is_jdk_collection_internal("java.lang.Thread", &containers));
         // Application classes are never excluded.
         assert!(!is_jdk_collection_internal("com.example.Node", &containers));
+    }
+}
+
+#[cfg(test)]
+mod resource_and_root_type_tests {
+    use super::*;
+    use crate::report::ResourceKind;
+    use crate::types::heap;
+
+    #[test]
+    fn resource_handle_kind_jdk_file_and_socket() {
+        for c in [
+            "java.io.FileInputStream",
+            "java.io.FileOutputStream",
+            "java.io.RandomAccessFile",
+            "sun.nio.ch.FileChannelImpl",
+            "java.io.FileDescriptor",
+        ] {
+            assert_eq!(resource_handle_kind(c), Some(ResourceKind::File), "{c}");
+        }
+        for c in [
+            "java.net.Socket",
+            "java.net.ServerSocket",
+            "java.net.SocketImpl",
+            "sun.nio.ch.SocketChannelImpl",
+            "sun.nio.ch.ServerSocketChannelImpl",
+            "sun.nio.ch.DatagramChannelImpl",
+            "java.net.PlainSocketImpl",
+        ] {
+            assert_eq!(resource_handle_kind(c), Some(ResourceKind::Socket), "{c}");
+        }
+    }
+
+    #[test]
+    fn resource_handle_kind_jdk_non_handles() {
+        for c in [
+            "java.io.File",
+            "java.util.HashMap",
+            "java.io.FileReader",
+            "java.sql.Connection",
+            "java.net.URL",
+        ] {
+            assert_eq!(resource_handle_kind(c), None, "{c}");
+        }
+        // Non-JDK package with a JDK-looking simple name is not a JDK handle.
+        assert_eq!(resource_handle_kind("com.example.FileInputStream"), None);
+        assert_eq!(resource_handle_kind("com.example.net.Socket"), None);
+    }
+
+    #[test]
+    fn resource_handle_kind_jdbc_drivers_and_pools() {
+        for c in [
+            "com.mysql.cj.jdbc.ConnectionImpl",
+            "org.postgresql.jdbc.PgConnection",
+            "oracle.jdbc.driver.T4CConnection",
+            "com.zaxxer.hikari.pool.HikariProxyConnection",
+            "org.apache.commons.dbcp2.PoolableConnection",
+            "com.mchange.v2.c3p0.impl.NewProxyConnection",
+        ] {
+            assert_eq!(
+                resource_handle_kind(c),
+                Some(ResourceKind::JdbcConnection),
+                "{c}"
+            );
+        }
+        for c in [
+            "com.mysql.cj.jdbc.ClientPreparedStatement",
+            "com.zaxxer.hikari.pool.HikariProxyPreparedStatement",
+            "oracle.jdbc.driver.OracleStatement",
+            "com.mysql.cj.jdbc.result.ResultSetImpl",
+            "com.ibm.db2.jcc.am.ResultSet",
+        ] {
+            assert_eq!(
+                resource_handle_kind(c),
+                Some(ResourceKind::JdbcStatement),
+                "{c}"
+            );
+        }
+    }
+
+    #[test]
+    fn resource_handle_kind_false_positives() {
+        for c in [
+            "org.apache.ibatis.mapping.MappedStatement",
+            "gudusoft.gsqlparser.ESqlStatementType",
+            "gudusoft.gsqlparser.stmt.TSelectSqlStatement",
+            "com.dynatrace.agent.util.jdbc.connectiondata.ConnectionData",
+            "com.example.Connection",
+            "com.example.ConnectionPool",
+            "Connection",
+        ] {
+            assert_eq!(resource_handle_kind(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn resource_handle_kind_arrays_are_never_handles() {
+        for c in [
+            "java.net.Socket[]",
+            "java.io.FileInputStream[]",
+            "com.mysql.cj.jdbc.ConnectionImpl[]",
+            "com.zaxxer.hikari.pool.HikariProxyConnection[]",
+        ] {
+            assert_eq!(resource_handle_kind(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn root_type_rank_order() {
+        let order = [
+            "Thread",
+            "Java Frame",
+            "JNI Local",
+            "Native Stack",
+            "Thread Block",
+            "Busy Monitor",
+            "System Class",
+            "Interned String",
+            "JNI Global",
+            "something else",
+        ];
+        for w in order.windows(2) {
+            assert!(
+                root_type_rank(w[0]) < root_type_rank(w[1]),
+                "{} should outrank {}",
+                w[0],
+                w[1]
+            );
+        }
+        assert_eq!(
+            root_type_rank("Busy Monitor"),
+            root_type_rank("JNI Monitor")
+        );
+        assert_eq!(
+            root_type_rank("System Class"),
+            root_type_rank("Sticky Class")
+        );
+    }
+
+    #[test]
+    fn preferred_root_type_thread_beats_jni_global_both_orders() {
+        assert_eq!(
+            preferred_root_type(heap::ROOT_JNI_GLOBAL, heap::ROOT_THREAD_OBJ),
+            heap::ROOT_THREAD_OBJ
+        );
+        assert_eq!(
+            preferred_root_type(heap::ROOT_THREAD_OBJ, heap::ROOT_JNI_GLOBAL),
+            heap::ROOT_THREAD_OBJ
+        );
+    }
+
+    #[test]
+    fn preferred_root_type_jni_global_beats_unknown_both_orders() {
+        let unknown = 0x7Fu8;
+        assert!(gc_root_type_label_opt(unknown).is_none());
+        assert_eq!(
+            preferred_root_type(unknown, heap::ROOT_JNI_GLOBAL),
+            heap::ROOT_JNI_GLOBAL
+        );
+        assert_eq!(
+            preferred_root_type(heap::ROOT_JNI_GLOBAL, unknown),
+            heap::ROOT_JNI_GLOBAL
+        );
+        // Same tag is a fixed point.
+        assert_eq!(
+            preferred_root_type(heap::ROOT_THREAD_OBJ, heap::ROOT_THREAD_OBJ),
+            heap::ROOT_THREAD_OBJ
+        );
+        // Java Frame beats Sticky Class.
+        assert_eq!(
+            preferred_root_type(heap::ROOT_STICKY_CLASS, heap::ROOT_JAVA_FRAME),
+            heap::ROOT_JAVA_FRAME
+        );
     }
 }

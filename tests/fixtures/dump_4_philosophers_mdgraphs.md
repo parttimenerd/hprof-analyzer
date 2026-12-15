@@ -57,15 +57,17 @@ _At-a-glance digest; see the sections below for full detail._
 
 _Automated signals pointing to where memory concentrates and what to investigate first. Total reachable heap: 11.6 MB_
 
-- **Headline Retainer:** Largest retainer `scala.concurrent.stm.ccstm.InTxnImpl` (a class group) holds 2.7 MB (22.9% of reachable heap) — below the 50% dominance floor, so retention is not concentrated in one object. See [Leak Suspects](#leak-suspects).
-- **Concentration:** diffuse — no suspect exceeds the threshold; retention is spread across multiple roots. Inspect individual suspects to find the most impactful target. See [Leak Suspects](#leak-suspects).
-- **Heap Shape:** deep — long dominator chains suggest nested collections or linked structures; the depth histogram shows the distribution; use the Big Drops table to find the retaining objects — 90% of objects within depth 7, max depth 28. See [Dominator-Depth Distribution](#dominator-depth-distribution).
-- **One Leak or Many:** the single biggest object, `scala.runtime.LazyVals$`, retains 21.5% and the top 10 retain 44.7% of the heap; 12 objects each hold ≥1%. See [Top Consumers](#top-consumers).
-- **Fixed per-Object Header Overhead:** 2.7 MB (23.3% of heap) consumed by JVM object headers alone (236,457 objects × 12 B each) — consider replacing wrapper objects with primitive arrays, off-heap buffers, or primitive-specialized collections. See [Object Header Overhead](#object-header-overhead).
-- **Hash-Map Collision Hotspot:** 6 of 537 tracked maps (1.1%) have a load factor > 90% — over-packed hash tables cause long collision chains and degrade lookup performance. Increase initial capacity or lower the load factor (pass `initialCapacity` and `loadFactor` to the constructor, default is 0.75). See [Collections](#collections).
-- **Empty-Collection Cemetery:** 5,542 of 6,393 tracked collections (86.7%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
-- **Component Retention Imbalance:** Component `<boot>` retains 76.0% of heap (31.4 MB) while the next largest component (`java/net/URLClassLoader`) retains only 17.1%. In a multi-module or multi-app deployment (OSGi, EE, Tomcat) this imbalance means one component dominates the heap. Investigate whether a class-loader-scoped cache, static field, or event-listener registration in `<boot>` is accumulating without a release path. See [Top Components](#top-components).
-- **Collection Waste Not Analyzed:** Collection waste not analyzed — re-run with `--collections` to check for wasted capacity.
+- **Headline Retainer:** _(warning)_ Largest retainer `scala.concurrent.stm.ccstm.InTxnImpl` (a class group) holds 2.7 MB (22.9% of reachable heap) — below the 50% dominance floor, so retention is not concentrated in one object. See [Leak Suspects](#leak-suspects).
+- **Component Retention Imbalance:** _(warning)_ Component `<boot>` retains 70.9% of heap (10.1 MB) while the next largest component (`java/net/URLClassLoader`) retains only 27.9%. In a multi-module or multi-app deployment (OSGi, EE, Tomcat) this imbalance means one component dominates the heap. Investigate whether a class-loader-scoped cache, static field, or event-listener registration in `<boot>` is accumulating without a release path. See [Top Components](#top-components).
+
+<details><summary>4 more signals</summary>
+
+- **Concentration:** _(info)_ diffuse — no suspect exceeds the threshold; retention is spread across multiple roots. Inspect individual suspects to find the most impactful target. See [Leak Suspects](#leak-suspects).
+- **Heap Shape:** _(info)_ deep — long dominator chains suggest nested collections or linked structures; the depth histogram shows the distribution; use the Big Drops table to find the retaining objects — 90% of objects within depth 7, max depth 28. See [Dominator-Depth Distribution](#dominator-depth-distribution).
+- **One Leak or Many:** _(info)_ the single biggest object, `scala.runtime.LazyVals$`, retains 21.5% and the top 10 retain 44.7% of the heap; 12 objects each hold ≥1%. See [Top Consumers](#top-consumers).
+- **Empty-Collection Cemetery:** _(info)_ 5,542 of 6,393 tracked collections (86.7%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
+
+</details>
 
 ## Waste Summary
 
@@ -220,7 +222,7 @@ _Every loaded class with its instance count, shallow heap (own bytes), and retai
 | 48 | `sun.util.cldr.CLDRLocaleProviderAdapter`                             |         1 |     80 B |     80 B |  62.6 KB |   0.5% | ▎                |
 | 49 | `sun.util.locale.provider.LocaleProviderAdapter`                      |         0 |      0 B |      0 B |  62.3 KB |   0.5% | ▎                |
 | 50 | `java.lang.invoke.MemberName`                                         |       763 |  29.8 KB |     40 B |  55.7 KB |   0.5% | ▏                |
-_… 3,021 more classes, 449.8 KB shallow / 2.2 MB retained (see HTML report for full list)._
+_… 1,050 more classes, 449.8 KB shallow / 1.9 MB retained (see HTML report for full list)._
 
 ### Classes by Category
 
@@ -258,15 +260,15 @@ _The same class histogram, filtered to exclude built-in JDK/platform classes —
 | 19 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` | `other`  |       128 |   2.0 KB |   2.4 KB |  <0.1% | ▏                |
 | 20 | `scopt.OptionDef$$Lambda+0x00007e41c00dcd20`                                                     | `other`  |        20 |    480 B |   2.4 KB |  <0.1% | ▏                |
 | 21 | `org.renaissance.core.BenchmarkDescriptor`                                                       | `other`  |        31 |    744 B |   2.3 KB |  <0.1% | ▏                |
-| 22 | `scopt.platform$PlatformReadInstances`                                                           | `other`  |         0 |      0 B |   2.1 KB |  <0.1% | ▏                |
-| 23 | `boolean[]`                                                                                      | `other`  |        10 |   1.9 KB |   1.9 KB |  <0.1% | ▏                |
-| 24 | `org.renaissance.scala.stm.RealityShowPhilosophers$`                                             | `other`  |         1 |     16 B |   1.7 KB |  <0.1% | ▏                |
-| 25 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` | `other`  |        96 |   1.5 KB |   1.6 KB |  <0.1% | ▏                |
-| 26 | `org.renaissance.core.Launcher`                                                                  | `other`  |         0 |      0 B |   1.6 KB |  <0.1% | ▏                |
-| 27 | `org.renaissance.core.ResourceUtils`                                                             | `other`  |         0 |      0 B |   1.2 KB |  <0.1% | ▏                |
-| 28 | `org.renaissance.harness.Config`                                                                 | `other`  |         1 |     72 B |   1.2 KB |  <0.1% | ▏                |
-| 29 | `org.renaissance.harness.ExecutionDriver`                                                        | `other`  |         1 |     56 B |   1.1 KB |  <0.1% | ▏                |
-| 30 | `scopt.Validation$`                                                                              | `other`  |         1 |     16 B |    976 B |  <0.1% | ▏                |
+| 22 | `boolean[]`                                                                                      | `other`  |        10 |   1.9 KB |   1.9 KB |  <0.1% | ▏                |
+| 23 | `org.renaissance.scala.stm.RealityShowPhilosophers$`                                             | `other`  |         1 |     16 B |   1.7 KB |  <0.1% | ▏                |
+| 24 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` | `other`  |        96 |   1.5 KB |   1.6 KB |  <0.1% | ▏                |
+| 25 | `org.renaissance.harness.Config`                                                                 | `other`  |         1 |     72 B |   1.2 KB |  <0.1% | ▏                |
+| 26 | `org.renaissance.harness.ExecutionDriver`                                                        | `other`  |         1 |     56 B |   1.1 KB |  <0.1% | ▏                |
+| 27 | `scopt.Validation$`                                                                              | `other`  |         1 |     16 B |    976 B |  <0.1% | ▏                |
+| 28 | `org.renaissance.core.BenchmarkDescriptor$Configuration`                                         | `other`  |         1 |     24 B |    776 B |  <0.1% | ▏                |
+| 29 | `double[]`                                                                                       | `other`  |         8 |    688 B |    688 B |  <0.1% | ▏                |
+| 30 | `scopt.Read$$anon$3`                                                                             | `other`  |        17 |    408 B |    672 B |  <0.1% | ▏                |
 
 ### Class Loaders
 
@@ -309,143 +311,143 @@ _Class names loaded by more than one class loader. The same class loaded N times
 
 **`scala.collection.mutable.ArrayBuffer`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         1 |    24 B | 126.1 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         3 |    72 B |    784 B | ▏                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         1 |    24 B | 126.1 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         3 |    72 B |    784 B | ▏                |
 
 **`scala.math.BigInt$`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x8e800048 |         1 |    16 B |   8.2 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x80300d20 |         1 |    32 B |   8.1 KB | ███████████████▊ |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x8e800048` |         1 |    16 B |   8.2 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x80300d20` |         1 |    32 B |   8.1 KB | ███████████████▊ |
 
 **`scala.math.BigInt[]`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         1 |  8.0 KB |   8.0 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         1 |  8.0 KB |   8.0 KB | ████████████████ |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         1 |  8.0 KB |   8.0 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         1 |  8.0 KB |   8.0 KB | ████████████████ |
 
 **`scala.collection.immutable.$colon$colon`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x8e800048 |        30 |   720 B |   5.8 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |     40 B | ▏                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x8e800048` |        30 |   720 B |   5.8 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |     40 B | ▏                |
 
 **`scala.collection.immutable.Range`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |       128 |  5.0 KB |   5.5 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |     32 B | ▏                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |       128 |  5.0 KB |   5.5 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |     32 B | ▏                |
 
 **`scala.collection.mutable.Buffer`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |   3.3 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |    192 B | ▉                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |   3.3 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |    192 B | ▉                |
 
 **`scala.Some`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |        92 |  1.4 KB |   1.5 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |        18 |   288 B |    568 B | █████▊           |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |        92 |  1.4 KB |   1.5 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |        18 |   288 B |    568 B | █████▊           |
 
 **`scala.collection.mutable.IndexedSeq`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |   1.9 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |    152 B | █▏               |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |   1.9 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |    152 B | █▏               |
 
 **`scala.collection.IndexedSeq`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |   1.5 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |    152 B | █▌               |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |   1.5 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |    152 B | █▌               |
 
 **`scala.collection.Iterable`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |   1.2 KB | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |    136 B | █▊               |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |   1.2 KB | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |    136 B | █▊               |
 
 **`scala.collection.immutable.Vector`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         2 |   112 B |    976 B | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |    104 B | █▋               |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         2 |   112 B |    976 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |    104 B | █▋               |
 
 **`scala.Array$`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         1 |    96 B |    648 B | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         1 |    16 B |    264 B | ██████▌          |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         1 |    96 B |    648 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         1 |    16 B |    264 B | ██████▌          |
 
 **`scala.collection.immutable.Map`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |    640 B | ████████████████ |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |    144 B | ███▌             |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |    640 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |    144 B | ███▌             |
 
 **`scala.collection.mutable.AbstractSeq`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |    696 B | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |     48 B | █                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |    696 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |     48 B | █                |
 
 **`scala.collection.mutable.HashMap`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x8e800048 |         3 |    96 B |    712 B | ████████████████ |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |     32 B | ▋                |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x8e800048` |         3 |    96 B |    712 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |     32 B | ▋                |
 
 **`scala.Function1`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |    552 B | ████████████████ |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |     64 B | █▊               |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |    552 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |     64 B | █▊               |
 
 **`scala.Predef$`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         1 |    48 B |    520 B | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         1 |    16 B |     88 B | ██▋              |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         1 |    48 B |    520 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         1 |    16 B |     88 B | ██▋              |
 
 **`scala.collection.AbstractSeq`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x80300d20 |         0 |     0 B |    528 B | ████████████████ |
-| `java/net/URLClassLoader` @0x8e800048 |         0 |     0 B |     40 B | █▏               |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x80300d20` |         0 |     0 B |    528 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x8e800048` |         0 |     0 B |     40 B | █▏               |
 
 **`scala.collection.immutable.Vector$`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x8e800048 |         1 |    16 B |    296 B | ████████████████ |
-| `java/net/URLClassLoader` @0x80300d20 |         1 |    24 B |    176 B | █████████▌       |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x8e800048` |         1 |    16 B |    296 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x80300d20` |         1 |    24 B |    176 B | █████████▌       |
 
 **`scala.runtime.ScalaRunTime$`** — per loader:
 
-| Loader                                | Instances | Shallow | Retained |                  |
-| ------------------------------------- | --------: | ------: | -------: | ---------------- |
-| `java/net/URLClassLoader` @0x8e800048 |         1 |    16 B |    224 B | ████████████████ |
-| `java/net/URLClassLoader` @0x80300d20 |         1 |    16 B |    184 B | █████████████▏   |
+| Loader                                 | Instances | Shallow | Retained |                  |
+| -------------------------------------- | --------: | ------: | -------: | ---------------- |
+| `java/net/URLClassLoader @ 0x8e800048` |         1 |    16 B |    224 B | ████████████████ |
+| `java/net/URLClassLoader @ 0x80300d20` |         1 |    16 B |    184 B | █████████████▏   |
 
 ## Leak Suspects
 
@@ -5621,48 +5623,48 @@ _For each class above with holder data, the immediate-dominator class breakdown.
 
 **`java.lang.Object[]`**
 
-| Holder Class                                                               | Count | Retained |                  |
-| -------------------------------------------------------------------------- | ----: | -------: | ---------------- |
-| `java.lang.Class`                                                          | 1,288 |   2.7 MB | ████████████████ |
-|   ↳ `java.lang.Object[]`                                                   |   806 | 127.6 KB | ▋                |
-|   ↳ `java.lang.invoke.DirectMethodHandle$Constructor`                      |    70 |   4.5 KB | ▏                |
-|   ↳ `java.lang.invoke.MemberName`                                          |    61 |    976 B | ▏                |
-|   ↳ `java.lang.Class`                                                      |    18 |    432 B | ▏                |
-|   ↳ `org.renaissance.harness.Config$$Lambda+0x00007e41c0116280`            |     1 |     48 B | ▏                |
-|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                    |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.TxnExecutor$$$Lambda+0x00007e41c01b7628`         |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.skel.SimpleRandom$$$Lambda+0x00007e41c01c4000`   |     1 |     48 B | ▏                |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`      |    34 | 985.7 KB | █████▋           |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                     |   129 | 585.3 KB | ███▎             |
-|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`  |    34 | 985.7 KB | █████▋           |
-|   ↳ `java.lang.ThreadLocal$ThreadLocalMap$Entry`                           |     1 |  29.0 KB | ▏                |
-| `java.util.ArrayList`                                                      |   102 | 148.4 KB | ▊                |
-|   ↳ `java.net.URLClassLoader`                                              |     2 | 140.3 KB | ▊                |
-|   ↳ `jdk.internal.loader.ClassLoaders$AppClassLoader`                      |     1 |   3.0 KB | ▏                |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`                          |    31 |   2.8 KB | ▏                |
-|   ↳ `java.util.HashMap$Node`                                               |    22 |   1.7 KB | ▏                |
-|   ↳ `java.security.Provider$Service`                                       |    30 |   1.5 KB | ▏                |
-|   ↳ `jdk.internal.loader.URLClassPath`                                     |     6 |    504 B | ▏                |
-|   ↳ `java.util.logging.LogManager$RootLogger`                              |     1 |    208 B | ▏                |
-|   ↳ `scala.collection.convert.JavaCollectionWrappers$JListWrapper`         |     1 |    176 B | ▏                |
-|   ↳ `java.lang.module.ModuleDescriptor$Version`                            |     3 |    152 B | ▏                |
-|   ↳ `java.util.logging.Logger`                                             |     1 |    128 B | ▏                |
-| `java.net.URLClassLoader`                                                  |     2 | 140.3 KB | ▊                |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$CameraThread`           |     3 | 125.8 KB | ▋                |
-| `scala.collection.mutable.ArrayBuffer`                                     |     1 | 125.8 KB | ▋                |
-|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$CameraThread`       |     1 | 125.8 KB | ▋                |
-| `(GC Root)`                                                                |     4 | 106.6 KB | ▌                |
-| `java.util.ImmutableCollections$SetN`                                      |   149 |  90.1 KB | ▌                |
-|   ↳ `sun.util.cldr.CLDRLocaleProviderAdapter`                              |     1 |  60.3 KB | ▎                |
-|   ↳ `java.lang.module.ModuleDescriptor`                                    |    92 |  28.1 KB | ▏                |
-|   ↳ `java.lang.module.ModuleDescriptor$Exports`                            |    26 |   2.1 KB | ▏                |
-|   ↳ `java.lang.Object[]`                                                   |    23 |   1.7 KB | ▏                |
-|   ↳ `jdk.internal.module.SystemModuleFinders$SystemModuleFinder`           |     1 |    536 B | ▏                |
-|   ↳ `java.lang.module.Configuration`                                       |     1 |    536 B | ▏                |
-|   ↳ `java.lang.Class`                                                      |     4 |    312 B | ▏                |
-| `sun.util.cldr.CLDRLocaleProviderAdapter`                                  |     1 |  60.3 KB | ▎                |
+| Holder Class                                                                        | Count | Retained |                  |
+| ----------------------------------------------------------------------------------- | ----: | -------: | ---------------- |
+| `java.lang.Class`                                                                   | 1,288 |   2.6 MB | ████████████████ |
+|   ↳ `java.lang.Object[]`                                                            |   806 | 127.6 KB | ▊                |
+|   ↳ `java.lang.invoke.MemberName`                                                   |    61 |    960 B | ▏                |
+|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                             |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0`          |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0`          |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` |     1 |     48 B | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007e41c00d2a28`                                    |     1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007e41c00d7750`                                 |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00dd6a0`       |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00de018`       |     1 |     48 B | ▏                |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`               |    34 | 585.3 KB | ███▍             |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                              |   129 | 585.3 KB | ███▍             |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`           |    34 | 985.7 KB | █████▊           |
+|   ↳ `java.lang.ThreadLocal$ThreadLocalMap$Entry`                                    |     1 |  29.0 KB | ▏                |
+| `java.util.ArrayList`                                                               |   102 | 148.4 KB | ▉                |
+|   ↳ `java.net.URLClassLoader`                                                       |     2 | 140.3 KB | ▊                |
+|   ↳ `jdk.internal.loader.ClassLoaders$AppClassLoader`                               |     1 |   3.0 KB | ▏                |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`                                   |    31 |   2.8 KB | ▏                |
+|   ↳ `java.util.HashMap$Node`                                                        |    22 |   1.7 KB | ▏                |
+|   ↳ `java.security.Provider$Service`                                                |    30 |   1.5 KB | ▏                |
+|   ↳ `jdk.internal.loader.URLClassPath`                                              |     6 |    504 B | ▏                |
+|   ↳ `java.util.logging.LogManager$RootLogger`                                       |     1 |    208 B | ▏                |
+|   ↳ `scala.collection.convert.JavaCollectionWrappers$JListWrapper`                  |     1 |    176 B | ▏                |
+|   ↳ `java.lang.module.ModuleDescriptor$Version`                                     |     3 |    152 B | ▏                |
+|   ↳ `java.util.logging.Logger`                                                      |     1 |    128 B | ▏                |
+| `java.net.URLClassLoader`                                                           |     2 | 140.3 KB | ▊                |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$CameraThread`                    |     1 | 125.8 KB | ▋                |
+| `scala.collection.mutable.ArrayBuffer`                                              |     1 | 125.8 KB | ▋                |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$CameraThread`                |     1 | 125.8 KB | ▋                |
+| `(GC Root)`                                                                         |     4 | 106.6 KB | ▋                |
+| `java.util.ImmutableCollections$SetN`                                               |   149 |  87.0 KB | ▌                |
+|   ↳ `sun.util.cldr.CLDRLocaleProviderAdapter`                                       |     1 |  60.3 KB | ▎                |
+|   ↳ `java.lang.module.ModuleDescriptor`                                             |    92 |  28.1 KB | ▏                |
+|   ↳ `java.lang.Object[]`                                                            |    23 |   1.6 KB | ▏                |
+|   ↳ `jdk.internal.module.SystemModuleFinders$SystemModuleFinder`                    |     1 |    536 B | ▏                |
+|   ↳ `java.lang.module.Configuration`                                                |     1 |    536 B | ▏                |
+|   ↳ `java.lang.Class`                                                               |     4 |    312 B | ▏                |
+|   ↳ `java.lang.module.ModuleDescriptor$Exports`                                     |    26 |     80 B | ▏                |
+| `sun.util.cldr.CLDRLocaleProviderAdapter`                                           |     1 |  60.3 KB | ▎                |
 
 **`scala.concurrent.stm.ccstm.InTxnImpl`**
 
@@ -5670,217 +5672,231 @@ _For each class above with holder data, the immediate-dominator class breakdown.
 | --------------------------------------------------------------------- | ----: | -------: | ---------------- |
 | `(GC Root)`                                                           |    94 |   2.7 MB | ████████████████ |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` |    34 | 985.7 KB | █████▊           |
-| `java.lang.ThreadLocal$ThreadLocalMap$Entry[]`                        |   261 |  41.4 KB | ▏                |
 | `java.lang.ThreadLocal$ThreadLocalMap$Entry`                          |     1 |  29.0 KB | ▏                |
 |   ↳ `java.lang.ThreadLocal$ThreadLocalMap$Entry[]`                    |   261 |  41.4 KB | ▏                |
+| `java.lang.ThreadLocal$ThreadLocalMap$Entry[]`                        |   261 |  29.0 KB | ▏                |
 
 **`java.lang.Class`**
 
 | Holder Class                                           | Count | Retained |                  |
 | ------------------------------------------------------ | ----: | -------: | ---------------- |
 | `(GC Root)`                                            | 1,688 |   3.4 MB | ████████████████ |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                 |   129 | 585.3 KB | ██▋              |
-| `java.util.ArrayList`                                  |   102 | 148.4 KB | ▋                |
 | `java.lang.Object[]`                                   |   806 | 127.6 KB | ▌                |
-|   ↳ `java.lang.Class`                                  | 1,288 |   2.7 MB | ████████████▋    |
+|   ↳ `java.lang.Class`                                  | 1,288 |   2.6 MB | ████████████▎    |
 |   ↳ `scala.concurrent.stm.ccstm.InTxnImpl`             |   129 | 585.3 KB | ██▋              |
 |   ↳ `java.util.ArrayList`                              |   102 | 148.4 KB | ▋                |
 |   ↳ `scala.collection.mutable.ArrayBuffer`             |     1 | 125.8 KB | ▌                |
-|   ↳ `java.util.ImmutableCollections$SetN`              |   149 |  90.1 KB | ▍                |
-|   ↳ `java.lang.Object[]`                               |   137 |  54.3 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$SetN`              |   149 |  87.0 KB | ▍                |
 |   ↳ `java.util.concurrent.atomic.AtomicReferenceArray` |     2 |  12.8 KB | ▏                |
 |   ↳ `java.lang.invoke.LambdaForm$Name`                 |   277 |   7.7 KB | ▏                |
 |   ↳ `java.util.concurrent.CopyOnWriteArrayList`        |    77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`              |     6 |   6.6 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`              |     6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                       |     4 |   2.7 KB | ▏                |
+| `java.util.ArrayList`                                  |   102 | 127.6 KB | ▌                |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                 |   129 | 127.6 KB | ▌                |
 | `scala.collection.mutable.ArrayBuffer`                 |     1 | 125.8 KB | ▌                |
-| `java.util.ImmutableCollections$SetN`                  |   149 |  90.1 KB | ▍                |
-| `java.lang.invoke.DirectMethodHandle`                  |   169 |  19.1 KB | ▏                |
+| `java.util.ImmutableCollections$SetN`                  |   149 |  87.0 KB | ▍                |
 | `java.util.concurrent.atomic.AtomicReferenceArray`     |     2 |  12.8 KB | ▏                |
-| `java.lang.invoke.LambdaForm`                          |   128 |  10.7 KB | ▏                |
-| `scala.math.BigInt$`                                   |     1 |   8.0 KB | ▏                |
+| `java.lang.invoke.LambdaForm$Name`                     |   277 |   7.7 KB | ▏                |
+| `java.util.concurrent.CopyOnWriteArrayList`            |    77 |   7.5 KB | ▏                |
+| `java.util.ImmutableCollections$MapN`                  |     6 |   5.6 KB | ▏                |
 
 **`byte[]`**
 
 | Holder Class                                                              |  Count | Retained |                  |
 | ------------------------------------------------------------------------- | -----: | -------: | ---------------- |
-| `java.util.HashMap$Node[]`                                                |  7,466 |   1.5 MB | ████████████████ |
-| `java.lang.String`                                                        | 23,215 |   1.2 MB | █████████████▌   |
-|   ↳ `java.util.HashMap$Node`                                              |  7,097 | 572.2 KB | ██████           |
-|   ↳ `java.lang.Object[]`                                                  |  1,695 | 245.1 KB | ██▌              |
-|   ↳ `java.lang.Class`                                                     |  1,721 | 106.8 KB | █▏               |
-|   ↳ `java.util.LinkedHashMap$Entry`                                       |  1,139 | 105.3 KB | █▏               |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`                         |    909 |  60.1 KB | ▋                |
-|   ↳ `java.lang.invoke.MethodType`                                         |    286 |  30.9 KB | ▎                |
+| `java.lang.String`                                                        | 23,215 |   1.2 MB | ████████████████ |
+|   ↳ `java.util.HashMap$Node`                                              |  7,097 | 572.2 KB | ███████▏         |
+|   ↳ `java.lang.Object[]`                                                  |  1,695 | 245.1 KB | ███              |
+|   ↳ `java.lang.Class`                                                     |  1,721 | 106.8 KB | █▎               |
+|   ↳ `java.util.LinkedHashMap$Entry`                                       |  1,139 | 105.3 KB | █▎               |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`                         |    909 |  60.1 KB | ▊                |
+|   ↳ `java.lang.invoke.MethodType`                                         |    286 |  30.9 KB | ▍                |
 |   ↳ `java.lang.invoke.MemberName`                                         |    283 |  18.0 KB | ▏                |
 |   ↳ `java.lang.String[]`                                                  |    252 |  14.5 KB | ▏                |
 |   ↳ `java.net.URI`                                                        |    129 |   7.5 KB | ▏                |
 |   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` |    128 |   7.0 KB | ▏                |
-| `java.util.zip.ZipFile$Source`                                            |     19 |   1.1 MB | ████████████▏    |
-| `java.util.concurrent.ConcurrentHashMap`                                  |     93 | 608.6 KB | ██████▌          |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                    |    129 | 585.3 KB | ██████▎          |
-| `java.util.ArrayList`                                                     |    102 | 148.4 KB | █▌               |
-| `scala.collection.mutable.ArrayBuffer`                                    |      1 | 125.8 KB | █▎               |
-| `java.util.LinkedHashMap$Entry`                                           |  1,139 | 105.3 KB | █▏               |
-| `byte[][]`                                                                |    345 |  92.8 KB | ▉                |
-|   ↳ `java.lang.Class`                                                     |      1 |  94.1 KB | █                |
-| `java.util.ImmutableCollections$SetN`                                     |    149 |  90.1 KB | ▉                |
+| `java.util.zip.ZipFile$Source`                                            |     19 |   1.1 MB | ██████████████▍  |
+| `java.util.LinkedHashMap$Entry`                                           |  1,139 | 105.3 KB | █▎               |
+| `byte[][]`                                                                |    345 |  92.8 KB | █▏               |
+|   ↳ `java.lang.Class`                                                     |      1 |  94.1 KB | █▏               |
+| `java.util.concurrent.ConcurrentHashMap$Node`                             |    229 |  59.6 KB | ▊                |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node[]`                       |  5,713 | 463.0 KB | █████▊           |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`                         |  1,447 |      0 B |                  |
+| `java.util.concurrent.ConcurrentHashMap`                                  |     93 |  33.2 KB | ▍                |
+| `java.util.concurrent.ConcurrentHashMap$Node[]`                           |    116 |  33.2 KB | ▍                |
+|   ↳ `java.util.concurrent.ConcurrentHashMap`                              |     93 | 604.7 KB | ███████▋         |
+| `java.lang.invoke.MethodType`                                             |    286 |  30.9 KB | ▍                |
+| `java.lang.invoke.MemberName`                                             |    283 |  18.0 KB | ▏                |
+| `java.lang.String[]`                                                      |    252 |  14.5 KB | ▏                |
 
 **`scala.runtime.LazyVals$`**
 
-| Holder Class                                                              | Count | Retained |                  |
-| ------------------------------------------------------------------------- | ----: | -------: | ---------------- |
-| `java.lang.Object[]`                                                      |   806 | 127.6 KB | ████████████████ |
-| `java.lang.invoke.DirectMethodHandle$Constructor`                         |    70 |   4.5 KB | ▌                |
-| `java.lang.invoke.MemberName`                                             |    61 |    976 B | ▏                |
-| `org.renaissance.harness.Config$$Lambda+0x00007e41c00fc678`               |     1 |     48 B | ▏                |
-| `org.renaissance.harness.Config$$Lambda+0x00007e41c0116280`               |     1 |     48 B | ▏                |
-| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00dc778` |     1 |     48 B | ▏                |
-| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00dd6a0` |     1 |     48 B | ▏                |
-| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00de018` |     1 |     48 B | ▏                |
-| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00de990` |     1 |     48 B | ▏                |
-| `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00def38` |     1 |     48 B | ▏                |
+| Holder Class                                                                        | Count | Retained |                  |
+| ----------------------------------------------------------------------------------- | ----: | -------: | ---------------- |
+| `byte[][]`                                                                          |     1 |      0 B |                  |
+| `char[][][]`                                                                        |     2 |      0 B |                  |
+| `int[][]`                                                                           |     1 |      0 B |                  |
+| `java.io.File$PathStatus[]`                                                         |     1 |      0 B |                  |
+| `java.io.ObjectStreamField`                                                         |     1 |      0 B |                  |
+| `java.lang.Byte[]`                                                                  |     1 |      0 B |                  |
+| `java.lang.Character[]`                                                             |     1 |      0 B |                  |
+| `java.lang.Class`                                                                   |     1 |      0 B |                  |
+|   ↳ `java.lang.Object[]`                                                            |   806 | 127.6 KB |                  |
+|   ↳ `java.lang.invoke.MemberName`                                                   |    61 |    960 B |                  |
+|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                             |     1 |     48 B |                  |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0`          |     1 |     48 B |                  |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0`          |     1 |     48 B |                  |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` |     1 |     48 B |                  |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007e41c00d2a28`                                    |     1 |     48 B |                  |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007e41c00d7750`                                 |     1 |     48 B |                  |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00dd6a0`       |     1 |     48 B |                  |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00de018`       |     1 |     48 B |                  |
+| `java.lang.ClassValue$Entry[]`                                                      |     1 |      0 B |                  |
+| `java.lang.Long[]`                                                                  |     1 |      0 B |                  |
 
 **`java.lang.Object`**
 
 | Holder Class                                           |   Count | Retained |                  |
 | ------------------------------------------------------ | ------: | -------: | ---------------- |
 | `java.lang.Object[]`                                   | 131,072 |   2.0 MB | ████████████████ |
-|   ↳ `java.lang.Class`                                  |   1,288 |   2.7 MB | ████████████████ |
+|   ↳ `java.lang.Class`                                  |   1,288 |   2.6 MB | ████████████████ |
 |   ↳ `scala.concurrent.stm.ccstm.InTxnImpl`             |     129 | 585.3 KB | ████▌            |
 |   ↳ `java.util.ArrayList`                              |     102 | 148.4 KB | █▏               |
 |   ↳ `scala.collection.mutable.ArrayBuffer`             |       1 | 125.8 KB | ▉                |
-|   ↳ `java.util.ImmutableCollections$SetN`              |     149 |  90.1 KB | ▋                |
-|   ↳ `java.lang.Object[]`                               |     137 |  54.3 KB | ▍                |
+|   ↳ `java.util.ImmutableCollections$SetN`              |     149 |  87.0 KB | ▋                |
 |   ↳ `java.util.concurrent.atomic.AtomicReferenceArray` |       2 |  12.8 KB | ▏                |
 |   ↳ `java.lang.invoke.LambdaForm$Name`                 |     277 |   7.7 KB | ▏                |
 |   ↳ `java.util.concurrent.CopyOnWriteArrayList`        |      77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`              |       6 |   6.6 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`              |       6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                       |       4 |   2.7 KB | ▏                |
 | `scala.concurrent.stm.ccstm.InTxnImpl`                 |     129 | 585.3 KB | ████▌            |
-| `java.util.concurrent.ConcurrentHashMap$Node[]`        |   5,713 | 465.8 KB | ███▋             |
 | `java.util.ArrayList`                                  |     102 | 148.4 KB | █▏               |
 | `scala.collection.mutable.ArrayBuffer`                 |       1 | 125.8 KB | ▉                |
-| `java.util.ImmutableCollections$SetN`                  |     149 |  90.1 KB | ▋                |
+| `java.util.ImmutableCollections$SetN`                  |     149 |  87.0 KB | ▋                |
 | `java.util.concurrent.ConcurrentHashMap$Node`          |   2,906 |  45.4 KB | ▎                |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node[]`    |   5,713 | 465.8 KB | ███▋             |
-|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`      |   1,447 | 104.9 KB | ▊                |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node[]`    |   5,713 | 463.0 KB | ███▌             |
+|   ↳ `java.util.concurrent.ConcurrentHashMap$Node`      |   1,447 |      0 B |                  |
+| `java.util.concurrent.ConcurrentHashMap$Node[]`        |   5,713 |  45.4 KB | ▎                |
 | `java.util.concurrent.atomic.AtomicReferenceArray`     |       2 |  12.8 KB | ▏                |
 | `java.lang.invoke.LambdaForm$Name`                     |     277 |   7.7 KB | ▏                |
-| `java.util.ImmutableCollections$MapN`                  |       6 |   6.6 KB | ▏                |
+| `java.util.ImmutableCollections$MapN`                  |       6 |   5.6 KB | ▏                |
 
 **`java.lang.String`**
 
-| Holder Class                                                               | Count | Retained |                  |
-| -------------------------------------------------------------------------- | ----: | -------: | ---------------- |
-| `java.util.HashMap$Node[]`                                                 | 7,506 |   1.5 MB | ████████████████ |
-| `(GC Root)`                                                                | 9,412 | 626.9 KB | ██████▋          |
-| `java.util.concurrent.ConcurrentHashMap`                                   |    93 | 608.6 KB | ██████▌          |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                     |   129 | 585.3 KB | ██████▎          |
-| `java.util.HashMap$Node`                                                   | 7,097 | 572.2 KB | ██████           |
-|   ↳ `java.util.HashMap$Node[]`                                             | 7,466 |   1.5 MB | ███████████████▉ |
-|   ↳ `java.util.HashMap$Node`                                               | 2,410 | 489.9 KB | █████▏           |
-| `java.lang.Object[]`                                                       | 1,695 | 245.1 KB | ██▌              |
-|   ↳ `java.lang.Class`                                                      | 1,288 |   2.7 MB | ████████████████ |
-|   ↳ `scala.concurrent.stm.ccstm.InTxnImpl`                                 |   129 | 585.3 KB | ██████▎          |
-|   ↳ `java.util.ArrayList`                                                  |   102 | 148.4 KB | █▌               |
-|   ↳ `scala.collection.mutable.ArrayBuffer`                                 |     1 | 125.8 KB | █▎               |
-|   ↳ `java.util.ImmutableCollections$SetN`                                  |   149 |  90.1 KB | ▉                |
-|   ↳ `java.lang.Object[]`                                                   |   137 |  54.3 KB | ▌                |
-|   ↳ `java.util.concurrent.atomic.AtomicReferenceArray`                     |     2 |  12.8 KB | ▏                |
-|   ↳ `java.lang.invoke.LambdaForm$Name`                                     |   277 |   7.7 KB | ▏                |
-|   ↳ `java.util.concurrent.CopyOnWriteArrayList`                            |    77 |   7.5 KB | ▏                |
-|   ↳ `java.util.ImmutableCollections$MapN`                                  |     6 |   6.6 KB | ▏                |
-| `java.util.LinkedHashMap`                                                  | 1,199 | 152.7 KB | █▋               |
-| `java.util.ArrayList`                                                      |   102 | 148.4 KB | █▌               |
-| `scala.collection.mutable.ArrayBuffer`                                     |     1 | 125.8 KB | █▎               |
-| `java.lang.Class`                                                          | 1,721 | 106.8 KB | █▏               |
-|   ↳ `java.lang.Object[]`                                                   |   806 | 127.6 KB | █▎               |
-|   ↳ `java.lang.invoke.DirectMethodHandle$Constructor`                      |    70 |   4.5 KB | ▏                |
-|   ↳ `java.lang.invoke.MemberName`                                          |    61 |    976 B | ▏                |
-|   ↳ `java.lang.Class`                                                      |    18 |    432 B | ▏                |
-|   ↳ `org.renaissance.harness.Config$$Lambda+0x00007e41c0116280`            |     1 |     48 B | ▏                |
-|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                    |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.TxnExecutor$$$Lambda+0x00007e41c01b7628`         |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.skel.SimpleRandom$$$Lambda+0x00007e41c01c4000`   |     1 |     48 B | ▏                |
+| Holder Class                                                                        | Count | Retained |                  |
+| ----------------------------------------------------------------------------------- | ----: | -------: | ---------------- |
+| `(GC Root)`                                                                         | 9,412 | 626.9 KB | ████████████████ |
+| `java.util.HashMap$Node`                                                            | 7,097 | 572.2 KB | ██████████████▌  |
+|   ↳ `java.util.HashMap$Node[]`                                                      | 7,466 |   1.5 MB | ████████████████ |
+|   ↳ `java.util.HashMap$Node`                                                        | 2,410 |      0 B |                  |
+| `java.util.HashMap$Node[]`                                                          | 7,466 | 572.2 KB | ██████████████▌  |
+| `java.lang.Object[]`                                                                | 1,695 | 245.1 KB | ██████▎          |
+|   ↳ `java.lang.Class`                                                               | 1,288 |   2.6 MB | ████████████████ |
+|   ↳ `scala.concurrent.stm.ccstm.InTxnImpl`                                          |   129 | 585.3 KB | ██████████████▉  |
+|   ↳ `java.util.ArrayList`                                                           |   102 | 148.4 KB | ███▊             |
+|   ↳ `scala.collection.mutable.ArrayBuffer`                                          |     1 | 125.8 KB | ███▏             |
+|   ↳ `java.util.ImmutableCollections$SetN`                                           |   149 |  87.0 KB | ██▏              |
+|   ↳ `java.util.concurrent.atomic.AtomicReferenceArray`                              |     2 |  12.8 KB | ▎                |
+|   ↳ `java.lang.invoke.LambdaForm$Name`                                              |   277 |   7.7 KB | ▏                |
+|   ↳ `java.util.concurrent.CopyOnWriteArrayList`                                     |    77 |   7.5 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`                                           |     6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                                                    |     4 |   2.7 KB | ▏                |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                              |   129 | 245.1 KB | ██████▎          |
+| `java.util.ArrayList`                                                               |   102 | 148.4 KB | ███▊             |
+| `scala.collection.mutable.ArrayBuffer`                                              |     1 | 125.8 KB | ███▏             |
+| `java.lang.Class`                                                                   | 1,721 | 106.8 KB | ██▋              |
+|   ↳ `java.lang.Object[]`                                                            |   806 | 127.6 KB | ███▎             |
+|   ↳ `java.lang.invoke.MemberName`                                                   |    61 |    960 B | ▏                |
+|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                             |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0`          |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0`          |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` |     1 |     48 B | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007e41c00d2a28`                                    |     1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007e41c00d7750`                                 |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00dd6a0`       |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00de018`       |     1 |     48 B | ▏                |
+| `java.util.LinkedHashMap`                                                           | 1,199 | 105.3 KB | ██▋              |
+| `java.util.LinkedHashMap$Entry`                                                     | 1,139 | 105.3 KB | ██▋              |
+|   ↳ `java.util.LinkedHashMap`                                                       | 1,199 | 152.7 KB | ███▉             |
 
 **`java.util.HashMap`**
 
-| Holder Class                                                               | Count | Retained |                  |
-| -------------------------------------------------------------------------- | ----: | -------: | ---------------- |
-| `java.lang.ref.SoftReference`                                              |     8 |   1.1 MB | ████████████████ |
-| `java.util.jar.Manifest`                                                   |     8 |   1.1 MB | ███████████████▋ |
-|   ↳ `java.lang.ref.SoftReference`                                          |     8 |   1.1 MB | ████████████████ |
-| `org.renaissance.core.ModuleLoader`                                        |     2 | 147.6 KB | ██               |
-|   ↳ `java.util.Optional`                                                   |     1 |  73.8 KB | █                |
-|   ↳ `java.lang.Thread`                                                     |     1 |  73.8 KB | █                |
-| `java.lang.Thread`                                                         |     1 | 137.1 KB | █▉               |
-|   ↳ `java.lang.Object[]`                                                   |     2 |    576 B | ▏                |
-| `java.lang.Object[]`                                                       |   808 | 128.1 KB | █▊               |
-| `java.util.Optional`                                                       |     1 |  73.8 KB | █                |
-| `java.util.HashSet`                                                        |   212 |  63.4 KB | ▉                |
-|   ↳ `java.util.HashMap$Node`                                               |   140 |  28.3 KB | ▍                |
-|   ↳ `java.util.Collections$UnmodifiableSet`                                |     5 |  24.0 KB | ▎                |
-|   ↳ `java.lang.Module`                                                     |    62 |  13.3 KB | ▏                |
-|   ↳ `java.lang.Class`                                                      |     2 |    496 B | ▏                |
-|   ↳ `java.nio.file.attribute.PosixFilePermissions$1`                       |     2 |    480 B | ▏                |
-|   ↳ `jdk.internal.jimage.ImageReader$SharedImageReader`                    |     1 |    176 B | ▏                |
-| `java.lang.Module`                                                         |    56 |  48.4 KB | ▋                |
-|   ↳ `java.util.HashMap$Node`                                               |     4 |   1.7 KB | ▏                |
-|   ↳ `java.net.URLClassLoader`                                              |     2 |     96 B | ▏                |
-|   ↳ `java.lang.Class`                                                      |     1 |     48 B | ▏                |
-|   ↳ `jdk.internal.loader.ClassLoaders$BootClassLoader`                     |     1 |     48 B | ▏                |
-|   ↳ `jdk.internal.loader.ClassLoaders$PlatformClassLoader`                 |     1 |     48 B | ▏                |
-| `java.util.concurrent.ConcurrentHashMap$Node[]`                            |    31 |  41.9 KB | ▌                |
-| `java.lang.Class`                                                          |    21 |  37.5 KB | ▌                |
-|   ↳ `java.lang.Object[]`                                                   |   806 | 127.6 KB | █▊               |
-|   ↳ `java.lang.invoke.DirectMethodHandle$Constructor`                      |    70 |   4.5 KB | ▏                |
-|   ↳ `java.lang.invoke.MemberName`                                          |    61 |    976 B | ▏                |
-|   ↳ `java.lang.Class`                                                      |    18 |    432 B | ▏                |
-|   ↳ `org.renaissance.harness.Config$$Lambda+0x00007e41c0116280`            |     1 |     48 B | ▏                |
-|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                    |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.TxnExecutor$$$Lambda+0x00007e41c01b7628`         |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.skel.SimpleRandom$$$Lambda+0x00007e41c01c4000`   |     1 |     48 B | ▏                |
+| Holder Class                                                                        | Count | Retained |                  |
+| ----------------------------------------------------------------------------------- | ----: | -------: | ---------------- |
+| `java.lang.ref.SoftReference`                                                       |     8 |   1.1 MB | ████████████████ |
+| `java.util.jar.Manifest`                                                            |     8 |   1.1 MB | ████████████████ |
+|   ↳ `java.lang.ref.SoftReference`                                                   |     8 |   1.1 MB | ████████████████ |
+| `org.renaissance.core.ModuleLoader`                                                 |     2 | 147.6 KB | ██▏              |
+|   ↳ `java.util.Optional`                                                            |     1 |  73.8 KB | █                |
+|   ↳ `java.lang.Thread`                                                              |     1 |  73.8 KB | █                |
+| `java.lang.Thread`                                                                  |     1 | 137.1 KB | ██               |
+|   ↳ `java.lang.Object[]`                                                            |     2 |    576 B | ▏                |
+| `java.util.Optional`                                                                |     1 |  73.8 KB | █                |
+| `java.lang.Module`                                                                  |    56 |  47.7 KB | ▋                |
+|   ↳ `java.util.HashMap$Node`                                                        |     4 |   1.7 KB | ▏                |
+|   ↳ `java.net.URLClassLoader`                                                       |     2 |     96 B | ▏                |
+|   ↳ `java.lang.Class`                                                               |     1 |     48 B | ▏                |
+|   ↳ `jdk.internal.loader.ClassLoaders$BootClassLoader`                              |     1 |     48 B | ▏                |
+|   ↳ `jdk.internal.loader.ClassLoaders$PlatformClassLoader`                          |     1 |     48 B | ▏                |
+| `java.lang.Class`                                                                   |    21 |  37.5 KB | ▌                |
+|   ↳ `java.lang.Object[]`                                                            |   806 | 127.6 KB | █▊               |
+|   ↳ `java.lang.invoke.MemberName`                                                   |    61 |    960 B | ▏                |
+|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                             |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0`          |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0`          |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` |     1 |     48 B | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007e41c00d2a28`                                    |     1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007e41c00d7750`                                 |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00dd6a0`       |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00de018`       |     1 |     48 B | ▏                |
+| `java.lang.Object[]`                                                                |   806 |  37.5 KB | ▌                |
+| `java.util.HashSet`                                                                 |   212 |  36.0 KB | ▌                |
+|   ↳ `java.util.HashMap$Node`                                                        |   140 |  28.3 KB | ▍                |
+|   ↳ `java.util.Collections$UnmodifiableSet`                                         |     5 |  24.0 KB | ▎                |
+|   ↳ `java.lang.Module`                                                              |    62 |  13.3 KB | ▏                |
+|   ↳ `java.lang.Class`                                                               |     2 |    496 B | ▏                |
+|   ↳ `java.nio.file.attribute.PosixFilePermissions$1`                                |     2 |    480 B | ▏                |
+|   ↳ `jdk.internal.jimage.ImageReader$SharedImageReader`                             |     1 |    176 B | ▏                |
+| `java.util.HashMap$Node`                                                            |   140 |  28.3 KB | ▍                |
 
 **`java.util.HashMap$Node[]`**
 
 | Holder Class                                | Count | Retained |                  |
 | ------------------------------------------- | ----: | -------: | ---------------- |
 | `java.util.HashMap`                         |   348 |   1.5 MB | ████████████████ |
-|   ↳ `java.util.jar.Manifest`                |     8 |   1.1 MB | ███████████      |
-|   ↳ `org.renaissance.core.ModuleLoader`     |     2 | 147.6 KB | █▍               |
+|   ↳ `java.util.jar.Manifest`                |     8 |   1.1 MB | ███████████▏     |
+|   ↳ `org.renaissance.core.ModuleLoader`     |     2 | 147.6 KB | █▌               |
 |   ↳ `java.lang.Thread`                      |     1 | 137.1 KB | █▍               |
-|   ↳ `java.util.HashSet`                     |   212 |  63.4 KB | ▋                |
-|   ↳ `java.lang.Module`                      |    56 |  48.4 KB | ▍                |
+|   ↳ `java.lang.Module`                      |    56 |  47.7 KB | ▍                |
 |   ↳ `java.lang.Class`                       |    21 |  37.5 KB | ▍                |
+|   ↳ `java.util.HashSet`                     |   212 |  36.0 KB | ▎                |
 |   ↳ `sun.text.resources.cldr.FormatData`    |     1 |  28.3 KB | ▎                |
 |   ↳ `sun.text.resources.cldr.FormatData_en` |     1 |  19.9 KB | ▏                |
 |   ↳ `java.security.Provider$Service`        |    42 |  13.3 KB | ▏                |
 |   ↳ `java.lang.ModuleLayer`                 |     1 |   4.2 KB | ▏                |
-| `java.util.jar.Manifest`                    |     8 |   1.1 MB | ███████████      |
-| `java.util.jar.Attributes`                  | 5,477 | 362.4 KB | ███▋             |
-| `org.renaissance.core.ModuleLoader`         |     2 | 147.6 KB | █▍               |
-| `java.util.LinkedHashSet`                   |    38 | 143.9 KB | █▍               |
+| `java.util.jar.Manifest`                    |     8 |   1.1 MB | ███████████▏     |
+| `org.renaissance.core.ModuleLoader`         |     2 | 147.6 KB | █▌               |
 | `java.lang.Thread`                          |     1 | 137.1 KB | █▍               |
-| `java.util.HashSet`                         |   212 |  63.4 KB | ▋                |
-| `java.lang.Module`                          |    56 |  48.4 KB | ▍                |
+| `java.lang.Module`                          |    56 |  47.7 KB | ▍                |
 | `java.lang.Class`                           |    21 |  37.5 KB | ▍                |
+| `java.util.HashSet`                         |   212 |  36.0 KB | ▎                |
 | `sun.text.resources.cldr.FormatData`        |     1 |  28.3 KB | ▎                |
+| `sun.text.resources.cldr.FormatData_en`     |     1 |  19.9 KB | ▏                |
+| `java.security.Provider$Service`            |    42 |  13.3 KB | ▏                |
 
 **`java.util.HashMap$Node`**
 
 | Holder Class                   | Count | Retained |                  |
 | ------------------------------ | ----: | -------: | ---------------- |
 | `java.util.HashMap`            |   348 |   1.5 MB | ████████████████ |
-| `java.util.HashMap$Node[]`     | 7,466 |   1.5 MB | ███████████████  |
+| `java.util.HashMap$Node[]`     | 7,466 |   1.5 MB | ████████████████ |
 |   ↳ `java.util.HashMap`        |   348 |   1.5 MB | ████████████████ |
-|   ↳ `java.util.LinkedHashMap`  |    47 |   9.8 KB | ▏                |
-| `java.util.HashMap$Node`       | 2,410 | 489.9 KB | ████▉            |
-|   ↳ `java.util.HashMap$Node[]` | 7,466 |   1.5 MB | ███████████████  |
-|   ↳ `java.util.HashMap$Node`   | 2,410 | 489.9 KB | ████▉            |
-| `java.util.LinkedHashMap`      |    47 |   9.8 KB | ▏                |
+|   ↳ `java.util.LinkedHashMap`  |    47 |   1.3 KB | ▏                |
+| `java.util.LinkedHashMap`      |    47 |   1.3 KB | ▏                |
+| `java.util.HashMap$Node`       | 2,410 |      0 B |                  |
+|   ↳ `java.util.HashMap$Node[]` | 7,466 |   1.5 MB | ████████████████ |
+|   ↳ `java.util.HashMap$Node`   | 2,410 |      0 B |                  |
 
 **`java.util.zip.ZipFile$Source`**
 
@@ -5893,45 +5909,47 @@ _For each class above with holder data, the immediate-dominator class breakdown.
 | Holder Class                                           | Count | Retained |                  |
 | ------------------------------------------------------ | ----: | -------: | ---------------- |
 | `java.util.jar.JarFile`                                |     8 |   1.1 MB | ████████████████ |
-| `java.lang.invoke.MethodTypeForm`                      |   250 |  33.6 KB | ▍                |
+| `java.lang.invoke.MethodTypeForm`                      |   250 |  15.1 KB | ▏                |
 | `java.lang.ref.SoftReference[]`                        |   129 |  15.1 KB | ▏                |
 |   ↳ `java.lang.invoke.MethodTypeForm`                  |   250 |  33.6 KB | ▍                |
 | `jdk.internal.loader.ClassLoaders$AppClassLoader`      |     1 |    984 B | ▏                |
 | `jdk.internal.loader.ClassLoaders$BootClassLoader`     |     1 |    984 B | ▏                |
 | `jdk.internal.loader.ClassLoaders$PlatformClassLoader` |     1 |    984 B | ▏                |
-| `java.util.concurrent.ConcurrentHashMap$Node`          |    10 |    720 B | ▏                |
+| `java.util.concurrent.ConcurrentHashMap$Node`          |    10 |    400 B | ▏                |
 | `sun.util.locale.BaseLocale$Key`                       |    10 |    400 B | ▏                |
 |   ↳ `java.util.concurrent.ConcurrentHashMap$Node`      |    10 |    720 B | ▏                |
-| `java.lang.Class`                                      |     1 |    304 B | ▏                |
+| `java.lang.Class`                                      |     1 |    280 B | ▏                |
 | `sun.security.util.CryptoAlgorithmConstraints`         |     1 |    280 B | ▏                |
 |   ↳ `java.lang.Class`                                  |     1 |    304 B | ▏                |
 
 **`long[]`**
 
-| Holder Class                                                               | Count | Retained |                  |
-| -------------------------------------------------------------------------- | ----: | -------: | ---------------- |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                     |   129 |   1.0 MB | ████████████████ |
-|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`  |    34 | 985.7 KB | ███████████████▎ |
-|   ↳ `java.lang.ThreadLocal$ThreadLocalMap$Entry`                           |     1 |  29.0 KB | ▍                |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`      |    59 | 991.0 KB | ███████████████▎ |
-| `java.util.ArrayList`                                                      |   102 | 148.4 KB | ██▎              |
-| `scala.collection.mutable.ArrayBuffer`                                     |     1 | 125.8 KB | █▉               |
-| `java.util.ImmutableCollections$SetN`                                      |   149 |  90.1 KB | █▍               |
-| `scala.concurrent.stm.skel.SimpleRandom$`                                  |     1 |  64.0 KB | ▉                |
-| `java.lang.ThreadLocal$ThreadLocalMap$Entry`                               |     1 |  29.0 KB | ▍                |
-| `java.util.concurrent.atomic.AtomicReferenceArray`                         |     2 |  12.8 KB | ▏                |
-| `java.lang.Class`                                                          |     7 |  10.3 KB | ▏                |
-|   ↳ `java.lang.Object[]`                                                   |   806 | 127.6 KB | █▉               |
-|   ↳ `java.lang.invoke.DirectMethodHandle$Constructor`                      |    70 |   4.5 KB | ▏                |
-|   ↳ `java.lang.invoke.MemberName`                                          |    61 |    976 B | ▏                |
-|   ↳ `java.lang.Class`                                                      |    18 |    432 B | ▏                |
-|   ↳ `org.renaissance.harness.Config$$Lambda+0x00007e41c0116280`            |     1 |     48 B | ▏                |
-|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                    |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.TxnExecutor$$$Lambda+0x00007e41c01b7628`         |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.skel.SimpleRandom$$$Lambda+0x00007e41c01c4000`   |     1 |     48 B | ▏                |
-| `java.lang.invoke.LambdaForm$Name`                                         |   277 |   7.7 KB | ▏                |
+| Holder Class                                                                        | Count | Retained |                  |
+| ----------------------------------------------------------------------------------- | ----: | -------: | ---------------- |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                              |   129 |   1.0 MB | ████████████████ |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`           |    34 | 985.7 KB | ███████████████▎ |
+|   ↳ `java.lang.ThreadLocal$ThreadLocalMap$Entry`                                    |     1 |  29.0 KB | ▍                |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`               |    34 | 985.7 KB | ███████████████▎ |
+| `scala.concurrent.stm.skel.SimpleRandom$`                                           |     1 |  64.0 KB | ▉                |
+| `java.lang.ThreadLocal$ThreadLocalMap$Entry`                                        |     1 |  29.0 KB | ▍                |
+| `java.lang.Class`                                                                   |     7 |  10.3 KB | ▏                |
+|   ↳ `java.lang.Object[]`                                                            |   806 | 127.6 KB | █▉               |
+|   ↳ `java.lang.invoke.MemberName`                                                   |    61 |    960 B | ▏                |
+|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                             |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0`          |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0`          |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` |     1 |     48 B | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007e41c00d2a28`                                    |     1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007e41c00d7750`                                 |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00dd6a0`       |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00de018`       |     1 |     48 B | ▏                |
+| `java.util.concurrent.atomic.AtomicLongArray`                                       |     1 |   4.0 KB | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.WakeupManager`                                      |     1 |   4.0 KB | ▏                |
+| `scala.concurrent.stm.ccstm.WakeupManager`                                          |     1 |   4.0 KB | ▏                |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`               |    25 |   2.9 KB | ▏                |
+| `scala.concurrent.stm.ccstm.RetrySet`                                               |    25 |   2.9 KB | ▏                |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`           |    25 |   5.3 KB | ▏                |
+| `(GC Root)`                                                                         |     1 |   2.1 KB | ▏                |
 
 **`java.util.jar.JarFile`**
 
@@ -5943,8 +5961,7 @@ _For each class above with holder data, the immediate-dominator class breakdown.
 
 | Holder Class                                               | Count | Retained |                  |
 | ---------------------------------------------------------- | ----: | -------: | ---------------- |
-| `java.util.jar.JarFile`                                    |     8 |   1.1 MB | ████████████████ |
-| `java.lang.ref.SoftReference`                              |     8 |   1.1 MB | ███████████████▉ |
+| `java.lang.ref.SoftReference`                              |     8 |   1.1 MB | ████████████████ |
 |   ↳ `java.util.jar.JarFile`                                |     8 |   1.1 MB | ████████████████ |
 |   ↳ `java.lang.ref.SoftReference[]`                        |   129 |  15.1 KB | ▏                |
 |   ↳ `jdk.internal.loader.ClassLoaders$BootClassLoader`     |     1 |    984 B | ▏                |
@@ -5952,6 +5969,7 @@ _For each class above with holder data, the immediate-dominator class breakdown.
 |   ↳ `jdk.internal.loader.ClassLoaders$AppClassLoader`      |     1 |    984 B | ▏                |
 |   ↳ `sun.util.locale.BaseLocale$Key`                       |    10 |    400 B | ▏                |
 |   ↳ `sun.security.util.CryptoAlgorithmConstraints`         |     1 |    280 B | ▏                |
+| `java.util.jar.JarFile`                                    |     8 |   1.1 MB | ████████████████ |
 | `java.lang.ref.SoftReference[]`                            |   129 |  15.1 KB | ▏                |
 | `jdk.internal.loader.ClassLoaders$AppClassLoader`          |     1 |    984 B | ▏                |
 | `jdk.internal.loader.ClassLoaders$BootClassLoader`         |     1 |    984 B | ▏                |
@@ -5972,72 +5990,85 @@ _For each class above with holder data, the immediate-dominator class breakdown.
 | `scala.concurrent.stm.ccstm.InTxnImpl`                                    |   258 |   1.0 MB | ████████████████ |
 |   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` |    34 | 985.7 KB | ███████████████▏ |
 |   ↳ `java.lang.ThreadLocal$ThreadLocalMap$Entry`                          |     1 |  29.0 KB | ▍                |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`     |    59 | 991.0 KB | ███████████████▎ |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`     |    34 | 985.7 KB | ███████████████▏ |
 | `java.lang.ThreadLocal$ThreadLocalMap$Entry`                              |     1 |  29.0 KB | ▍                |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`     |    25 |   1.8 KB | ▏                |
 | `scala.concurrent.stm.ccstm.RetrySet`                                     |    25 |   1.8 KB | ▏                |
 |   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` |    25 |   5.3 KB | ▏                |
 
 **`int[]`**
 
-| Holder Class                                                               | Count | Retained |                  |
-| -------------------------------------------------------------------------- | ----: | -------: | ---------------- |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`      |    34 | 985.7 KB | ████████████████ |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                     |   258 | 650.0 KB | ██████████▌      |
-|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`  |    34 | 985.7 KB | ████████████████ |
-|   ↳ `java.lang.ThreadLocal$ThreadLocalMap$Entry`                           |     1 |  29.0 KB | ▍                |
-| `java.util.zip.ZipFile$Source`                                             |    38 | 177.6 KB | ██▉              |
-| `java.util.ArrayList`                                                      |   102 | 148.4 KB | ██▍              |
-| `scala.collection.mutable.ArrayBuffer`                                     |     1 | 125.8 KB | ██               |
-| `java.util.ImmutableCollections$SetN`                                      |   149 |  90.1 KB | █▍               |
-| `jdk.internal.math.FDBigInteger[]`                                         |   341 |  34.8 KB | ▌                |
-| `java.lang.ThreadLocal$ThreadLocalMap$Entry`                               |     1 |  29.0 KB | ▍                |
-| `jdk.internal.math.FDBigInteger`                                           |   341 |  24.2 KB | ▍                |
-|   ↳ `jdk.internal.math.FDBigInteger[]`                                     |   340 |  34.8 KB | ▌                |
-|   ↳ `java.lang.Object[]`                                                   |     1 |     48 B | ▏                |
-| `java.lang.Class`                                                          |   616 |  20.7 KB | ▎                |
-|   ↳ `java.lang.Object[]`                                                   |   806 | 127.6 KB | ██               |
-|   ↳ `java.lang.invoke.DirectMethodHandle$Constructor`                      |    70 |   4.5 KB | ▏                |
-|   ↳ `java.lang.invoke.MemberName`                                          |    61 |    976 B | ▏                |
-|   ↳ `java.lang.Class`                                                      |    18 |    432 B | ▏                |
-|   ↳ `org.renaissance.harness.Config$$Lambda+0x00007e41c0116280`            |     1 |     48 B | ▏                |
-|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                    |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.TxnExecutor$$$Lambda+0x00007e41c01b7628`         |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.skel.SimpleRandom$$$Lambda+0x00007e41c01c4000`   |     1 |     48 B | ▏                |
+| Holder Class                                                                        | Count | Retained |                  |
+| ----------------------------------------------------------------------------------- | ----: | -------: | ---------------- |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`               |    34 | 650.0 KB | ████████████████ |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                              |   258 | 650.0 KB | ████████████████ |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`           |    34 | 985.7 KB | ████████████████ |
+|   ↳ `java.lang.ThreadLocal$ThreadLocalMap$Entry`                                    |     1 |  29.0 KB | ▋                |
+| `java.util.zip.ZipFile$Source`                                                      |    38 | 177.6 KB | ████▎            |
+| `java.lang.ThreadLocal$ThreadLocalMap$Entry`                                        |     1 |  29.0 KB | ▋                |
+| `jdk.internal.math.FDBigInteger`                                                    |   341 |  24.2 KB | ▌                |
+|   ↳ `jdk.internal.math.FDBigInteger[]`                                              |   340 |  34.8 KB | ▊                |
+|   ↳ `java.lang.Object[]`                                                            |     1 |     48 B | ▏                |
+| `jdk.internal.math.FDBigInteger[]`                                                  |   340 |  24.2 KB | ▌                |
+| `java.lang.Class`                                                                   |   616 |  20.7 KB | ▌                |
+|   ↳ `java.lang.Object[]`                                                            |   806 | 127.6 KB | ███▏             |
+|   ↳ `java.lang.invoke.MemberName`                                                   |    61 |    960 B | ▏                |
+|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                             |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0`          |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0`          |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` |     1 |     48 B | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007e41c00d2a28`                                    |     1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007e41c00d7750`                                 |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00dd6a0`       |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00de018`       |     1 |     48 B | ▏                |
+| `java.math.BigInteger`                                                              |    59 |   1.4 KB | ▏                |
+|   ↳ `java.lang.Class`                                                               |    20 |    128 B | ▏                |
+|   ↳ `java.math.BigInteger[]`                                                        |    70 |      0 B |                  |
+| `java.lang.invoke.MemberName`                                                       |    61 |    960 B | ▏                |
+| `java.lang.Object[]`                                                                |     6 |    664 B | ▏                |
+|   ↳ `java.lang.Class`                                                               | 1,288 |   2.6 MB | ████████████████ |
+|   ↳ `scala.concurrent.stm.ccstm.InTxnImpl`                                          |   129 | 585.3 KB | ██████████████▍  |
+|   ↳ `java.util.ArrayList`                                                           |   102 | 148.4 KB | ███▋             |
+|   ↳ `scala.collection.mutable.ArrayBuffer`                                          |     1 | 125.8 KB | ███              |
+|   ↳ `java.util.ImmutableCollections$SetN`                                           |   149 |  87.0 KB | ██▏              |
+|   ↳ `java.util.concurrent.atomic.AtomicReferenceArray`                              |     2 |  12.8 KB | ▎                |
+|   ↳ `java.lang.invoke.LambdaForm$Name`                                              |   277 |   7.7 KB | ▏                |
+|   ↳ `java.util.concurrent.CopyOnWriteArrayList`                                     |    77 |   7.5 KB | ▏                |
+|   ↳ `java.util.ImmutableCollections$MapN`                                           |     6 |   5.6 KB | ▏                |
+|   ↳ `java.lang.OutOfMemoryError`                                                    |     4 |   2.7 KB | ▏                |
 
 **`java.util.concurrent.ConcurrentHashMap`**
 
-| Holder Class                                                               | Count | Retained |                  |
-| -------------------------------------------------------------------------- | ----: | -------: | ---------------- |
-| `java.util.jar.JarFile`                                                    |     8 |   1.1 MB | ████████████████ |
-| `java.util.concurrent.ConcurrentHashMap$Node[]`                            | 5,713 | 465.8 KB | ██████▋          |
-| `java.lang.Object[]`                                                       |   806 | 127.6 KB | █▊               |
-| `java.lang.Class`                                                          |    27 | 117.2 KB | █▋               |
-|   ↳ `java.lang.Object[]`                                                   |   806 | 127.6 KB | █▊               |
-|   ↳ `java.lang.invoke.DirectMethodHandle$Constructor`                      |    70 |   4.5 KB | ▏                |
-|   ↳ `java.lang.invoke.MemberName`                                          |    61 |    976 B | ▏                |
-|   ↳ `java.lang.Class`                                                      |    18 |    432 B | ▏                |
-|   ↳ `org.renaissance.harness.Config$$Lambda+0x00007e41c0116280`            |     1 |     48 B | ▏                |
-|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                    |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0` |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.TxnExecutor$$$Lambda+0x00007e41c01b7628`         |     1 |     48 B | ▏                |
-|   ↳ `scala.concurrent.stm.skel.SimpleRandom$$$Lambda+0x00007e41c01c4000`   |     1 |     48 B | ▏                |
-| `java.time.zone.TzdbZoneRulesProvider`                                     |     1 | 115.7 KB | █▋               |
-|   ↳ `java.lang.Class`                                                      |     1 | 118.2 KB | █▋               |
-| `java.net.URLClassLoader`                                                  |     8 |  92.5 KB | █▎               |
-| `jdk.internal.loader.ClassLoaders$AppClassLoader`                          |     7 |  60.9 KB | ▉                |
-| `sun.security.provider.Sun`                                                |     3 |  53.2 KB | ▊                |
-| `jdk.internal.util.ReferencedKeySet`                                       |     1 |  50.3 KB | ▋                |
-| `jdk.internal.util.ReferencedKeyMap`                                       |     1 |  50.1 KB | ▋                |
-|   ↳ `jdk.internal.util.ReferencedKeySet`                                   |     1 |  50.3 KB | ▋                |
+| Holder Class                                                                        | Count | Retained |                  |
+| ----------------------------------------------------------------------------------- | ----: | -------: | ---------------- |
+| `java.lang.Class`                                                                   |    27 | 117.2 KB | ████████████████ |
+|   ↳ `java.lang.Object[]`                                                            |   806 | 127.6 KB | ████████████████ |
+|   ↳ `java.lang.invoke.MemberName`                                                   |    61 |    960 B | ▏                |
+|   ↳ `scala.sys.BooleanProp$$$Lambda+0x00007e41c013dbc0`                             |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a36a0`          |     1 |     48 B | ▏                |
+|   ↳ `scala.concurrent.stm.ccstm.CCSTMExecutor$$$Lambda+0x00007e41c01a2eb0`          |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` |     1 |     48 B | ▏                |
+|   ↳ `scopt.OptionDef$$Lambda+0x00007e41c00d2a28`                                    |     1 |     48 B | ▏                |
+|   ↳ `scopt.Read$$anon$2$$Lambda+0x00007e41c00d7750`                                 |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00dd6a0`       |     1 |     48 B | ▏                |
+|   ↳ `org.renaissance.harness.ConfigParser$$anon$1$$Lambda+0x00007e41c00de018`       |     1 |     48 B | ▏                |
+| `java.lang.Object[]`                                                                |   806 | 117.2 KB | ████████████████ |
+| `java.time.zone.TzdbZoneRulesProvider`                                              |     1 | 115.7 KB | ███████████████▊ |
+|   ↳ `java.lang.Class`                                                               |     1 | 118.2 KB | ████████████████ |
+| `java.net.URLClassLoader`                                                           |     8 |  92.5 KB | ████████████▋    |
+| `jdk.internal.loader.ClassLoaders$AppClassLoader`                                   |     7 |  60.9 KB | ████████▎        |
+| `sun.security.provider.Sun`                                                         |     3 |  53.2 KB | ███████▎         |
+| `jdk.internal.util.ReferencedKeyMap`                                                |     1 |  50.1 KB | ██████▊          |
+|   ↳ `jdk.internal.util.ReferencedKeySet`                                            |     1 |  50.3 KB | ██████▊          |
+| `jdk.internal.util.ReferencedKeySet`                                                |     1 |  50.1 KB | ██████▊          |
+| `jdk.internal.loader.ClassLoaders$PlatformClassLoader`                              |     7 |  49.9 KB | ██████▊          |
+| `(GC Root)`                                                                         |     1 |  34.0 KB | ████▋            |
 
 **`java.util.concurrent.ConcurrentHashMap$Node[]`**
 
 | Holder Class                                               | Count | Retained |                  |
 | ---------------------------------------------------------- | ----: | -------: | ---------------- |
-| `java.util.concurrent.ConcurrentHashMap`                   |    93 | 608.6 KB | ████████████████ |
+| `java.util.concurrent.ConcurrentHashMap`                   |    93 | 604.7 KB | ████████████████ |
 |   ↳ `java.lang.Class`                                      |    27 | 117.2 KB | ███              |
 |   ↳ `java.time.zone.TzdbZoneRulesProvider`                 |     1 | 115.7 KB | ███              |
 |   ↳ `java.net.URLClassLoader`                              |     8 |  92.5 KB | ██▍              |
@@ -6047,7 +6078,7 @@ _For each class above with holder data, the immediate-dominator class breakdown.
 |   ↳ `jdk.internal.loader.ClassLoaders$PlatformClassLoader` |     7 |  49.9 KB | █▎               |
 |   ↳ `jdk.internal.module.ServicesCatalog`                  |     4 |  12.4 KB | ▎                |
 |   ↳ `java.util.Properties`                                 |     4 |   8.4 KB | ▏                |
-|   ↳ `java.security.Permissions`                            |     9 |   3.8 KB | ▏                |
+|   ↳ `java.lang.ref.SoftReference`                          |     4 |   3.0 KB | ▏                |
 | `java.lang.Class`                                          |    27 | 117.2 KB | ███              |
 | `java.time.zone.TzdbZoneRulesProvider`                     |     1 | 115.7 KB | ███              |
 | `java.net.URLClassLoader`                                  |     8 |  92.5 KB | ██▍              |
@@ -6207,145 +6238,147 @@ _Per-thread call stacks and retained heap. A thread keeps everything on its stac
 
 _Name, shallow/retained heap, max single-local retained, TL root count, context class loader, daemon flag, priority, and thread state for every recorded thread._
 
-| Name                           | Shallow | Retained | Max Local Retained | TL Roots | Context Class Loader                   | Daemon | Priority | State                                                  |                  |
-| ------------------------------ | ------: | -------: | -----------------: | -------: | -------------------------------------- | ------ | -------: | ------------------------------------------------------ | ---------------- |
-| [main](#thread-1)              |   104 B | 302.4 KB |           155.3 KB |       97 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, in Object.wait] | ████████████████ |
-| [Reference Handler](#thread-2) |   104 B |    200 B |                0 B |        — | `—`                                    | Yes    |       10 | [alive, runnable]                                      | ▏                |
-| [Finalizer](#thread-3)         |   104 B |    200 B |               40 B |        7 | `—`                                    | Yes    |        8 | [alive, waiting, waiting indefinitely, in Object.wait] | ▏                |
-| [Common-Cleaner](#thread-6)    |   104 B |    160 B |              128 B |       12 | `—`                                    | Yes    |        8 | [alive, waiting, waiting with timeout, parked]         | ▏                |
-| [Thread-259](#thread-7)        |   120 B | 155.3 KB |                0 B |        — | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting with timeout, sleeping]       | ████████▏        |
-| [Thread-131](#thread-8)        |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-132](#thread-9)        |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-133](#thread-10)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-134](#thread-11)       |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-135](#thread-12)       |   128 B |  29.8 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-136](#thread-13)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-137](#thread-14)       |   128 B |  29.7 KB |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-138](#thread-15)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-139](#thread-16)       |   128 B |  29.8 KB |            29.0 KB |        7 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-140](#thread-17)       |   128 B |    560 B |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-141](#thread-18)       |   128 B |  29.8 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
-| [Thread-142](#thread-19)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-143](#thread-20)       |   128 B |    600 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-144](#thread-21)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-145](#thread-22)       |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-146](#thread-23)       |   128 B |  29.8 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-147](#thread-24)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-148](#thread-25)       |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-149](#thread-26)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-150](#thread-27)       |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-151](#thread-28)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-152](#thread-29)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-153](#thread-30)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-154](#thread-31)       |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-155](#thread-32)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-156](#thread-33)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-157](#thread-34)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-158](#thread-35)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-159](#thread-36)       |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-160](#thread-37)       |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-161](#thread-38)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-162](#thread-39)       |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-163](#thread-40)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-164](#thread-41)       |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-165](#thread-42)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-166](#thread-43)       |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-167](#thread-44)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-168](#thread-45)       |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-169](#thread-46)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-170](#thread-47)       |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-171](#thread-48)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-172](#thread-49)       |   128 B |  29.9 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
-| [Thread-173](#thread-50)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-174](#thread-51)       |   128 B |  29.8 KB |            29.0 KB |        7 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-175](#thread-52)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-176](#thread-53)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-177](#thread-54)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-178](#thread-55)       |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-179](#thread-56)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-180](#thread-57)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-181](#thread-58)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-182](#thread-59)       |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-183](#thread-60)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-184](#thread-61)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-185](#thread-62)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-186](#thread-63)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-187](#thread-64)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-188](#thread-65)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-189](#thread-66)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-190](#thread-67)       |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-191](#thread-68)       |   128 B |    584 B |            29.0 KB |       16 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-192](#thread-69)       |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-193](#thread-70)       |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-194](#thread-71)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-195](#thread-72)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-196](#thread-73)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-197](#thread-74)       |   128 B |    584 B |            29.0 KB |       21 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, blocked on monitor]                            | ▏                |
-| [Thread-198](#thread-75)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-199](#thread-76)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-200](#thread-77)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-201](#thread-78)       |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-202](#thread-79)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-203](#thread-80)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-204](#thread-81)       |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-205](#thread-82)       |   128 B |  29.8 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
-| [Thread-206](#thread-83)       |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-207](#thread-84)       |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-208](#thread-85)       |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-209](#thread-86)       |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-210](#thread-87)       |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-211](#thread-88)       |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-212](#thread-89)       |   128 B |    560 B |            29.0 KB |       10 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-213](#thread-90)       |   128 B |    584 B |            29.0 KB |       21 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, blocked on monitor]                            | ▏                |
-| [Thread-214](#thread-91)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-215](#thread-92)       |   128 B |    600 B |            29.0 KB |       14 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-216](#thread-93)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-217](#thread-94)       |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-218](#thread-95)       |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-219](#thread-96)       |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-220](#thread-97)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-221](#thread-98)       |   128 B |    584 B |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-222](#thread-99)       |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-223](#thread-100)      |   128 B |  29.9 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
-| [Thread-224](#thread-101)      |   128 B |  29.8 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-225](#thread-102)      |   128 B |    560 B |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-226](#thread-103)      |   128 B |  29.7 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-227](#thread-104)      |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-228](#thread-105)      |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-229](#thread-106)      |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-230](#thread-107)      |   128 B |  29.9 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
-| [Thread-231](#thread-108)      |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-232](#thread-109)      |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-233](#thread-110)      |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-234](#thread-111)      |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-235](#thread-112)      |   128 B |  29.8 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
-| [Thread-236](#thread-113)      |   128 B |  29.8 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
-| [Thread-237](#thread-114)      |   128 B |    560 B |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-238](#thread-115)      |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-239](#thread-116)      |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-240](#thread-117)      |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-241](#thread-118)      |   128 B |  29.7 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-242](#thread-119)      |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-243](#thread-120)      |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-244](#thread-121)      |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-245](#thread-122)      |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
-| [Thread-246](#thread-123)      |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-247](#thread-124)      |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-248](#thread-125)      |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-249](#thread-126)      |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-250](#thread-127)      |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-251](#thread-128)      |   128 B |    584 B |            29.0 KB |       21 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, blocked on monitor]                            | ▏                |
-| [Thread-252](#thread-129)      |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-253](#thread-130)      |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-254](#thread-131)      |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-255](#thread-132)      |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-256](#thread-133)      |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-257](#thread-134)      |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
-| [Thread-258](#thread-135)      |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Name                      | Shallow | Retained | Max Local Retained | TL Roots | Context Class Loader                   | Daemon | Priority | State                                                  |                  |
+| ------------------------- | ------: | -------: | -----------------: | -------: | -------------------------------------- | ------ | -------: | ------------------------------------------------------ | ---------------- |
+| [main](#thread-1)         |   104 B | 302.4 KB |           155.3 KB |       97 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, in Object.wait] | ████████████████ |
+| Reference Handler         |   104 B |    200 B |                0 B |        — | `—`                                    | Yes    |       10 | [alive, runnable]                                      | ▏                |
+| Finalizer                 |   104 B |    200 B |               40 B |        7 | `—`                                    | Yes    |        8 | [alive, waiting, waiting indefinitely, in Object.wait] | ▏                |
+| Common-Cleaner            |   104 B |    160 B |              128 B |       12 | `—`                                    | Yes    |        8 | [alive, waiting, waiting with timeout, parked]         | ▏                |
+| [Thread-259](#thread-7)   |   120 B | 155.3 KB |                0 B |        — | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting with timeout, sleeping]       | ████████▏        |
+| Thread-131                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-132](#thread-9)   |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| [Thread-133](#thread-10)  |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-134                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-135](#thread-12)  |   128 B |  29.8 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| [Thread-136](#thread-13)  |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-137                |   128 B |  29.7 KB |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-138                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-139](#thread-16)  |   128 B |  29.8 KB |            29.0 KB |        7 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-140                |   128 B |    560 B |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-141](#thread-18)  |   128 B |  29.8 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
+| Thread-142                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-143                |   128 B |    600 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-144](#thread-21)  |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-145                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-146](#thread-23)  |   128 B |  29.8 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-147                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-148                |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| [Thread-149](#thread-26)  |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-150                |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-151                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-152](#thread-29)  |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-153                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-154                |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-155                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-156](#thread-33)  |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-157                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-158                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-159                |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-160                |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-161                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-162                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-163](#thread-40)  |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-164                |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-165                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-166                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-167                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-168                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-169                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-170                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-171                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-172](#thread-49)  |   128 B |  29.9 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
+| Thread-173                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-174](#thread-51)  |   128 B |  29.8 KB |            29.0 KB |        7 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| [Thread-175](#thread-52)  |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-176                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-177                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-178                |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-179                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-180                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-181                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-182                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-183                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-184                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-185                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-186                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-187                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-188                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-189](#thread-66)  |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-190                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-191                |   128 B |    584 B |            29.0 KB |       16 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-192                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-193                |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-194                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-195                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-196                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-197                |   128 B |    584 B |            29.0 KB |       21 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, blocked on monitor]                            | ▏                |
+| Thread-198                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-199                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-200                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-201                |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-202                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-203                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-204                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-205                |   128 B |  29.8 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
+| Thread-206                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-207                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-208                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-209                |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-210                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-211                |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-212                |   128 B |    560 B |            29.0 KB |       10 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-213                |   128 B |    584 B |            29.0 KB |       21 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, blocked on monitor]                            | ▏                |
+| Thread-214                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-215                |   128 B |    600 B |            29.0 KB |       14 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-216                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-217                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-218                |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-219                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-220                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-221                |   128 B |    584 B |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-222                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-223](#thread-100) |   128 B |  29.9 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
+| Thread-224                |   128 B |  29.8 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-225                |   128 B |    560 B |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-226                |   128 B |  29.7 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-227                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-228                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-229                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| [Thread-230](#thread-107) |   128 B |  29.9 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
+| Thread-231                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-232                |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-233                |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-234                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-235                |   128 B |  29.8 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
+| Thread-236                |   128 B |  29.8 KB |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, waiting, waiting indefinitely, parked]         | █▌               |
+| Thread-237                |   128 B |    560 B |            29.0 KB |       13 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-238                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-239                |   128 B |  29.7 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-240                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-241                |   128 B |  29.7 KB |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-242                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-243                |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-244                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-245                |   128 B |  29.8 KB |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | █▌               |
+| Thread-246                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-247                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-248                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-249                |   128 B |    584 B |            29.0 KB |       15 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-250                |   128 B |    560 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-251                |   128 B |    584 B |            29.0 KB |       21 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, blocked on monitor]                            | ▏                |
+| Thread-252                |   128 B |    584 B |            29.0 KB |        8 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-253                |   128 B |    584 B |            29.0 KB |       12 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-254                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-255                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-256                |   128 B |    584 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-257                |   128 B |    560 B |            29.0 KB |       11 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+| Thread-258                |   128 B |    584 B |            29.0 KB |        9 | `java/net/URLClassLoader @ 0x80300d20` | No     |        5 | [alive, runnable]                                      | ▏                |
+
+_Call stacks below for the 20 threads retaining the most heap; the other 113 are listed in the table above._
 
 <a id="thread-1"></a>
 
-### Thread 1 "main" (java/lang/Thread)
+### Thread 1 "main" (java.lang.Thread)
 
 _Local roots: 97._
 
@@ -6368,120 +6401,12 @@ _Showing top 20 of 97 by retained heap; retained sizes overlap, so totals may ex
 
 _Frame percentages are of this thread's 302.4 KB retained heap._
 
-- `java.lang.Thread.join (Thread.java:2079)`
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` retains 584 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` retains 584 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` retains 584 B (<0.1% of thread retained)
-- `java.lang.Thread.join (Thread.java:2155)`
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` retains 584 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$.$anonfun$time$5 (RealityShowPhilosophers.scala:102)`
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` retains 584 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$.$anonfun$time$5$adapted (RealityShowPhilosophers.scala:102)`
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` retains 584 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608.apply (Unknown Source)`
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` retains 584 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` retains 64 B (<0.1% of thread retained)
-- `scala.collection.IndexedSeqOptimized.foreach (IndexedSeqOptimized.scala:36)`
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` retains 64 B (<0.1% of thread retained)
-  - `scala.collection.mutable.ArrayOps$ofRef` retains 16 B (<0.1% of thread retained)
-- `scala.collection.mutable.ArrayOps$ofRef.foreach (ArrayOps.scala:198)`
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` retains 64 B (<0.1% of thread retained)
-  - `scala.collection.mutable.ArrayOps$ofRef` retains 16 B (<0.1% of thread retained)
 - `org.renaissance.scala.stm.RealityShowPhilosophers$.time (RealityShowPhilosophers.scala:102)`
   - `org.renaissance.scala.stm.RealityShowPhilosophers$CameraThread` retains 155.3 KB (1.3% of thread retained)
-  - `scala.collection.immutable.Vector` retains 776 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$Fork[]` retains 528 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread[]` retains 528 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$` retains 16 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$.run (RealityShowPhilosophers.scala:109)`
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$` retains 16 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.Philosophers.run (Philosophers.scala:43)`
-  - `org.renaissance.core.BenchmarkSuite$SuiteBenchmarkContext` retains 296 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.Philosophers` retains 24 B (<0.1% of thread retained)
-
-<a id="thread-2"></a>
-
-### Thread 2 "Reference Handler" (java/lang/ref/Reference$ReferenceHandler)
-
-_Local roots: 0._
-
-- `java.lang.ref.Reference.waitForReferencePendingList (Native Method)`
-- `java.lang.ref.Reference.processPendingReferences (Reference.java:246)`
-- `java.lang.ref.Reference$ReferenceHandler.run (Reference.java:208)`
-
-<a id="thread-3"></a>
-
-### Thread 3 "Finalizer" (java/lang/ref/Finalizer$FinalizerThread)
-
-_Local roots: 7._
-
-**Local root objects:**
-
-| Object                                    | Count | Shallow | Retained |
-| ----------------------------------------- | ----: | ------: | -------: |
-| `java.lang.ref.NativeReferenceQueue`      |    ×3 |    40 B |     40 B |
-| `java.lang.ref.NativeReferenceQueue$Lock` |    ×3 |    16 B |     16 B |
-| `java.lang.System$2`                      |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 200 B retained heap._
-
-- `java.lang.Object.wait (Object.java:366)`
-  - `java.lang.ref.NativeReferenceQueue$Lock` retains 16 B (<0.1% of thread retained)
-- `java.lang.Object.wait (Object.java:339)`
-  - `java.lang.ref.NativeReferenceQueue$Lock` retains 16 B (<0.1% of thread retained)
-- `java.lang.ref.NativeReferenceQueue.await (NativeReferenceQueue.java:48)`
-  - `java.lang.ref.NativeReferenceQueue` retains 40 B (<0.1% of thread retained)
-- `java.lang.ref.ReferenceQueue.remove0 (ReferenceQueue.java:158)`
-  - `java.lang.ref.NativeReferenceQueue` retains 40 B (<0.1% of thread retained)
-- `java.lang.ref.NativeReferenceQueue.remove (NativeReferenceQueue.java:89)`
-  - `java.lang.ref.NativeReferenceQueue` retains 40 B (<0.1% of thread retained)
-  - `java.lang.ref.NativeReferenceQueue$Lock` retains 16 B (<0.1% of thread retained)
-- `java.lang.ref.Finalizer$FinalizerThread.run (Finalizer.java:173)`
-  - `java.lang.System$2` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-6"></a>
-
-### Thread 6 "Common-Cleaner" (jdk/internal/misc/InnocuousThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                  | Count | Shallow | Retained |
-| ----------------------------------------------------------------------- | ----: | ------: | -------: |
-| `java.lang.Class`                                                       |    ×2 |    32 B |    128 B |
-| `java.util.concurrent.TimeUnit`                                         |     1 |    80 B |     80 B |
-| `java.lang.ref.ReferenceQueue`                                          |    ×3 |    32 B |     48 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode`   |     1 |    32 B |     32 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` |    ×2 |    24 B |     24 B |
-| `jdk.internal.ref.CleanerImpl`                                          |    ×3 |    24 B |     24 B |
-
-_Frame percentages are of this thread's 160 B retained heap._
-
-- `java.util.concurrent.locks.LockSupport.parkNanos (LockSupport.java:269)`
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` retains 24 B (<0.1% of thread retained)
-- `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await (AbstractQueuedSynchronizer.java:1886)`
-  - `java.util.concurrent.TimeUnit` retains 80 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode` retains 32 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` retains 24 B (<0.1% of thread retained)
-- `java.lang.ref.ReferenceQueue.await (ReferenceQueue.java:71)`
-  - `java.lang.ref.ReferenceQueue` retains 48 B (<0.1% of thread retained)
-- `java.lang.ref.ReferenceQueue.remove0 (ReferenceQueue.java:143)`
-  - `java.lang.ref.ReferenceQueue` retains 48 B (<0.1% of thread retained)
-- `java.lang.ref.ReferenceQueue.remove (ReferenceQueue.java:218)`
-  - `java.lang.ref.ReferenceQueue` retains 48 B (<0.1% of thread retained)
-- `jdk.internal.ref.CleanerImpl.run (CleanerImpl.java:140)`
-  - `jdk.internal.ref.CleanerImpl` retains 24 B (<0.1% of thread retained)
-- `java.lang.Thread.runWith (Thread.java:1596)`
-  - `java.lang.Class` retains 128 B (<0.1% of thread retained)
-  - `jdk.internal.ref.CleanerImpl` retains 24 B (<0.1% of thread retained)
-- `java.lang.Thread.run (Thread.java:1583)`
-  - `java.lang.Class` retains 128 B (<0.1% of thread retained)
-  - `jdk.internal.ref.CleanerImpl` retains 24 B (<0.1% of thread retained)
 
 <a id="thread-7"></a>
 
-### Thread 7 "Thread-259" (org/renaissance/scala/stm/RealityShowPhilosophers$CameraThread)
+### Thread 7 "Thread-259" (org.renaissance.scala.stm.RealityShowPhilosophers$CameraThread)
 
 _Local roots: 0._
 
@@ -6489,1493 +6414,9 @@ _Local roots: 0._
 - `java.lang.Thread.sleep (Thread.java:509)`
 - `org.renaissance.scala.stm.RealityShowPhilosophers$CameraThread.run (RealityShowPhilosophers.scala:58)`
 
-<a id="thread-8"></a>
-
-### Thread 8 "Thread-131" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |    ×2 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.detach (InTxnImpl.scala:677)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.finishTopLevelCommit (InTxnImpl.scala:636)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-9"></a>
-
-### Thread 9 "Thread-132" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-10"></a>
-
-### Thread 10 "Thread-133" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-11"></a>
-
-### Thread 11 "Thread-134" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-12"></a>
-
-### Thread 12 "Thread-135" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×3 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.changed (RetrySet.scala:98)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:49)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-13"></a>
-
-### Thread 13 "Thread-136" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-14"></a>
-
-### Thread 14 "Thread-137" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 13._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×3 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |    ×2 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.7 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.assign (TxnSlotManager.scala:41)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelBegin (InTxnImpl.scala:562)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:524)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-15"></a>
-
-### Thread 15 "Thread-138" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-16"></a>
-
-### Thread 16 "Thread-139" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 7._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-17"></a>
-
-### Thread 17 "Thread-140" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 13._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.WakeupManager`                                                       |    ×2 |    32 B |   8.7 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.WakeupManager.trigger (WakeupManager.scala:113)`
-  - `scala.concurrent.stm.ccstm.WakeupManager` retains 8.7 KB (0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.WakeupManager.trigger (WakeupManager.scala:103)`
-  - `scala.concurrent.stm.ccstm.WakeupManager` retains 8.7 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:722)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-18"></a>
-
-### Thread 18 "Thread-141" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode`                            |     1 |    32 B |     32 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode`                               |     1 |    32 B |     32 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire (AbstractQueuedSynchronizer.java:788)`
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode` retains 32 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode` retains 32 B (<0.1% of thread retained)
-- `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:69)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-19"></a>
-
-### Thread 19 "Thread-142" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-20"></a>
-
-### Thread 20 "Thread-143" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 15._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×6 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×2 |    24 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `scala.Some`                                                                                     |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 600 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.acquireOwnership (InTxnRefOps.scala:45)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.set (InTxnRefOps.scala:254)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-  - `scala.Some` retains 16 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:32)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-21"></a>
-
-### Thread 21 "Thread-144" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-22"></a>
-
-### Thread 22 "Thread-145" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-23"></a>
-
-### Thread 23 "Thread-146" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:81)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-24"></a>
-
-### Thread 24 "Thread-147" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-25"></a>
-
-### Thread 25 "Thread-148" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.7 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-26"></a>
-
-### Thread 26 "Thread-149" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-27"></a>
-
-### Thread 27 "Thread-150" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 15._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×3 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTM$`                                                              |     1 |    72 B |     96 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×2 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.CCSTM$.weakAwaitTxnUnowned (CCSTM.scala:229)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM$` retains 96 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-28"></a>
-
-### Thread 28 "Thread-151" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-29"></a>
-
-### Thread 29 "Thread-152" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-30"></a>
-
-### Thread 30 "Thread-153" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-31"></a>
-
-### Thread 31 "Thread-154" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 15._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×3 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTM$`                                                              |     1 |    72 B |     96 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×2 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.CCSTM$.weakAwaitTxnUnowned (CCSTM.scala:229)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM$` retains 96 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-32"></a>
-
-### Thread 32 "Thread-155" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-33"></a>
-
-### Thread 33 "Thread-156" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-34"></a>
-
-### Thread 34 "Thread-157" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-35"></a>
-
-### Thread 35 "Thread-158" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    144 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 144 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-36"></a>
-
-### Thread 36 "Thread-159" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.7 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-37"></a>
-
-### Thread 37 "Thread-160" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    168 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 168 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-38"></a>
-
-### Thread 38 "Thread-161" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    144 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 144 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-39"></a>
-
-### Thread 39 "Thread-162" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-40"></a>
-
-### Thread 40 "Thread-163" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-41"></a>
-
-### Thread 41 "Thread-164" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.7 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-42"></a>
-
-### Thread 42 "Thread-165" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-43"></a>
-
-### Thread 43 "Thread-166" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.commitWrites (InTxnImpl.scala:766)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:722)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-44"></a>
-
-### Thread 44 "Thread-167" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-45"></a>
-
-### Thread 45 "Thread-168" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.commitWrites (InTxnImpl.scala:766)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:722)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-46"></a>
-
-### Thread 46 "Thread-169" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-47"></a>
-
-### Thread 47 "Thread-170" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-48"></a>
-
-### Thread 48 "Thread-171" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    144 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 144 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
 <a id="thread-49"></a>
 
-### Thread 49 "Thread-172" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 49 "Thread-172" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
 _Local roots: 12._
 
@@ -7994,1922 +6435,39 @@ _Local roots: 12._
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 29.9 KB retained heap._
-
+- `jdk.internal.misc.Unsafe.park (Native Method)`
+- `java.util.concurrent.locks.LockSupport.park (LockSupport.java:221)`
 - `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire (AbstractQueuedSynchronizer.java:788)`
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode` retains 32 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode` retains 32 B (<0.1% of thread retained)
+- `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireSharedInterruptibly (AbstractQueuedSynchronizer.java:1133)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl.$anonfun$tryAwaitUntil$1 (WakeupManager.scala:181)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl$$Lambda+0x00007e41c02202f0.apply$mcV$sp (Unknown Source)`
+- `scala.runtime.java8.JFunction0$mcV$sp.apply (JFunction0$mcV$sp.java:23)`
+- `scala.concurrent.BlockContext$DefaultBlockContext$.blockOn (BlockContext.scala:57)`
+- `scala.concurrent.package$.blocking (package.scala:146)`
+- `scala.concurrent.package.blocking (package.scala)`
+- `java.lang.invoke.DirectMethodHandle$Holder.invokeStatic (DirectMethodHandle$Holder)`
+- `java.lang.invoke.LambdaForm$MH+0x00007e41c023b800.invoke (LambdaForm$MH)`
+- `java.lang.invoke.Invokers$Holder.invokeExact_MT (Invokers$Holder)`
+- `jdk.internal.reflect.DirectMethodHandleAccessor.invokeImpl (DirectMethodHandleAccessor.java:154)`
 - `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
+- `java.lang.reflect.Method.invoke (Method.java:580)`
+- `scala.concurrent.stm.ccstm.WakeupManager$.blocking (WakeupManager.scala:44)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl.tryAwaitUntil (WakeupManager.scala:181)`
 - `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:69)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:59)`
 - `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-50"></a>
-
-### Thread 50 "Thread-173" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-51"></a>
-
-### Thread 51 "Thread-174" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 7._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-52"></a>
-
-### Thread 52 "Thread-175" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-53"></a>
-
-### Thread 53 "Thread-176" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-54"></a>
-
-### Thread 54 "Thread-177" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-55"></a>
-
-### Thread 55 "Thread-178" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.7 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-56"></a>
-
-### Thread 56 "Thread-179" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-57"></a>
-
-### Thread 57 "Thread-180" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |    ×2 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.detach (InTxnImpl.scala:677)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.finishTopLevelCommit (InTxnImpl.scala:636)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-58"></a>
-
-### Thread 58 "Thread-181" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-59"></a>
-
-### Thread 59 "Thread-182" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-60"></a>
-
-### Thread 60 "Thread-183" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    144 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 144 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-61"></a>
-
-### Thread 61 "Thread-184" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-62"></a>
-
-### Thread 62 "Thread-185" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-63"></a>
-
-### Thread 63 "Thread-186" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-64"></a>
-
-### Thread 64 "Thread-187" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-65"></a>
-
-### Thread 65 "Thread-188" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-66"></a>
-
-### Thread 66 "Thread-189" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-67"></a>
-
-### Thread 67 "Thread-190" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-68"></a>
-
-### Thread 68 "Thread-191" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 16._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×7 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×3 |    24 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.lookup (TxnSlotManager.scala:55)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.checkRead (InTxnImpl.scala:867)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:828)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-69"></a>
-
-### Thread 69 "Thread-192" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-70"></a>
-
-### Thread 70 "Thread-193" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    168 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 168 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-71"></a>
-
-### Thread 71 "Thread-194" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-72"></a>
-
-### Thread 72 "Thread-195" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-73"></a>
-
-### Thread 73 "Thread-196" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-74"></a>
-
-### Thread 74 "Thread-197" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 21._
-
-_Showing top 20 of 21 by retained heap; retained sizes overlap, so totals may exceed thread total._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×7 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTM$`                                                              |     1 |    72 B |     96 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×3 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnLevelImpl.$anonfun$awaitCompleted$1 (TxnLevelImpl.scala:195)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.TxnLevelImpl.awaitCompleted (TxnLevelImpl.scala:192)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.CCSTM$.weakAwaitTxnUnowned (CCSTM.scala:240)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM$` retains 96 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-
-<a id="thread-75"></a>
-
-### Thread 75 "Thread-198" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-76"></a>
-
-### Thread 76 "Thread-199" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |    ×2 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.detach (InTxnImpl.scala:677)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.finishTopLevelCommit (InTxnImpl.scala:636)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-77"></a>
-
-### Thread 77 "Thread-200" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-78"></a>
-
-### Thread 78 "Thread-201" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-79"></a>
-
-### Thread 79 "Thread-202" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-80"></a>
-
-### Thread 80 "Thread-203" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    144 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 144 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-81"></a>
-
-### Thread 81 "Thread-204" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-82"></a>
-
-### Thread 82 "Thread-205" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode`                            |     1 |    32 B |     32 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode`                               |     1 |    32 B |     32 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire (AbstractQueuedSynchronizer.java:788)`
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode` retains 32 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode` retains 32 B (<0.1% of thread retained)
-- `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:69)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-83"></a>
-
-### Thread 83 "Thread-206" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-84"></a>
-
-### Thread 84 "Thread-207" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    144 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 144 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-85"></a>
-
-### Thread 85 "Thread-208" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-86"></a>
-
-### Thread 86 "Thread-209" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 15._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×3 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTM$`                                                              |     1 |    72 B |     96 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×2 |    24 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.CCSTM$.weakAwaitTxnUnowned (CCSTM.scala:229)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM$` retains 96 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-87"></a>
-
-### Thread 87 "Thread-210" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-88"></a>
-
-### Thread 88 "Thread-211" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    168 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:32)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 168 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-89"></a>
-
-### Thread 89 "Thread-212" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 10._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.AccessHistory.resetAccessHistory (AccessHistory.scala:194)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.finishTopLevelCommit (InTxnImpl.scala:633)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-90"></a>
-
-### Thread 90 "Thread-213" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 21._
-
-_Showing top 20 of 21 by retained heap; retained sizes overlap, so totals may exceed thread total._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×7 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTM$`                                                              |     1 |    72 B |     96 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×3 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnLevelImpl.$anonfun$awaitCompleted$1 (TxnLevelImpl.scala:195)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.TxnLevelImpl.awaitCompleted (TxnLevelImpl.scala:192)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.CCSTM$.weakAwaitTxnUnowned (CCSTM.scala:240)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM$` retains 96 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-
-<a id="thread-91"></a>
-
-### Thread 91 "Thread-214" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    168 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 168 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 168 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-92"></a>
-
-### Thread 92 "Thread-215" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 14._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×6 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×2 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `scala.Some`                                                                                     |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 600 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.acquireOwnership (InTxnRefOps.scala:43)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.set (InTxnRefOps.scala:254)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-  - `scala.Some` retains 16 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:32)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-93"></a>
-
-### Thread 93 "Thread-216" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-94"></a>
-
-### Thread 94 "Thread-217" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-95"></a>
-
-### Thread 95 "Thread-218" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 15._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×3 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTM$`                                                              |     1 |    72 B |     96 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×2 |    24 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.CCSTM$.weakAwaitTxnUnowned (CCSTM.scala:229)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM$` retains 96 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-96"></a>
-
-### Thread 96 "Thread-219" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-97"></a>
-
-### Thread 97 "Thread-220" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |    ×2 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.detach (InTxnImpl.scala:677)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.finishTopLevelCommit (InTxnImpl.scala:636)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-98"></a>
-
-### Thread 98 "Thread-221" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 13._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×7 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidate (InTxnImpl.scala:901)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-99"></a>
-
-### Thread 99 "Thread-222" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
 <a id="thread-100"></a>
 
-### Thread 100 "Thread-223" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 100 "Thread-223" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
 _Local roots: 12._
 
@@ -9928,31 +6486,150 @@ _Local roots: 12._
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 29.9 KB retained heap._
-
+- `jdk.internal.misc.Unsafe.park (Native Method)`
+- `java.util.concurrent.locks.LockSupport.park (LockSupport.java:221)`
 - `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire (AbstractQueuedSynchronizer.java:788)`
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode` retains 32 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode` retains 32 B (<0.1% of thread retained)
+- `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireSharedInterruptibly (AbstractQueuedSynchronizer.java:1133)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl.$anonfun$tryAwaitUntil$1 (WakeupManager.scala:181)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl$$Lambda+0x00007e41c02202f0.apply$mcV$sp (Unknown Source)`
+- `scala.runtime.java8.JFunction0$mcV$sp.apply (JFunction0$mcV$sp.java:23)`
+- `scala.concurrent.BlockContext$DefaultBlockContext$.blockOn (BlockContext.scala:57)`
+- `scala.concurrent.package$.blocking (package.scala:146)`
+- `scala.concurrent.package.blocking (package.scala)`
+- `java.lang.invoke.DirectMethodHandle$Holder.invokeStatic (DirectMethodHandle$Holder)`
+- `java.lang.invoke.LambdaForm$MH+0x00007e41c023b800.invoke (LambdaForm$MH)`
+- `java.lang.invoke.Invokers$Holder.invokeExact_MT (Invokers$Holder)`
+- `jdk.internal.reflect.DirectMethodHandleAccessor.invokeImpl (DirectMethodHandleAccessor.java:154)`
 - `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
+- `java.lang.reflect.Method.invoke (Method.java:580)`
+- `scala.concurrent.stm.ccstm.WakeupManager$.blocking (WakeupManager.scala:44)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl.tryAwaitUntil (WakeupManager.scala:181)`
 - `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:69)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:59)`
 - `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
-<a id="thread-101"></a>
+<a id="thread-107"></a>
 
-### Thread 101 "Thread-224" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 107 "Thread-230" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
+
+_Local roots: 12._
+
+**Local root objects:**
+
+| Object                                                                                           | Count | Shallow | Retained |
+| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
+| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
+| `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode`                            |     1 |    32 B |     32 B |
+| `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode`                               |     1 |    32 B |     32 B |
+| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
+
+- `jdk.internal.misc.Unsafe.park (Native Method)`
+- `java.util.concurrent.locks.LockSupport.park (LockSupport.java:221)`
+- `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire (AbstractQueuedSynchronizer.java:788)`
+- `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireSharedInterruptibly (AbstractQueuedSynchronizer.java:1133)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl.$anonfun$tryAwaitUntil$1 (WakeupManager.scala:181)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl$$Lambda+0x00007e41c02202f0.apply$mcV$sp (Unknown Source)`
+- `scala.runtime.java8.JFunction0$mcV$sp.apply (JFunction0$mcV$sp.java:23)`
+- `scala.concurrent.BlockContext$DefaultBlockContext$.blockOn (BlockContext.scala:57)`
+- `scala.concurrent.package$.blocking (package.scala:146)`
+- `scala.concurrent.package.blocking (package.scala)`
+- `java.lang.invoke.DirectMethodHandle$Holder.invokeStatic (DirectMethodHandle$Holder)`
+- `java.lang.invoke.LambdaForm$MH+0x00007e41c023b800.invoke (LambdaForm$MH)`
+- `java.lang.invoke.Invokers$Holder.invokeExact_MT (Invokers$Holder)`
+- `jdk.internal.reflect.DirectMethodHandleAccessor.invokeImpl (DirectMethodHandleAccessor.java:154)`
+- `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
+- `java.lang.reflect.Method.invoke (Method.java:580)`
+- `scala.concurrent.stm.ccstm.WakeupManager$.blocking (WakeupManager.scala:44)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl.tryAwaitUntil (WakeupManager.scala:181)`
+- `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:69)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:59)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
+- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
+
+<a id="thread-9"></a>
+
+### Thread 9 "Thread-132" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
+
+_Local roots: 8._
+
+**Local root objects:**
+
+| Object                                                                                           | Count | Shallow | Retained |
+| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
+| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
+
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
+- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
+
+<a id="thread-10"></a>
+
+### Thread 10 "Thread-133" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
+
+_Local roots: 8._
+
+**Local root objects:**
+
+| Object                                                                                           | Count | Shallow | Retained |
+| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
+| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
+
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
+- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
+
+<a id="thread-12"></a>
+
+### Thread 12 "Thread-135" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
 _Local roots: 9._
 
@@ -9967,323 +6644,21 @@ _Local roots: 9._
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
 - `scala.concurrent.stm.ccstm.RetrySet.changed (RetrySet.scala:98)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:49)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
-<a id="thread-102"></a>
+<a id="thread-13"></a>
 
-### Thread 102 "Thread-225" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 13._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×2 |    24 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `scala.None$`                                                                                    |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.acquireOwnership (InTxnRefOps.scala:43)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.set (InTxnRefOps.scala:254)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-  - `scala.None$` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-103"></a>
-
-### Thread 103 "Thread-226" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.concurrent.stm.Txn$RolledBack`                                                            |     1 |    16 B |     56 B |
-| `scala.concurrent.stm.skel.RollbackError$`                                                       |     1 |    40 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.7 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:627)`
-  - `scala.concurrent.stm.Txn$RolledBack` retains 56 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.skel.RollbackError$` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-104"></a>
-
-### Thread 104 "Thread-227" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-105"></a>
-
-### Thread 105 "Thread-228" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    144 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 144 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-106"></a>
-
-### Thread 106 "Thread-229" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-107"></a>
-
-### Thread 107 "Thread-230" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode`                            |     1 |    32 B |     32 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode`                               |     1 |    32 B |     32 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.9 KB retained heap._
-
-- `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire (AbstractQueuedSynchronizer.java:788)`
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode` retains 32 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode` retains 32 B (<0.1% of thread retained)
-- `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:69)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-108"></a>
-
-### Thread 108 "Thread-231" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-109"></a>
-
-### Thread 109 "Thread-232" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.7 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-110"></a>
-
-### Thread 110 "Thread-233" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 13 "Thread-136" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
 _Local roots: 8._
 
@@ -10298,59 +6673,50 @@ _Local roots: 8._
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
 - `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
-<a id="thread-111"></a>
+<a id="thread-16"></a>
 
-### Thread 111 "Thread-234" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 16 "Thread-139" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
-_Local roots: 9._
+_Local roots: 7._
 
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:59)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
-<a id="thread-112"></a>
+<a id="thread-18"></a>
 
-### Thread 112 "Thread-235" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 18 "Thread-141" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
 _Local roots: 12._
 
@@ -10369,354 +6735,39 @@ _Local roots: 12._
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
+- `jdk.internal.misc.Unsafe.park (Native Method)`
+- `java.util.concurrent.locks.LockSupport.park (LockSupport.java:221)`
 - `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire (AbstractQueuedSynchronizer.java:788)`
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode` retains 32 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode` retains 32 B (<0.1% of thread retained)
+- `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireSharedInterruptibly (AbstractQueuedSynchronizer.java:1133)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl.$anonfun$tryAwaitUntil$1 (WakeupManager.scala:181)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl$$Lambda+0x00007e41c02202f0.apply$mcV$sp (Unknown Source)`
+- `scala.runtime.java8.JFunction0$mcV$sp.apply (JFunction0$mcV$sp.java:23)`
+- `scala.concurrent.BlockContext$DefaultBlockContext$.blockOn (BlockContext.scala:57)`
+- `scala.concurrent.package$.blocking (package.scala:146)`
+- `scala.concurrent.package.blocking (package.scala)`
+- `java.lang.invoke.DirectMethodHandle$Holder.invokeStatic (DirectMethodHandle$Holder)`
+- `java.lang.invoke.LambdaForm$MH+0x00007e41c023b800.invoke (LambdaForm$MH)`
+- `java.lang.invoke.Invokers$Holder.invokeExact_MT (Invokers$Holder)`
+- `jdk.internal.reflect.DirectMethodHandleAccessor.invokeImpl (DirectMethodHandleAccessor.java:154)`
 - `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
+- `java.lang.reflect.Method.invoke (Method.java:580)`
+- `scala.concurrent.stm.ccstm.WakeupManager$.blocking (WakeupManager.scala:44)`
+- `scala.concurrent.stm.ccstm.WakeupManager$EventImpl.tryAwaitUntil (WakeupManager.scala:181)`
 - `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:69)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:59)`
 - `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
-<a id="thread-113"></a>
+<a id="thread-21"></a>
 
-### Thread 113 "Thread-236" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
-| `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode`                            |     1 |    32 B |     32 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode`                               |     1 |    32 B |     32 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
-- `java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire (AbstractQueuedSynchronizer.java:788)`
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode` retains 32 B (<0.1% of thread retained)
-  - `java.util.concurrent.locks.AbstractQueuedSynchronizer$SharedNode` retains 32 B (<0.1% of thread retained)
-- `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:69)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-114"></a>
-
-### Thread 114 "Thread-237" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 13._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.WakeupManager`                                                       |    ×2 |    32 B |   8.7 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.WakeupManager.trigger (WakeupManager.scala:113)`
-  - `scala.concurrent.stm.ccstm.WakeupManager` retains 8.7 KB (0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.WakeupManager$EventImpl` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.WakeupManager.trigger (WakeupManager.scala:103)`
-  - `scala.concurrent.stm.ccstm.WakeupManager` retains 8.7 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:722)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-115"></a>
-
-### Thread 115 "Thread-238" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-116"></a>
-
-### Thread 116 "Thread-239" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.7 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-117"></a>
-
-### Thread 117 "Thread-240" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    144 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 144 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-118"></a>
-
-### Thread 118 "Thread-241" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.concurrent.stm.Txn$RolledBack`                                                            |     1 |    16 B |     56 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 29.7 KB retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:627)`
-  - `scala.concurrent.stm.Txn$RolledBack` retains 56 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-119"></a>
-
-### Thread 119 "Thread-242" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 8._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×3 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    144 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 144 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-120"></a>
-
-### Thread 120 "Thread-243" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-121"></a>
-
-### Thread 121 "Thread-244" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-122"></a>
-
-### Thread 122 "Thread-245" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 21 "Thread-144" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
 _Local roots: 8._
 
@@ -10731,105 +6782,52 @@ _Local roots: 8._
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 29.8 KB retained heap._
-
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
 - `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
-  - `scala.concurrent.stm.ccstm.RetrySet` retains 216 B (<0.1% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
 - `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
-<a id="thread-123"></a>
+<a id="thread-23"></a>
 
-### Thread 123 "Thread-246" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 23 "Thread-146" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
-_Local roots: 12._
+_Local roots: 9._
 
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.revalidateImpl (InTxnImpl.scala:826)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-124"></a>
-
-### Thread 124 "Thread-247" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `scala.concurrent.stm.ccstm.RetrySet.blockingAttemptAwait (RetrySet.scala:81)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:59)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
-<a id="thread-125"></a>
+<a id="thread-26"></a>
 
-### Thread 125 "Thread-248" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 26 "Thread-149" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
 _Local roots: 8._
 
@@ -10838,164 +6836,28 @@ _Local roots: 8._
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
 | `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-126"></a>
-
-### Thread 126 "Thread-249" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 15._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTM$`                                                              |     1 |    72 B |     96 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×2 |    24 B |     40 B |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.beginLookup (TxnSlotManager.scala:69)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.CCSTM$.weakAwaitTxnUnowned (CCSTM.scala:226)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM$` retains 96 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
-<a id="thread-127"></a>
+<a id="thread-29"></a>
 
-### Thread 127 "Thread-250" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$3 (RealityShowPhilosophers.scala:37)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-128"></a>
-
-### Thread 128 "Thread-251" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 21._
-
-_Showing top 20 of 21 by retained heap; retained sizes overlap, so totals may exceed thread total._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×7 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTM$`                                                              |     1 |    72 B |     96 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |    ×3 |    24 B |     40 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnLevelImpl.$anonfun$awaitCompleted$1 (TxnLevelImpl.scala:195)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `jdk.internal.reflect.DirectMethodHandleAccessor.invoke (DirectMethodHandleAccessor.java:103)`
-  - `jdk.internal.reflect.DirectMethodHandleAccessor` retains 400 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.TxnLevelImpl.awaitCompleted (TxnLevelImpl.scala:192)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.CCSTM$.weakAwaitTxnUnowned (CCSTM.scala:240)`
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM$` retains 96 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-
-<a id="thread-129"></a>
-
-### Thread 129 "Thread-252" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 29 "Thread-152" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
 _Local roots: 8._
 
@@ -11004,251 +6866,172 @@ _Local roots: 8._
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
 | `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-130"></a>
-
-### Thread 130 "Thread-253" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 12._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnSlotManager`                                                      |     1 |    24 B |   8.3 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.TxnSlotManager.release (TxnSlotManager.scala:88)`
-  - `scala.concurrent.stm.ccstm.TxnSlotManager` retains 8.3 KB (0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-131"></a>
-
-### Thread 131 "Thread-254" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:80)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 24 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-132"></a>
-
-### Thread 132 "Thread-255" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-133"></a>
-
-### Thread 133 "Thread-256" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 11._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×5 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    112 B |
-| `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef`                                                |     1 |    24 B |     40 B |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnRefOps.get (InTxnRefOps.scala:77)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef` retains 40 B (<0.1% of thread retained)
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
-<a id="thread-134"></a>
+<a id="thread-33"></a>
 
-### Thread 134 "Thread-257" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
+### Thread 33 "Thread-156" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
 
-_Local roots: 11._
+_Local roots: 8._
 
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |    ×2 |   112 B |    112 B |
-| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
-| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
-| `scala.runtime.BoxedUnit`                                                                        |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` |     1 |    16 B |     16 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
-
-_Frame percentages are of this thread's 560 B retained heap._
-
-- `scala.concurrent.stm.ccstm.InTxnImpl.attemptTopLevelComplete (InTxnImpl.scala:704)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelComplete (InTxnImpl.scala:618)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:529)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.runtime.BoxedUnit` retains 16 B (<0.1% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 112 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01deae0` retains 16 B (<0.1% of thread retained)
-- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
-
-<a id="thread-135"></a>
-
-### Thread 135 "Thread-258" (org/renaissance/scala/stm/RealityShowPhilosophers$PhilosopherThread)
-
-_Local roots: 9._
-
-**Local root objects:**
-
-| Object                                                                                           | Count | Shallow | Retained |
-| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×4 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.TxnLevelImpl`                                                        |     1 |   112 B |    168 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
 
-_Frame percentages are of this thread's 584 B retained heap._
-
-- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$2 (RealityShowPhilosophers.scala:30)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.runBlock (InTxnImpl.scala:571)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAttempt (InTxnImpl.scala:527)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:398)`
-  - `scala.concurrent.stm.ccstm.InTxnImpl` retains 29.0 KB (0.2% of thread retained)
-  - `scala.concurrent.stm.ccstm.TxnLevelImpl` retains 168 B (<0.1% of thread retained)
-  - `scala.concurrent.stm.ccstm.CCSTM` retains 24 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` retains 16 B (<0.1% of thread retained)
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
 - `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
-  - `scala.collection.immutable.Range` retains 40 B (<0.1% of thread retained)
-  - `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` retains 16 B (<0.1% of thread retained)
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
+
+<a id="thread-40"></a>
+
+### Thread 40 "Thread-163" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
+
+_Local roots: 8._
+
+**Local root objects:**
+
+| Object                                                                                           | Count | Shallow | Retained |
+| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
+| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
+
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
+- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
+
+<a id="thread-51"></a>
+
+### Thread 51 "Thread-174" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
+
+_Local roots: 7._
+
+**Local root objects:**
+
+| Object                                                                                           | Count | Shallow | Retained |
+| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
+| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
+| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
+
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:59)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
+- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
+
+<a id="thread-52"></a>
+
+### Thread 52 "Thread-175" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
+
+_Local roots: 8._
+
+**Local root objects:**
+
+| Object                                                                                           | Count | Shallow | Retained |
+| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
+| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
+
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
+- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
+
+<a id="thread-66"></a>
+
+### Thread 66 "Thread-189" (org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread)
+
+_Local roots: 8._
+
+**Local root objects:**
+
+| Object                                                                                           | Count | Shallow | Retained |
+| ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
+| `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210` |     1 |    16 B |     16 B |
+
+- `java.lang.Thread.yield0 (Native Method)`
+- `java.lang.Thread.yield (Thread.java:445)`
+- `scala.concurrent.stm.ccstm.RetrySet.attemptAwait (RetrySet.scala:53)`
+- `scala.concurrent.stm.ccstm.RetrySet.awaitRetry (RetrySet.scala:25)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.awaitRetry (InTxnImpl.scala:320)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.topLevelAtomicImpl (InTxnImpl.scala:406)`
+- `scala.concurrent.stm.ccstm.InTxnImpl.atomic (InTxnImpl.scala:259)`
+- `scala.concurrent.stm.ccstm.CCSTMExecutor.apply (CCSTMExecutor.scala:24)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.$anonfun$run$1 (RealityShowPhilosophers.scala:29)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210.apply$mcVI$sp (Unknown Source)`
+- `scala.collection.immutable.Range.foreach$mVc$sp (Range.scala:158)`
+- `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread.run (RealityShowPhilosophers.scala:27)`
 
 ## ThreadLocal Analysis
 
@@ -11264,15 +7047,15 @@ _Values stored in thread-local slots, grouped by value class. Stale entries have
 
 ## Top Components
 
-_Retained heap grouped by class loader (component). `% Heap` is retained as a share of total shallow heap (may exceed 100% — retained sets overlap). `% Retained` is retained as a share of the sum of all histogram-retained sizes (always ≤ 100%)._
+_Retained heap grouped by class loader (component): what would be freed if all objects of the loader's classes were collected (nested objects counted once). `% Heap` is its share of the total heap; components can overlap, so the column need not sum to 100%. `% Retained` is its share of the sum over all components._
 
-| Component                                              | Retained | % Heap | % Retained | Top Classes                                                                                                                                                                                                                                                          |                  |
-| ------------------------------------------------------ | -------: | -----: | ---------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| `<boot>`                                               |  31.4 MB | 270.4% |      76.0% | `java.lang.Object[]` (3.7 MB), `java.lang.Class` (3.6 MB), `byte[]` (2.6 MB), `java.lang.Object` (2.0 MB), `java.lang.String` (1.8 MB)                                                                                                                               | ████████████████ |
-| `java/net/URLClassLoader`                              |   7.1 MB |  60.8% |      17.1% | `scala.concurrent.stm.ccstm.InTxnImpl` (3.7 MB), `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` (1.0 MB), `scala.concurrent.stm.ccstm.Handle[]` (1.0 MB), `scala.concurrent.stm.skel.CallbackList` (417.2 KB), `scala.Function1[]` (399.1 KB) | ███▌             |
-| `java/net/URLClassLoader`                              |   2.6 MB |  22.5% |       6.3% | `scala.runtime.LazyVals$` (2.5 MB), `org.renaissance.harness.ConfigParser$$anon$1` (13.0 KB), `scala.math.BigInt$` (8.2 KB), `scala.math.BigInt[]` (8.0 KB), `scopt.ORunner$` (7.9 KB)                                                                               | █▎               |
-| `jdk/internal/loader/ClassLoaders$AppClassLoader`      | 236.1 KB |   2.0% |       0.6% | `org.renaissance.core.ModuleLoader` (149.8 KB), `org.renaissance.core.BenchmarkSuite` (77.0 KB), `org.renaissance.core.BenchmarkDescriptor` (2.3 KB), `org.renaissance.core.Launcher` (1.6 KB), `org.renaissance.core.ResourceUtils` (1.2 KB)                        | ▏                |
-| `jdk/internal/loader/ClassLoaders$PlatformClassLoader` |   7.4 KB |   0.1% |      <0.1% | `sun.util.resources.cldr.provider.CLDRLocaleDataMetaInfo` (7.4 KB)                                                                                                                                                                                                   | ▏                |
+| Component                                              | Retained | % Heap | % Retained | Top Classes                                                                                                                                                                                                                                                                                 |                  |
+| ------------------------------------------------------ | -------: | -----: | ---------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `<boot>`                                               |  10.1 MB |  87.3% |      70.9% | `java.lang.Object[]` (3.7 MB), `java.lang.Class` (3.6 MB), `byte[]` (2.6 MB), `java.lang.Object` (2.0 MB), `java.lang.String` (1.8 MB)                                                                                                                                                      | ████████████████ |
+| `java/net/URLClassLoader`                              |   4.0 MB |  34.3% |      27.9% | `scala.concurrent.stm.ccstm.InTxnImpl` (3.7 MB), `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread` (1.0 MB), `scala.concurrent.stm.ccstm.Handle[]` (1.0 MB), `scala.concurrent.stm.skel.CallbackList` (417.2 KB), `scala.Function1[]` (399.1 KB)                        | ██████▎          |
+| `jdk/internal/loader/ClassLoaders$AppClassLoader`      | 150.5 KB |   1.3% |       1.0% | `org.renaissance.core.ModuleLoader` (149.8 KB), `org.renaissance.core.BenchmarkSuite` (77.0 KB), `org.renaissance.core.BenchmarkDescriptor` (2.3 KB), `org.renaissance.core.BenchmarkDescriptor$Configuration` (776 B), `org.renaissance.core.BenchmarkSuite$SuiteBenchmarkContext` (296 B) | ▏                |
+| `java/net/URLClassLoader`                              |  20.6 KB |   0.2% |       0.1% | `scala.runtime.LazyVals$` (2.5 MB), `org.renaissance.harness.ConfigParser$$anon$1` (13.0 KB), `scala.math.BigInt$` (8.2 KB), `scala.math.BigInt[]` (8.0 KB), `scopt.ORunner$` (7.9 KB)                                                                                                      | ▏                |
+| `jdk/internal/loader/ClassLoaders$PlatformClassLoader` |     16 B |  <0.1% |      <0.1% | `sun.util.resources.cldr.provider.CLDRLocaleDataMetaInfo` (7.4 KB)                                                                                                                                                                                                                          | ▏                |
 
 ## Arrays by Size
 
@@ -11538,33 +7321,9 @@ _Memory tied up in avoidable objects — duplicate strings, duplicate primitive 
 
 _Combined ranking of `Class#field` references and stack-frame locals by retained heap. Retained totals can exceed heap size for linked structures (e.g. `List#next`) where each node retains its entire tail — treat as relative, not additive._
 
-| Name                                                                                 | Kind        | Retained |
-| ------------------------------------------------------------------------------------ | ----------- | -------: |
-| scala.concurrent.stm.ccstm.InTxnImpl#topLevelAtomicImpl()                            | Stack Frame |   3.6 MB |
-| scala.concurrent.stm.ccstm.InTxnImpl#topLevelAttempt()                               | Stack Frame |   2.9 MB |
-| scala.concurrent.stm.ccstm.InTxnImpl#runBlock()                                      | Stack Frame |   1.7 MB |
-| org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread#$anonfun$run$2() | Stack Frame |   1.1 MB |
-| scala.concurrent.stm.ccstm.InTxnRefOps#get()                                         | Stack Frame | 986.8 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#awaitRetry()                                    | Stack Frame | 724.8 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#topLevelComplete()                              | Stack Frame | 638.4 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#attemptTopLevelComplete()                       | Stack Frame | 524.8 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#revalidateImpl()                                | Stack Frame | 348.3 KB |
-| org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread#$anonfun$run$3() | Stack Frame | 290.1 KB |
-| org.renaissance.scala.stm.RealityShowPhilosophers$#time()                            | Stack Frame | 157.1 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#finishTopLevelCommit()                          | Stack Frame | 145.1 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#detach()                                        | Stack Frame | 116.0 KB |
-| scala.concurrent.stm.ccstm.InTxnRefOps#set()                                         | Stack Frame |  87.1 KB |
-| scala.concurrent.stm.ccstm.InTxnRefOps#acquireOwnership()                            | Stack Frame |  87.1 KB |
-| scala.concurrent.stm.ccstm.TxnSlotManager#release()                                  | Stack Frame |  82.8 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#topLevelBegin()                                 | Stack Frame |  58.1 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#commitWrites()                                  | Stack Frame |  58.0 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#revalidate()                                    | Stack Frame |  58.0 KB |
-| scala.concurrent.stm.ccstm.WakeupManager#trigger()                                   | Stack Frame |  34.8 KB |
-| scala.concurrent.stm.ccstm.InTxnImpl#checkRead()                                     | Stack Frame |  29.0 KB |
-| scala.concurrent.stm.ccstm.AccessHistory#resetAccessHistory()                        | Stack Frame |  29.0 KB |
-| scala.concurrent.stm.ccstm.TxnSlotManager#assign()                                   | Stack Frame |   8.4 KB |
-| scala.concurrent.stm.ccstm.TxnSlotManager#beginLookup()                              | Stack Frame |   8.3 KB |
-| scala.concurrent.stm.ccstm.TxnSlotManager#lookup()                                   | Stack Frame |   8.3 KB |
+| Name                                                      | Kind        | Retained |
+| --------------------------------------------------------- | ----------- | -------: |
+| org.renaissance.scala.stm.RealityShowPhilosophers$#time() | Stack Frame | 155.3 KB |
 
 ## Reference Chains
 
@@ -11884,32 +7643,6 @@ _Top garbage-root subtrees by retained heap — unreachable objects with no reac
 6. **int[]** — 3.6 KB (1 object in subtree) ▏               
 
 7. **java.lang.ref.SoftReference** — 3.2 KB (70 objects in subtree) ▏               
-   └─ java.lang.Class$ReflectionData — 3.2 KB ▏               
-       └─ java.lang.reflect.Field[] — 3.1 KB ▏               
-           ├─ java.lang.reflect.Field — 200 B ▏               
-           │   └─ jdk.internal.reflect.MethodHandleObjectFieldAccessorImpl — 128 B ▏               
-           │       └─ java.lang.invoke.DirectMethodHandle$StaticAccessor — 96 B ▏               
-           ├─ java.lang.reflect.Field — 144 B ▏               
-           │   └─ java.lang.String — 72 B ▏               
-           │       └─ byte[] — 48 B ▏               
-           ├─ java.lang.reflect.Field — 144 B ▏               
-           │   └─ java.lang.String — 72 B ▏               
-           │       └─ byte[] — 48 B ▏               
-           ├─ java.lang.reflect.Field — 136 B ▏               
-           │   └─ java.lang.String — 64 B ▏               
-           │       └─ byte[] — 40 B ▏               
-           ├─ java.lang.reflect.Field — 136 B ▏               
-           │   └─ java.lang.String — 64 B ▏               
-           │       └─ byte[] — 40 B ▏               
-           ├─ java.lang.reflect.Field — 136 B ▏               
-           │   └─ java.lang.String — 64 B ▏               
-           │       └─ byte[] — 40 B ▏               
-           ├─ java.lang.reflect.Field — 136 B ▏               
-           │   └─ java.lang.String — 64 B ▏               
-           │       └─ byte[] — 40 B ▏               
-           └─ java.lang.reflect.Field — 136 B ▏               
-               └─ java.lang.String — 64 B ▏               
-                   └─ byte[] — 40 B ▏               
 
 8. **int[]** — 3.1 KB (1 object in subtree) ▏               
 
@@ -11917,11 +7650,13 @@ _Top garbage-root subtrees by retained heap — unreachable objects with no reac
 
 10. **int[]** — 2.0 KB (1 object in subtree) ▏               
 
+_Subtrees expanded for the top 5 roots only; the HTML report and JSON carry all of them._
+
 ## Allocation Sites
 
 _Objects grouped by the stack trace that allocated them — shows where heap was created, not necessarily what is keeping it alive. Only available when the dump was captured with the HPROF agent (JDK 8 and earlier). Each site is a candidate to allocate less by pooling, caching, or deferring construction._
 
-_Allocation-site records are present but contain no per-frame data. The HPROF agent must be invoked with `depth=8` or higher to record method-level allocation stacks: `-agentlib:hprof=heap=dump,depth=8`._
+_Allocation tracking not captured. This requires the HPROF agent (`-agentlib:hprof=heap=dump,depth=8`), which was removed in JDK 9. Standard `jmap`/`jcmd` dumps do not include per-site allocation stacks._
 
 ## Retention Concentration
 

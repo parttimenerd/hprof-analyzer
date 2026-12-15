@@ -211,7 +211,58 @@ pub fn compute_retained(
     jlc_idx: u32,
     dc: &DomChildren,
 ) -> (Vec<u64>, crate::bitset::Bitset, Vec<u64>) {
+    let (r, h, d, _) = compute_retained_with_loaders(
+        n,
+        shallow,
+        class_idx,
+        class_count,
+        class_obj_class_idx,
+        jlc_idx,
+        dc,
+        &[],
+    );
+    (r, h, d)
+}
+
+/// Retained size per class loader, without double counting: the bytes that
+/// would be freed if every object whose class that loader defined were
+/// collected (Eclipse MAT "Top Components"). Keyed by loader object id.
+pub type LoaderRetained = std::collections::HashMap<u64, u64>;
+
+/// [`compute_retained`] plus [`LoaderRetained`], tallied in the same DFS: an
+/// object adds its (final) retained size to its loader only when no dominator
+/// ancestor belongs to the same loader, so nested objects of one loader count
+/// once. `class_loader_id[class_idx]` is the defining loader (empty = skip).
+#[allow(clippy::too_many_arguments)]
+pub fn compute_retained_with_loaders(
+    n: usize,
+    shallow: &[u32],
+    class_idx: &[u32],
+    class_count: usize,
+    class_obj_class_idx: &std::collections::HashMap<u32, u32>,
+    jlc_idx: u32,
+    dc: &DomChildren,
+    class_loader_id: &[u64],
+) -> (Vec<u64>, crate::bitset::Bitset, Vec<u64>, LoaderRetained) {
     let child_tgt = dc.targets();
+    // Dense loader slot per class; NO_SLOT when unknown / not requested.
+    const NO_SLOT: u32 = u32::MAX;
+    let mut slot_loader: Vec<u64> = Vec::new();
+    let class_slot: Vec<u32> = {
+        let mut ids: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
+        class_loader_id
+            .iter()
+            .map(|&l| {
+                *ids.entry(l).or_insert_with(|| {
+                    slot_loader.push(l);
+                    (slot_loader.len() - 1) as u32
+                })
+            })
+            .collect()
+    };
+    let slot_of = |cls: u32| -> u32 { class_slot.get(cls as usize).copied().unwrap_or(NO_SLOT) };
+    let mut loader_on_stack: Vec<u32> = vec![0; slot_loader.len()];
+    let mut loader_retained: Vec<u64> = vec![0; slot_loader.len()];
     let vroot = n as u32;
     let undef = u32::MAX;
 
@@ -253,6 +304,10 @@ pub fn compute_retained(
         saved_obj_depth: u32,
         cls: u32,
         ci: u32,
+        /// Loader slot of `node`, or NO_SLOT.
+        slot: u32,
+        /// True when no ancestor shares `slot` (node's retained counts for it).
+        loader_top: bool,
     }
     let mut stk: Vec<StackFrame> = Vec::new();
 
@@ -264,6 +319,8 @@ pub fn compute_retained(
         saved_obj_depth: 0,
         cls: undef,
         ci: undef,
+        slot: NO_SLOT,
+        loader_top: false,
     });
 
     while !stk.is_empty() {
@@ -323,6 +380,12 @@ pub fn compute_retained(
                 0u32
             };
 
+            let slot = if cls != undef { slot_of(cls) } else { NO_SLOT };
+            let loader_top = slot != NO_SLOT && loader_on_stack[slot as usize] == 0;
+            if slot != NO_SLOT {
+                loader_on_stack[slot as usize] += 1;
+            }
+
             // Push child frame.
             stk.push(StackFrame {
                 node: child,
@@ -331,6 +394,8 @@ pub fn compute_retained(
                 saved_obj_depth,
                 cls,
                 ci,
+                slot,
+                loader_top,
             });
         } else {
             // All children of v processed — roll up retained size into parent
@@ -342,6 +407,14 @@ pub fn compute_retained(
                 let parent = stk[top - 1].node;
                 if parent != vroot {
                     retained[parent as usize] += retained[v as usize];
+                }
+            }
+            let slot = stk[top].slot;
+            if slot != NO_SLOT {
+                loader_on_stack[slot as usize] -= 1;
+                if stk[top].loader_top {
+                    // retained[v] is final: all its children have been popped.
+                    loader_retained[slot as usize] += retained[v as usize];
                 }
             }
             let cls = stk[top].cls;
@@ -357,7 +430,8 @@ pub fn compute_retained(
     }
     crate::trace::probe("retained: after hasSame DFS");
 
-    (retained, has_same, depth_counts)
+    let by_loader: LoaderRetained = slot_loader.into_iter().zip(loader_retained).collect();
+    (retained, has_same, depth_counts, by_loader)
 }
 
 #[cfg(test)]
@@ -436,6 +510,46 @@ mod tests {
         assert_eq!(retained[0], 60, "0 retains all 3");
         assert_eq!(retained[1], 50, "1 retains 1+2");
         assert_eq!(retained[2], 30, "2 retains itself");
+    }
+
+    // Per-loader retained counts nested same-loader objects once.
+    // vroot(4) → 0 → 1 → 2 and vroot → 3. Classes 0,1,2,3 are defined by
+    // loaders A, A, B, A. shallow = [10, 20, 30, 5].
+    // retained = [60, 50, 30, 5]; loader A = 60 (node 0; node 1 is nested
+    // under 0) + 5 (node 3, a separate subtree) = 65; loader B = 30.
+    #[test]
+    fn loader_retained_counts_nested_objects_once() {
+        let n = 4;
+        let idom = vec![4u32, 0, 1, 4, 4];
+        let shallow = vec![10u32, 20, 30, 5];
+        let class_idx = vec![0u32, 1, 2, 3];
+        let class_loader_id = vec![0xA_u64, 0xA, 0xB, 0xA];
+        let (co, ct) = build_dom_children_csr(n, &idom);
+        let dc = DomChildren::Dense { off: co, tgt: ct };
+        let none = std::collections::HashMap::<u32, u32>::new();
+        let (retained, _, _, by_loader) = compute_retained_with_loaders(
+            n,
+            &shallow,
+            &class_idx,
+            4,
+            &none,
+            u32::MAX,
+            &dc,
+            &class_loader_id,
+        );
+        assert_eq!(retained, vec![60, 50, 30, 5]);
+        assert_eq!(by_loader.get(&0xA), Some(&65));
+        assert_eq!(by_loader.get(&0xB), Some(&30));
+        let total: u64 = shallow.iter().map(|&s| s as u64).sum();
+        assert!(
+            by_loader.values().all(|&r| r <= total),
+            "never above the heap"
+        );
+        // Without loader ids the result is the plain compute_retained one.
+        let (r2, _, _, empty) =
+            compute_retained_with_loaders(n, &shallow, &class_idx, 4, &none, u32::MAX, &dc, &[]);
+        assert_eq!(r2, retained);
+        assert!(empty.is_empty());
     }
 
     // Diamond: vroot(4) → 0, 0 → {1, 2}, 1 → 3, 2 → 3; idom[3] = 0
@@ -532,5 +646,193 @@ mod tests {
         );
         // node 2 has class 0; its ancestor node 0 also has class 0 → same class ancestor
         assert!(has_same.get(2), "node 2 has class-0 ancestor (node 0)");
+    }
+}
+
+#[cfg(test)]
+mod loader_bruteforce_tests {
+    //! `compute_retained_with_loaders` against a brute-force oracle: retained =
+    //! sum of shallow over the dominator subtree; per-loader retained = sum of
+    //! retained over objects of that loader that have no dominator ancestor of
+    //! the same loader.
+    use super::*;
+
+    fn brute(
+        n: usize,
+        idom: &[u32],
+        shallow: &[u32],
+        class_idx: &[u32],
+        loader_of_class: &[u64],
+    ) -> (Vec<u64>, std::collections::HashMap<u64, u64>) {
+        let mut retained = vec![0u64; n];
+        for v in 0..n {
+            // add v's shallow to itself and every dominator ancestor
+            let mut cur = v;
+            loop {
+                retained[cur] += shallow[v] as u64;
+                let p = idom[cur] as usize;
+                if p >= n {
+                    break;
+                }
+                cur = p;
+            }
+        }
+        let loader = |v: usize| loader_of_class[class_idx[v] as usize];
+        let mut by_loader = std::collections::HashMap::new();
+        for v in 0..n {
+            let mut has_anc = false;
+            let mut cur = v;
+            loop {
+                let p = idom[cur] as usize;
+                if p >= n {
+                    break;
+                }
+                if loader(p) == loader(v) {
+                    has_anc = true;
+                    break;
+                }
+                cur = p;
+            }
+            if !has_anc {
+                *by_loader.entry(loader(v)).or_insert(0u64) += retained[v];
+            }
+        }
+        (retained, by_loader)
+    }
+
+    fn run(n: usize, idom: &[u32], shallow: &[u32], class_idx: &[u32], loaders: &[u64]) {
+        let (co, ct) = build_dom_children_csr(n, idom);
+        let dc = DomChildren::Dense { off: co, tgt: ct };
+        let none = std::collections::HashMap::<u32, u32>::new();
+        let (retained, _, _, by_loader) = compute_retained_with_loaders(
+            n,
+            shallow,
+            class_idx,
+            loaders.len(),
+            &none,
+            u32::MAX,
+            &dc,
+            loaders,
+        );
+        let (exp_ret, exp_loader) = brute(n, idom, shallow, class_idx, loaders);
+        assert_eq!(retained, exp_ret, "retained");
+        // A loader whose classes have no objects may appear with 0; the oracle
+        // only knows loaders that own objects.
+        let nonzero =
+            |m: std::collections::HashMap<u64, u64>| -> std::collections::HashMap<u64, u64> {
+                m.into_iter().filter(|&(_, v)| v != 0).collect()
+            };
+        assert_eq!(
+            nonzero(by_loader),
+            nonzero(exp_loader),
+            "per-loader retained"
+        );
+    }
+
+    #[test]
+    fn siblings_and_nesting_across_three_loaders() {
+        // vroot = 10. Tree:
+        //   0(A) -> 1(B) -> 2(A) -> 3(C)
+        //   0(A) -> 4(A)            (same-loader child of a same-loader parent)
+        //   5(B) -> 6(C), 5 -> 7(B)
+        //   8(C)    9(A)            (loose top-level objects)
+        let n = 10;
+        let idom = vec![10u32, 0, 1, 2, 0, 10, 5, 5, 10, 10, 10];
+        let shallow = vec![8u32, 16, 24, 32, 40, 48, 56, 64, 72, 80];
+        // class i == object i's class; loaders A=0xA, B=0xB, C=0xC
+        let class_idx: Vec<u32> = (0..n as u32).collect();
+        let loaders = vec![0xA, 0xB, 0xA, 0xC, 0xA, 0xB, 0xC, 0xB, 0xC, 0xA];
+        run(n, &idom, &shallow, &class_idx, &loaders);
+        // Hand check of two numbers: A counts 0 (retained 8+16+24+32+40=120) + 9 (80).
+        let (co, ct) = build_dom_children_csr(n, &idom);
+        let dc = DomChildren::Dense { off: co, tgt: ct };
+        let none = std::collections::HashMap::<u32, u32>::new();
+        let (_, _, _, by) = compute_retained_with_loaders(
+            n,
+            &shallow,
+            &class_idx,
+            n,
+            &none,
+            u32::MAX,
+            &dc,
+            &loaders,
+        );
+        assert_eq!(by[&0xA], 120 + 80);
+        // B: 1 is under 0(A) only -> top for B (retained 16+24+32=72); 5 (retained 48+56+64=168).
+        assert_eq!(by[&0xB], 72 + 168);
+        // C: 3 (32) ; 6 (56, under 5 which is B) ; 8 (72)
+        assert_eq!(by[&0xC], 32 + 56 + 72);
+    }
+
+    #[test]
+    fn many_objects_sharing_few_classes() {
+        // Several objects per class; classes map to 3 loaders.
+        let n = 12;
+        let idom = vec![12u32, 0, 0, 1, 1, 2, 12, 6, 6, 7, 9, 12, 12];
+        let shallow: Vec<u32> = (1..=12).map(|i| i * 8).collect();
+        let class_idx = vec![0u32, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2];
+        let loaders = vec![0xA, 0xB, 0xC];
+        run(n, &idom, &shallow, &class_idx, &loaders);
+    }
+
+    #[test]
+    fn deep_chain_alternating_loaders() {
+        let n = 3000usize;
+        let mut idom: Vec<u32> = (0..n as u32).map(|i| i.wrapping_sub(1)).collect();
+        idom[0] = n as u32; // root under vroot
+        idom.push(n as u32);
+        let shallow: Vec<u32> = (0..n).map(|i| 8 + (i % 7) as u32 * 8).collect();
+        let class_idx: Vec<u32> = (0..n).map(|i| (i % 3) as u32).collect();
+        let loaders = vec![0xA, 0xB, 0xC];
+        run(n, &idom, &shallow, &class_idx, &loaders);
+        // Only the first object of each loader is a "top" one: each loader's
+        // total equals the retained of its first chain element.
+        let (co, ct) = build_dom_children_csr(n, &idom);
+        let dc = DomChildren::Dense { off: co, tgt: ct };
+        let none = std::collections::HashMap::<u32, u32>::new();
+        let (r, _, _, by) = compute_retained_with_loaders(
+            n,
+            &shallow,
+            &class_idx,
+            3,
+            &none,
+            u32::MAX,
+            &dc,
+            &loaders,
+        );
+        assert_eq!(by[&0xA], r[0]);
+        assert_eq!(by[&0xB], r[1]);
+        assert_eq!(by[&0xC], r[2]);
+    }
+
+    #[test]
+    fn pseudo_random_forests_match_bruteforce() {
+        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for round in 0..40 {
+            let n = 1 + (next() % 60) as usize;
+            // parent of i is vroot or any earlier object (acyclic by construction)
+            let mut idom: Vec<u32> = Vec::with_capacity(n + 1);
+            for i in 0..n {
+                let p = if i == 0 || next() % 5 == 0 {
+                    n as u32
+                } else {
+                    (next() % i as u64) as u32
+                };
+                idom.push(p);
+            }
+            idom.push(n as u32);
+            let shallow: Vec<u32> = (0..n).map(|_| 8 * (1 + (next() % 9) as u32)).collect();
+            let n_classes = 1 + (next() % 6) as usize;
+            let class_idx: Vec<u32> = (0..n).map(|_| (next() % n_classes as u64) as u32).collect();
+            let loaders: Vec<u64> = (0..n_classes).map(|_| 0xA0 + next() % 3).collect();
+            let _ = round;
+            run(n, &idom, &shallow, &class_idx, &loaders);
+        }
     }
 }

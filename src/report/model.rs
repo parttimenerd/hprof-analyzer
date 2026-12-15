@@ -58,6 +58,33 @@ pub struct HistRow {
     pub category: String,
 }
 
+/// What kind of OS/database resource a class wraps (see
+/// `report::resource_handle_kind`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceKind {
+    /// JDK file stream / channel / descriptor.
+    File,
+    /// JDK socket / socket channel.
+    Socket,
+    /// JDBC connection (driver or pool proxy).
+    JdbcConnection,
+    /// JDBC statement or result set.
+    JdbcStatement,
+}
+
+/// One live resource-handle class (file, socket, JDBC), ranked by instances.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct ResourceHandleRow {
+    pub pretty_class: String,
+    pub kind: ResourceKind,
+    pub instances: u64,
+    pub shallow: u64,
+    pub retained: u64,
+}
+
 /// One row of the unreachable-objects histogram: objects that are not
 /// dominated by the virtual root (`idom == u32::MAX`), grouped by class.
 /// Additive; not parity-compared. Sorted by shallow descending, capped.
@@ -247,15 +274,13 @@ pub struct TopComponents {
 pub struct Component {
     /// Human-readable loader/component label (e.g. `<system class loader>`).
     pub loader_label: String,
-    /// Total retained heap attributed to this component.
+    /// Bytes freed if all objects of this loader's classes were collected
+    /// (nested objects of the same loader counted once).
     pub retained: u64,
-    /// Retained heap as a percentage of total reachable shallow heap.
-    /// May exceed 100% because a component's retained set can overlap with
-    /// other components' retained sets (retained is a transitive closure,
-    /// not a partition of the heap).
+    /// `retained` as a percentage of total reachable shallow heap (≤ 100%;
+    /// components can overlap, so the column need not sum to 100%).
     pub pct: f64,
-    /// Retained heap as a percentage of the sum of all per-class histogram
-    /// retained sizes. Stays ≤ 100% in practice and is easier to interpret.
+    /// `retained` as a percentage of the sum over all components.
     #[serde(default)]
     pub pct_of_retained: f64,
     /// Top classes within this component by retained heap (capped).
@@ -438,10 +463,28 @@ pub struct SystemOverview {
     /// shallow descending and capped. Additive; not parity-compared.
     #[serde(default)]
     pub unreachable_histogram: Vec<UnreachableClassRow>,
+    /// One row per class, retained desc. Classes without instances are listed
+    /// only when they retain >= 16 KiB (through static fields); the rest
+    /// (~100k rows on a large dump, a tiny share of the heap) are summarised
+    /// in `classes_without_instances[_retained]`. All classes still count in
+    /// `loader_rollup` and `duplicate_classes`.
     pub histogram: Vec<HistRow>,
     /// Number of histogram rows the full histogram was capped to, or None when
     /// the histogram is complete (never truncated). Always None today.
     pub histogram_truncated_to: Option<u64>,
+    /// Classes without instances retaining < 16 KiB, omitted from `histogram`.
+    #[serde(default)]
+    pub classes_without_instances: u64,
+    /// Total retained bytes of those omitted classes (their static fields).
+    #[serde(default)]
+    pub classes_without_instances_retained: u64,
+    /// Live resource-handle classes (files, sockets, JDBC), instances desc,
+    /// capped at `RESOURCE_HANDLES_CAP`; see `resource_handles_more`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_handles: Vec<ResourceHandleRow>,
+    /// Resource-handle classes beyond the cap.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub resource_handles_more: u64,
     /// Decoded JVM system properties (java.lang.System static `props`), sorted
     /// by key. Empty when the props object is absent or its layout could not be
     /// safely decoded (graceful fallback — never garbage). Additive: not
@@ -942,7 +985,9 @@ pub struct HolderRow {
     pub holder_class: String,
     /// Number of instances of the target class dominated by this holder class.
     pub count: u64,
-    /// Sum of retained heap of those instances.
+    /// Retained heap of those instances, excluding instances nested under
+    /// another instance of the target class (already counted there), so the
+    /// holders of a class never sum above its histogram retained size.
     pub retained: u64,
     /// Top immediate dominators of this holder class (level 2). Empty when
     /// holder is a GC root or level-2 data was not available.
@@ -1238,7 +1283,8 @@ pub struct ImmDomPair {
     pub top_app_dominator: String,
     /// Number of (dominator, dominated) object pairs counted.
     pub pair_count: u64,
-    /// Aggregate retained heap of the dominated objects.
+    /// Aggregate retained heap of the dominated objects, excluding objects
+    /// nested under another object of the dominated class (counted there).
     pub dominated_retained: u64,
     /// Aggregate shallow heap of the dominated objects.
     pub dominated_shallow: u64,

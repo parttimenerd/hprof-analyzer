@@ -236,6 +236,7 @@ mod tests {
             idom,
             retained,
             has_same_class_ancestor: has_same,
+            loader_retained: Default::default(),
             alloc_stack_serial: Vec::new(),
             alloc_frames_by_serial: None,
             record_census: crate::pass2::RecordCensus {
@@ -1608,7 +1609,8 @@ mod tests {
         assert_eq!(ov.threads[0].thread_serial, 7);
         assert_eq!(
             ov.threads[0].class_name.as_deref(),
-            Some("java/lang/Thread")
+            Some("java.lang.Thread"),
+            "thread class names are dotted like every other class name"
         );
         assert_eq!(ov.threads[0].frames.len(), 1);
         // Unresolved object index yields no class name.
@@ -1736,6 +1738,39 @@ mod tests {
         assert_eq!(site.object_count, 4, "unreachable object must be excluded");
         assert_eq!(site.shallow_total, 100 + 100 + 50 + 20);
         assert_eq!(site.retained_total, 1000 + 1000 + 50 + 200);
+    }
+
+    /// HotSpot with allocation tracking off still tags every object with one
+    /// dummy trace that has no frames. Such a site carries no information:
+    /// it must not be reported (it showed as one frameless site holding all
+    /// 513M objects of a 34 GB dump), and a real trace next to it survives.
+    #[test]
+    fn alloc_sites_drop_frameless_dummy_trace() {
+        let (mut g, _dc_off, _dc_tgt) = fixture();
+        g.alloc_stack_serial = vec![1, 1, 1, 1, 1];
+        g.alloc_frames_by_serial = Some([(1u32, Vec::new())].into_iter().collect());
+        assert!(!alloc_traces_have_frames(&g));
+        let a = build_alloc_sites(&g, 10);
+        assert!(
+            !a.traces_present,
+            "dummy-only traces mean no allocation info"
+        );
+        assert!(a.sites.is_empty());
+
+        g.alloc_stack_serial = vec![1, 1, 5, 5, 1];
+        g.alloc_frames_by_serial = Some(
+            [
+                (1u32, Vec::new()),
+                (5u32, vec!["com.x.Y.make (Y.java:3)".to_string()]),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert!(alloc_traces_have_frames(&g));
+        let a = build_alloc_sites(&g, 10);
+        assert!(a.traces_present);
+        assert_eq!(a.sites.len(), 1);
+        assert_eq!(a.sites[0].stack_serial, 5);
     }
 
     /// Every object with serial 0 (allocation tracking off) ⇒ traces_present

@@ -491,15 +491,18 @@ fn analyze_to_report_once(
     drop(class_idx_c);
 
     let class_count = g.class_names.len();
-    let (retained, has_same, depth_counts) = retained::compute_retained(
-        g.n,
-        &g.shallow,
-        &g.class_idx,
-        class_count,
-        &g.class_obj_class_idx,
-        g.jlc_idx,
-        &dc,
-    );
+    let (retained, has_same, depth_counts, loader_retained) =
+        retained::compute_retained_with_loaders(
+            g.n,
+            &g.shallow,
+            &g.class_idx,
+            class_count,
+            &g.class_obj_class_idx,
+            g.jlc_idx,
+            &dc,
+            &g.class_loader_id,
+        );
+    g.loader_retained = loader_retained;
     progress("retained", 1.0);
     g.retained = retained;
     g.has_same_class_ancestor = has_same;
@@ -524,7 +527,15 @@ fn analyze_to_report_once(
         };
     t_pipe!("field_stats done");
 
-    let alloc_sites = if let Some(c) = alloc_serial_c {
+    let alloc_sites = if !report::alloc_traces_have_frames(&g) {
+        // Only frameless (dummy) traces: nothing to aggregate, skip the stream.
+        g.alloc_stack_serial = Vec::new();
+        g.alloc_frames_by_serial = None;
+        Some(report::AllocSites {
+            traces_present: false,
+            sites: vec![],
+        })
+    } else if let Some(c) = alloc_serial_c {
         let mut agg = report::AllocAgg::new(&g, opts.alloc_sites_top);
         c.for_each_u32(|serial| agg.push(serial))?;
         let a = agg.finish();
@@ -806,7 +817,9 @@ pub fn render_report_section(r: &report::Report, section: &str) -> String {
     use report::render_md;
     let mut out = String::new();
     match section {
-        "leaks" => render_md::render_leak_suspects(&r.leaks, &mut out),
+        "leaks" => {
+            render_md::render_leak_suspects_with_culprits(&r.leaks, &r.primary_culprits, &mut out)
+        }
         "top" => render_md::render_top_consumers(&r.top, r.overview.total_shallow, &mut out),
         "threads" => render_md::render_threads(&r.threads, false, &mut out),
         "overview" => {
@@ -1266,15 +1279,18 @@ fn analyze_to_report_inner_with_cache(
     drop(class_idx_c);
 
     let class_count = g.class_names.len();
-    let (retained, has_same, depth_counts) = retained::compute_retained(
-        g.n,
-        &g.shallow,
-        &g.class_idx,
-        class_count,
-        &g.class_obj_class_idx,
-        g.jlc_idx,
-        &dc,
-    );
+    let (retained, has_same, depth_counts, loader_retained) =
+        retained::compute_retained_with_loaders(
+            g.n,
+            &g.shallow,
+            &g.class_idx,
+            class_count,
+            &g.class_obj_class_idx,
+            g.jlc_idx,
+            &dc,
+            &g.class_loader_id,
+        );
+    g.loader_retained = loader_retained;
     progress("retained", 1.0);
     g.retained = retained;
     g.has_same_class_ancestor = has_same;
@@ -1328,7 +1344,15 @@ fn analyze_to_report_inner_with_cache(
             None
         };
 
-    let alloc_sites = if let Some(c) = alloc_serial_c {
+    let alloc_sites = if !report::alloc_traces_have_frames(&g) {
+        // Only frameless (dummy) traces: nothing to aggregate, skip the stream.
+        g.alloc_stack_serial = Vec::new();
+        g.alloc_frames_by_serial = None;
+        Some(report::AllocSites {
+            traces_present: false,
+            sites: vec![],
+        })
+    } else if let Some(c) = alloc_serial_c {
         let mut agg = report::AllocAgg::new(&g, opts.alloc_sites_top);
         c.for_each_u32(|serial| agg.push(serial))?;
         let a = agg.finish();

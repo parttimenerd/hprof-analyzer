@@ -1824,6 +1824,7 @@ impl Pass2 {
             idom: Vec::new(),
             retained: Vec::new(),
             has_same_class_ancestor: crate::bitset::Bitset::default(),
+            loader_retained: Default::default(),
             alloc_stack_serial,
             alloc_frames_by_serial,
             record_census,

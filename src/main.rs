@@ -3948,15 +3948,18 @@ fn analyze_to_report_inner(
     drop(class_idx_c);
 
     let class_count = g.class_names.len();
-    let (retained, has_same, depth_counts) = retained::compute_retained(
-        g.n,
-        &g.shallow,
-        &g.class_idx,
-        class_count,
-        &g.class_obj_class_idx,
-        g.jlc_idx,
-        &dc,
-    );
+    let (retained, has_same, depth_counts, loader_retained) =
+        retained::compute_retained_with_loaders(
+            g.n,
+            &g.shallow,
+            &g.class_idx,
+            class_count,
+            &g.class_obj_class_idx,
+            g.jlc_idx,
+            &dc,
+            &g.class_loader_id,
+        );
+    g.loader_retained = loader_retained;
     g.retained = retained;
     g.has_same_class_ancestor = has_same;
 
@@ -3974,7 +3977,15 @@ fn analyze_to_report_inner(
             None
         };
 
-    let alloc_sites = if let Some(c) = alloc_serial_c {
+    let alloc_sites = if !report::alloc_traces_have_frames(&g) {
+        // Only frameless (dummy) traces: nothing to aggregate, skip the stream.
+        g.alloc_stack_serial = Vec::new();
+        g.alloc_frames_by_serial = None;
+        Some(report::AllocSites {
+            traces_present: false,
+            sites: vec![],
+        })
+    } else if let Some(c) = alloc_serial_c {
         let mut agg = report::AllocAgg::new(&g, opts.alloc_sites_top);
         c.for_each_u32(|serial| agg.push(serial))?;
         let a = agg.finish();
@@ -4326,7 +4337,7 @@ fn render_report(path: &str, format: OutputFormat) -> io::Result<String> {
     Ok(match format {
         OutputFormat::Md => report::render_markdown(&report),
         OutputFormat::MdGraphs => report::render_markdown_graphs(&report),
-        OutputFormat::Json => serde_json::to_string_pretty(&report).map_err(io::Error::other)?,
+        OutputFormat::Json => serde_json::to_string(&report).map_err(io::Error::other)?,
         OutputFormat::Html => html::render_html(&report),
     })
 }
@@ -6232,15 +6243,18 @@ fn run_once(
             tgt: dc_tgt,
         }
     };
-    let (retained, has_same, depth_counts) = retained::compute_retained(
-        g.n,
-        &g.shallow,
-        &g.class_idx,
-        class_count,
-        &g.class_obj_class_idx,
-        g.jlc_idx,
-        &dc,
-    );
+    let (retained, has_same, depth_counts, loader_retained) =
+        retained::compute_retained_with_loaders(
+            g.n,
+            &g.shallow,
+            &g.class_idx,
+            class_count,
+            &g.class_obj_class_idx,
+            g.jlc_idx,
+            &dc,
+            &g.class_loader_id,
+        );
+    g.loader_retained = loader_retained;
     g.retained = retained;
     g.has_same_class_ancestor = has_same;
     log(verbose, "retained", t.elapsed().as_secs_f64());
@@ -6482,6 +6496,12 @@ fn run_once(
     // now). Skipped entirely when skip_report is set (mat caches mode).
     let alloc_sites = if opts.skip_report {
         None
+    } else if !report::alloc_traces_have_frames(&g) {
+        // Only frameless (dummy) traces: nothing to aggregate, skip the stream.
+        Some(report::AllocSites {
+            traces_present: false,
+            sites: vec![],
+        })
     } else if let Some(c) = alloc_serial_c {
         // Stream the deflate blob through a 64 KiB scratch buffer, feeding each
         // serial into the accumulator in index order. Never materialises the
@@ -6550,11 +6570,11 @@ fn run_once(
             md
         }
         OutputFormat::Json => {
-            // serde_json over a struct preserves field declaration order and
-            // carries no f64 (pct is #[serde(skip)]), so output is
-            // deterministic. The model holds only KB-scale aggregates, so
-            // serialization is trivially RSS-safe even for huge dumps.
-            let js = serde_json::to_string_pretty(&report).map_err(io::Error::other)?;
+            // serde_json over a struct preserves field declaration order, so
+            // output is deterministic. Compact (not pretty): indentation was
+            // ~27% of the bytes on a 34 GB dump's report; pipe through `jq .`
+            // to read it.
+            let js = serde_json::to_string(&report).map_err(io::Error::other)?;
             crate::trace::probe("report: after serialize_json");
             js
         }
