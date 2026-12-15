@@ -196,3 +196,98 @@ impl ChunkU32 {
         Some(&self.chunks[c0][o0..end_off])
     }
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    //! Corrupt dumps can hand the inbound CSR build offsets that are out of
+    //! range, non-monotonic, or point into an already freed chunk: none of the
+    //! non-panicking accessors may panic, and they must say so.
+    use super::*;
+
+    #[test]
+    fn try_set_rejects_out_of_range_and_accepts_last_slot() {
+        let mut c = ChunkU32::zeroed(10);
+        assert!(c.try_set(0, 1));
+        assert!(c.try_set(9, 9));
+        assert!(!c.try_set(10, 5));
+        assert!(!c.try_set(usize::MAX, 5));
+        assert_eq!((c.get(0), c.get(9)), (1, 9));
+        assert_eq!(c.len(), 10);
+    }
+
+    #[test]
+    fn empty_store_is_safe() {
+        let mut c = ChunkU32::zeroed(0);
+        assert!(c.is_empty());
+        assert!(!c.try_set(0, 1));
+        let mut out = vec![7];
+        c.copy_range(0, 5, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(c.range_slice(0, 0), Some(&[][..]));
+        assert_eq!(c.range_slice(0, 1), None);
+        c.free_below(1 << 40); // no chunks: no-op
+    }
+
+    #[test]
+    fn copy_range_clamps_and_handles_inverted_ranges() {
+        let c = ChunkU32::from_vec(vec![1, 2, 3, 4, 5]);
+        let mut out = Vec::new();
+        c.copy_range(1, 4, &mut out);
+        assert_eq!(out, [2, 3, 4]);
+        c.copy_range(3, 100, &mut out); // end clamped to len
+        assert_eq!(out, [4, 5]);
+        c.copy_range(4, 2, &mut out); // inverted
+        assert!(out.is_empty());
+        c.copy_range(50, 60, &mut out); // wholly out of range
+        assert!(out.is_empty());
+        c.copy_range(0, usize::MAX, &mut out);
+        assert_eq!(out, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn range_slice_semantics() {
+        let c = ChunkU32::from_vec(vec![1, 2, 3, 4, 5]);
+        assert_eq!(c.range_slice(1, 3), Some(&[2, 3][..]));
+        assert_eq!(c.range_slice(0, 5), Some(&[1, 2, 3, 4, 5][..]));
+        assert_eq!(c.range_slice(2, 2), Some(&[][..]));
+        assert_eq!(c.range_slice(3, 1), Some(&[][..])); // inverted: empty
+        assert_eq!(c.range_slice(0, 6), None); // past the end
+    }
+
+    #[test]
+    fn straddling_and_freed_chunks() {
+        // Two chunks: [0, CHUNK_LEN) and a 10-slot tail. Lazily zeroed pages.
+        let mut c = ChunkU32::zeroed(CHUNK_LEN + 10);
+        assert!(c.try_set(CHUNK_LEN - 1, 11));
+        assert!(c.try_set(CHUNK_LEN, 22));
+        assert!(c.try_set(CHUNK_LEN + 9, 33));
+
+        // Straddling range: copy_range works, range_slice declines.
+        let mut out = Vec::new();
+        c.copy_range(CHUNK_LEN - 1, CHUNK_LEN + 1, &mut out);
+        assert_eq!(out, [11, 22]);
+        assert_eq!(c.range_slice(CHUNK_LEN - 1, CHUNK_LEN + 1), None);
+        // A range ending exactly at the chunk boundary stays in chunk 0.
+        assert_eq!(
+            c.range_slice(CHUNK_LEN - 2, CHUNK_LEN).map(|s| s.len()),
+            Some(2)
+        );
+
+        // Free chunk 0: reads of it degrade instead of panicking; chunk 1 is intact.
+        c.free_below(CHUNK_LEN);
+        c.free_below(CHUNK_LEN); // idempotent
+        c.copy_range(CHUNK_LEN - 1, CHUNK_LEN + 1, &mut out);
+        assert!(out.is_empty(), "stops at the freed chunk");
+        assert_eq!(c.range_slice(0, 4), None);
+        assert_eq!(
+            c.range_slice(CHUNK_LEN, CHUNK_LEN + 10)
+                .map(|s| (s[0], s[9])),
+            Some((22, 33))
+        );
+        c.copy_range(CHUNK_LEN, CHUNK_LEN + 10, &mut out);
+        assert_eq!((out[0], out[9]), (22, 33));
+        // Partial boundary does not free a chunk.
+        c.free_below(CHUNK_LEN + 5);
+        assert_eq!(c.get(CHUNK_LEN + 9), 33);
+    }
+}

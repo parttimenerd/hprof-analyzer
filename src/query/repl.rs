@@ -9377,3 +9377,186 @@ mod tests {
         SESSION_SETTINGS.with(|s| s.borrow_mut().color = true);
     }
 }
+
+/// `!define` / `!undefine` / `!help <topic>`: handlers called directly (no
+/// TTY). Config-file persistence is pointed at a private temp dir through
+/// `XDG_CONFIG_HOME`; a mutex serialises the tests that touch the environment.
+#[cfg(test)]
+mod user_view_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV: Mutex<()> = Mutex::new(());
+
+    /// Run `f` with `XDG_CONFIG_HOME` -> a fresh temp dir and empty user views.
+    fn with_config<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let old = std::env::var_os("XDG_CONFIG_HOME");
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", tmp.path()) };
+        USER_VIEWS.with(|uv| uv.borrow_mut().clear());
+        SESSION_SETTINGS.with(|s| s.borrow_mut().color = false);
+        let r = f(tmp.path());
+        SESSION_SETTINGS.with(|s| s.borrow_mut().color = true);
+        USER_VIEWS.with(|uv| uv.borrow_mut().clear());
+        match old {
+            Some(v) => unsafe { std::env::set_var("XDG_CONFIG_HOME", v) },
+            None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+        }
+        r
+    }
+
+    fn run(f: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
+        let mut buf = Vec::new();
+        f(&mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn define_stores_persists_and_reloads_a_view() {
+        with_config(|dir| {
+            let out =
+                run(|o| handle_define("big-strings SELECT * FROM java.lang.String s LIMIT 5", o));
+            assert!(out.contains("defined view big-strings"), "{out}");
+            assert!(out.contains("!run big-strings"), "{out}");
+            USER_VIEWS.with(|uv| {
+                assert_eq!(
+                    uv.borrow().get("big-strings").map(String::as_str),
+                    Some("SELECT * FROM java.lang.String s LIMIT 5")
+                );
+            });
+            // Persisted under <XDG_CONFIG_HOME>/hprof-analyzer/config.toml.
+            let cfg = dir.join("hprof-analyzer").join("config.toml");
+            let text = std::fs::read_to_string(&cfg).expect("config file written");
+            assert!(text.contains("[views]"), "{text}");
+            assert!(text.contains("big-strings"), "{text}");
+            // A new session (empty thread-local) sees it again.
+            USER_VIEWS.with(|uv| uv.borrow_mut().clear());
+            let loaded = load_user_views();
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(
+                loaded["big-strings"],
+                "SELECT * FROM java.lang.String s LIMIT 5"
+            );
+            // Redefining updates instead of duplicating.
+            USER_VIEWS.with(|uv| *uv.borrow_mut() = loaded);
+            let out = run(|o| handle_define("big-strings SELECT 1 FROM java.lang.Object o", o));
+            assert!(out.contains("updated view big-strings"), "{out}");
+            assert_eq!(load_user_views().len(), 1);
+        });
+    }
+
+    #[test]
+    fn define_escapes_quotes_and_backslashes_roundtrip() {
+        with_config(|_| {
+            let oql = r#"SELECT * FROM "java\.util\.Hash.*" x WHERE x.@toString = "a""#;
+            run(|o| handle_define(&format!("rx {oql}"), o));
+            USER_VIEWS.with(|uv| uv.borrow_mut().clear());
+            assert_eq!(load_user_views().get("rx").map(String::as_str), Some(oql));
+        });
+    }
+
+    #[test]
+    fn define_usage_errors_and_builtin_shadow_note() {
+        with_config(|dir| {
+            let out = run(|o| handle_define("", o));
+            assert!(out.contains("usage: !define <name> <OQL>"), "{out}");
+            let out = run(|o| handle_define("lonely", o));
+            assert!(out.contains("missing OQL"), "{out}");
+            assert!(USER_VIEWS.with(|uv| uv.borrow().is_empty()));
+            assert!(!dir.join("hprof-analyzer/config.toml").exists());
+            let builtin = crate::named_queries::NAMED_QUERIES[0].name;
+            let out =
+                run(|o| handle_define(&format!("{builtin} SELECT 1 FROM java.lang.Object o"), o));
+            assert!(out.contains("shadows built-in"), "{out}");
+            let long = "n".repeat(65);
+            let out = run(|o| handle_define(&format!("{long} SELECT 1"), o));
+            assert!(out.contains("1–64 characters"), "{out}");
+        });
+    }
+
+    #[test]
+    fn undefine_removes_view_from_memory_and_config() {
+        with_config(|dir| {
+            run(|o| handle_define("a-view SELECT 1 FROM java.lang.Object o", o));
+            run(|o| handle_define("b-view SELECT 2 FROM java.lang.Object o", o));
+            let out = run(|o| handle_undefine("a-view", o));
+            assert!(out.contains("removed view a-view"), "{out}");
+            USER_VIEWS.with(|uv| {
+                let uv = uv.borrow();
+                assert!(!uv.contains_key("a-view"));
+                assert!(uv.contains_key("b-view"));
+            });
+            let text = std::fs::read_to_string(dir.join("hprof-analyzer/config.toml")).unwrap();
+            assert!(
+                !text.contains("a-view") && text.contains("b-view"),
+                "{text}"
+            );
+            // Unknown name: error listing what exists.
+            let out = run(|o| handle_undefine("nope", o));
+            assert!(out.contains("no user view named \"nope\""), "{out}");
+            assert!(out.contains("your views: b-view"), "{out}");
+            let out = run(|o| handle_undefine("", o));
+            assert!(out.contains("usage: !undefine <name>"), "{out}");
+        });
+    }
+
+    #[test]
+    fn saving_views_preserves_the_settings_section() {
+        with_config(|dir| {
+            let cfg = dir.join("hprof-analyzer");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("config.toml"), "[settings]\nlimit = 7\n").unwrap();
+            run(|o| handle_define("v SELECT 1 FROM java.lang.Object o", o));
+            let text = std::fs::read_to_string(cfg.join("config.toml")).unwrap();
+            assert!(
+                text.contains("[settings]") && text.contains("limit = 7"),
+                "{text}"
+            );
+            assert!(text.contains("[views]"), "{text}");
+        });
+    }
+
+    #[test]
+    fn help_views_topic_documents_define_with_examples() {
+        with_config(|_| {
+            let out = run(|o| print_help("views", o));
+            assert!(out.contains("!define big-strings"), "{out}");
+            assert!(out.contains("!define my-threads"), "{out}");
+            assert!(out.contains("!undefine big-strings"), "{out}");
+            assert!(out.contains("Examples"), "{out}");
+            // Aliases route to the same page.
+            assert_eq!(out, run(|o| print_help("DEFINE", o)));
+        });
+    }
+
+    #[test]
+    fn every_help_topic_renders_and_unknown_topic_lists_them() {
+        with_config(|_| {
+            assert_eq!(HELP_TOPICS.len(), 12, "CHANGELOG: twelve topics");
+            for &(name, _) in HELP_TOPICS {
+                let out = run(|o| print_help(name, o));
+                assert!(!out.contains("unknown help topic"), "{name}: {out}");
+                assert!(out.lines().count() > 3, "{name} page is empty: {out}");
+                assert!(
+                    out.contains('!') || out.contains('/'),
+                    "{name} shows no commands: {out}"
+                );
+            }
+            let out = run(|o| print_help("nonsense", o));
+            assert!(out.contains("unknown help topic: \"nonsense\""), "{out}");
+            for &(name, _) in HELP_TOPICS {
+                assert!(
+                    out.contains(&format!("!help {name}")),
+                    "{name} not listed: {out}"
+                );
+            }
+            // No topic: the overview mentions define/undefine and the topics.
+            let ov = run(|o| print_help("", o));
+            assert!(
+                ov.contains("!define <name> <OQL>") && ov.contains("!undefine <name>"),
+                "{ov}"
+            );
+        });
+    }
+}

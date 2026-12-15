@@ -34,8 +34,8 @@ fn philosophers() -> Option<String> {
 /// A single server process that has been fully analysed (POST /analyze done,
 /// GET /status returns `"ready"`).  Shared across all tests that call
 /// `ready_port()`, so only one analysis runs even under `cargo test`'s default
-/// parallel execution.  The `Child` is intentionally leaked; the OS reclaims it
-/// when the test binary exits.
+/// parallel execution.  It is stopped when the test binary exits (see
+/// [`start_shared_server`]); a leaked `Child` would keep running.
 static READY_SERVER: OnceLock<u16> = OnceLock::new();
 
 /// Return the port of the shared, already-analysed server.
@@ -44,7 +44,7 @@ static READY_SERVER: OnceLock<u16> = OnceLock::new();
 fn ready_port() -> Option<u16> {
     let hprof = philosophers()?;
     let port = READY_SERVER.get_or_init(|| {
-        let (_, port) = start_server(&hprof);
+        let port = start_shared_server(&hprof);
         // Trigger analysis and wait up to 120 s for it to complete.
         curl_post(port, "/analyze", "");
         wait_for_ready(port);
@@ -53,22 +53,78 @@ fn ready_port() -> Option<u16> {
     Some(*port)
 }
 
-/// Bind to an OS-assigned free port, record it, drop the listener, then start
-/// the server on that port.  There is a tiny TOCTOU window, but it is
-/// acceptable for tests.
-fn start_server(hprof: &str) -> (Child, u16) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+/// Kills the server when dropped, so a failing assertion (or a test without
+/// explicit cleanup) does not leave it running after the test binary exits.
+struct ServerGuard(Child);
 
-    let child = Command::new(BIN)
-        .args(["server", hprof, "--port", &port.to_string()])
+impl std::ops::Deref for ServerGuard {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ServerGuard {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
+
+fn start_server(hprof: &str) -> (ServerGuard, u16) {
+    let port = free_port();
+    let child = ServerGuard(
+        Command::new(BIN)
+            .args(["server", hprof, "--port", &port.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("failed to spawn server"),
+    );
+    wait_until_up(port);
+    (child, port)
+}
+
+/// Start the server shared by all tests of this binary. A static is never
+/// dropped, so it runs behind `sh`, which kills it once its stdin reaches EOF:
+/// the pipe's write end belongs to this process and closes when it exits
+/// (normally or by panic).
+fn start_shared_server(hprof: &str) -> u16 {
+    let port = free_port();
+    let script = format!(
+        "\"$0\" server \"$1\" --port {port} >/dev/null 2>&1 & pid=$!; \
+         cat >/dev/null; kill $pid"
+    );
+    let child = Command::new("sh")
+        .args(["-c", &script, BIN, hprof])
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("failed to spawn server");
+    // Keep the stdin pipe open for the rest of this process.
+    std::mem::forget(child);
+    wait_until_up(port);
+    port
+}
 
-    // Poll /status until the server is accepting connections (up to 60 s).
+/// Bind to an OS-assigned free port, record it, drop the listener. The server
+/// binds it next; there is a tiny TOCTOU window, acceptable for tests.
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    port
+}
+
+/// Poll /status until the server is accepting connections (up to 60 s).
+fn wait_until_up(port: u16) {
     let url = format!("http://127.0.0.1:{port}/status");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
@@ -83,11 +139,10 @@ fn start_server(hprof: &str) -> (Child, u16) {
             .map(|s| s.success())
             .unwrap_or(false);
         if ok {
-            break;
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    (child, port)
 }
 
 /// GET `path` from the server on `port`.

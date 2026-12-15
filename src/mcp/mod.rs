@@ -3281,3 +3281,94 @@ mod tests {
         assert!(leaf.get("children_truncated").is_none());
     }
 }
+
+/// `load_dump` front-loads the verdict; tool descriptions stay small.
+#[cfg(test)]
+#[path = "../../tests/common/heap_builder.rs"]
+mod heap_builder_for_verdict_tests;
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::heap_builder_for_verdict_tests as heap_builder;
+    use super::*;
+
+    /// Text of the first content block of a tool result.
+    fn text_of(res: &CallToolResult) -> String {
+        let v = serde_json::to_value(res).unwrap();
+        v["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no text content: {v}"))
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn load_dump_inlines_triage_signal_and_static_owner() {
+        let mut b = heap_builder::HeapBuilder::new();
+        heap_builder::build_static_cache_owner_scenario(
+            &mut b,
+            "com/example/LeakyService",
+            "CACHE",
+            40,
+            400,
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("leak.hprof");
+        std::fs::write(&path, b.build()).unwrap();
+
+        let server = HprofMcpServer::new();
+        let params: LoadDumpParams =
+            serde_json::from_value(serde_json::json!({ "path": path.to_str().unwrap() })).unwrap();
+        let res = server
+            .load_dump(Parameters(params))
+            .await
+            .unwrap_or_else(|e| panic!("load_dump failed: {e}"));
+        let text = text_of(&res);
+
+        // Strongest triage signal inlined, with severity marker.
+        assert!(
+            text.contains("## Memory Triage (strongest signals)"),
+            "no inlined triage block:\n{text}"
+        );
+        assert!(
+            text.contains("WARNING") || text.contains("CRITICAL"),
+            "no severity-tagged signal:\n{text}"
+        );
+        // Static-field cache is downgraded to a Warning, never Critical.
+        assert!(
+            !text.contains("CRITICAL"),
+            "healthy-cache shape must not be Critical:\n{text}"
+        );
+        // The suspect section names the leak and the static-field owner.
+        assert!(text.contains("## Top Leak Suspects"), "{text}");
+        assert!(
+            text.contains("LeakyService"),
+            "static-field owner not named in the load summary:\n{text}"
+        );
+        assert!(text.contains("session_epoch:"), "{text}");
+    }
+
+    /// CHANGELOG: tool/schema descriptions trimmed to ~10.5k tokens (≈ 4 bytes
+    /// per token). Budget set a little above the size measured when this test
+    /// was written; raising it needs a conscious decision.
+    #[test]
+    fn tool_descriptions_stay_within_byte_budget() {
+        const BUDGET_BYTES: usize = 34_000; // measured: 30_530 bytes, 19 tools
+        let server = HprofMcpServer::new();
+        let tools = server.tool_router.list_all();
+        assert!(
+            tools.len() >= 15,
+            "expected the full tool set, got {}",
+            tools.len()
+        );
+        let total = serde_json::to_string(&tools).unwrap().len();
+        assert!(
+            total <= BUDGET_BYTES,
+            "serialized tool descriptions are {total} bytes (> {BUDGET_BYTES}); \
+             trim them or raise the budget deliberately"
+        );
+        for t in &tools {
+            let d = t.description.as_deref().unwrap_or("");
+            assert!(!d.is_empty(), "tool {} has no description", t.name);
+        }
+    }
+}

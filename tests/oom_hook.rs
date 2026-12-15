@@ -35,8 +35,20 @@ fn compile_oom_class(dir: &std::path::Path) -> std::path::PathBuf {
     dir.to_path_buf()
 }
 
+/// True when `cmd -version` runs (a JDK tool is on PATH).
+fn have_tool(cmd: &str) -> bool {
+    Command::new(cmd)
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 #[test]
 fn oom_hook_produces_valid_report() {
+    if !have_tool("javac") || !have_tool("java") {
+        eprintln!("skipping: needs a JDK (javac + java) on PATH");
+        return;
+    }
     let bin = hprof_bin();
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path();
