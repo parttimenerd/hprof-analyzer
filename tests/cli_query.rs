@@ -5171,7 +5171,12 @@ mod server_cli {
         );
         stream.write_all(req.as_bytes()).expect("write");
         let mut resp = String::new();
-        stream.read_to_string(&mut resp).expect("read");
+        stream.read_to_string(&mut resp).unwrap_or_else(|e| {
+            panic!(
+                "read {method} {path} from port {port}: {e} ({:?})",
+                e.kind()
+            )
+        });
         resp
     }
 

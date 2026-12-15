@@ -1920,7 +1920,8 @@ fn array_subscript_x_bracket_n() {
 // "no panic", but correct output.
 
 fn write_tmp(bytes: Vec<u8>, name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(name);
+    // Per-process name: concurrent test runs must not overwrite each other.
+    let path = std::env::temp_dir().join(format!("{}_{name}", std::process::id()));
     std::fs::write(&path, &bytes).expect("write temp hprof");
     path
 }

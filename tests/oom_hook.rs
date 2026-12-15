@@ -26,7 +26,7 @@ public class OomTrigger {
 fn compile_oom_class(dir: &std::path::Path) -> std::path::PathBuf {
     let src = dir.join(format!("{OOM_CLASS}.java"));
     std::fs::write(&src, OOM_SOURCE).expect("write OomTrigger.java");
-    let status = Command::new("javac")
+    let status = Command::new(jdk_tool("javac"))
         .arg(&src)
         .current_dir(dir)
         .status()
@@ -35,9 +35,22 @@ fn compile_oom_class(dir: &std::path::Path) -> std::path::PathBuf {
     dir.to_path_buf()
 }
 
-/// True when `cmd -version` runs (a JDK tool is on PATH).
+/// A JDK tool: `$JAVA_HOME/bin/<name>` when JAVA_HOME is set (sdkman and
+/// IDE-managed JDKs are often not on a non-interactive shell's PATH), else
+/// `<name>` from PATH.
+fn jdk_tool(name: &str) -> PathBuf {
+    if let Some(home) = std::env::var_os("JAVA_HOME") {
+        let p = PathBuf::from(home).join("bin").join(name);
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from(name)
+}
+
+/// True when `<tool> -version` runs.
 fn have_tool(cmd: &str) -> bool {
-    Command::new(cmd)
+    Command::new(jdk_tool(cmd))
         .arg("-version")
         .output()
         .is_ok_and(|o| o.status.success())
@@ -46,7 +59,7 @@ fn have_tool(cmd: &str) -> bool {
 #[test]
 fn oom_hook_produces_valid_report() {
     if !have_tool("javac") || !have_tool("java") {
-        eprintln!("skipping: needs a JDK (javac + java) on PATH");
+        eprintln!("skipping: needs a JDK (javac + java) via JAVA_HOME or PATH");
         return;
     }
     let bin = hprof_bin();
@@ -69,7 +82,7 @@ fn oom_hook_produces_valid_report() {
         report.display(),
     );
 
-    let output = Command::new("java")
+    let output = Command::new(jdk_tool("java"))
         .args([
             "-Xmx32m",
             "-XX:+HeapDumpOnOutOfMemoryError",
