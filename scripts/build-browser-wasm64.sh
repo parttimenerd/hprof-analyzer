@@ -60,10 +60,15 @@ fi
 echo "    wasm-bindgen: $WB ($("$WB" --version))"
 
 echo "==> Building hprof-wasm for wasm64-unknown-unknown (nightly + build-std)…"
+# zlib-rs (flate2's backend) uses `core::arch::wasm64` for its Adler-32 SIMD
+# path, which is still behind the unstable `simd_wasm64` feature. Enable it
+# for that crate only (per-package rustflags), not for build-std's crates.
 RUSTUP_TOOLCHAIN="$NIGHTLY" cargo build \
   -p hprof-wasm \
   --target wasm64-unknown-unknown \
   -Z build-std=std,panic_abort \
+  -Z profile-rustflags \
+  --config 'profile.release.package.zlib-rs.rustflags=["-Zcrate-attr=feature(simd_wasm64)"]' \
   --release
 
 RAW_WASM="target/wasm64-unknown-unknown/release/hprof_wasm.wasm"

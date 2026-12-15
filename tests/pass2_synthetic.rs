@@ -1083,7 +1083,7 @@ fn zero_instance_class_with_big_static_stays_in_histogram() {
     );
     d.class(0x3020, "com/x/NoStatics", OBJECT, 0, &[], &[]);
     d.prim_array(big, T_BYTE, &vec![0u8; 64 * 1024]);
-    d.prim_array(small, T_BYTE, &vec![0u8; 100]);
+    d.prim_array(small, T_BYTE, &[0u8; 100]);
     let report = analyze(d.build());
 
     let holder = report

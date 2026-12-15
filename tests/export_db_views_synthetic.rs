@@ -6,6 +6,7 @@
 #[path = "common/raw_hprof.rs"]
 mod raw;
 #[path = "common/table_matcher.rs"]
+#[allow(dead_code)] // shared helper; this test uses only part of it
 mod table_matcher;
 
 use raw::*;

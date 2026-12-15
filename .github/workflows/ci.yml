@@ -115,6 +115,12 @@ jobs:
       - name: Library unit tests
         run: cargo nextest run --cargo-profile ci --features native --lib
 
+      # The other workspace crates compile shared modules (reader, source)
+      # with their unit tests; nothing else builds them, so a test-only
+      # dependency missing there went unnoticed for a week.
+      - name: Workspace crate tests (hprof-redact, hprof-wasm)
+        run: cargo nextest run --cargo-profile ci -p hprof-redact -p hprof-wasm --no-tests=pass
+
   build-test:
     needs: changes
     if: needs.changes.outputs.rust == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
