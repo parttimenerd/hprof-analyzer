@@ -9,7 +9,7 @@
 //!
 //! Also contains `mat_multi_fixture_equivalence` which runs our tool AND Eclipse
 //! MAT itself on all 5 embedded test fixtures in `tests/fixtures/`, then does a
-//! byte-by-byte comparison and verifies MAT warm-load speedup.  Gated on
+//! byte-by-byte comparison and verifies MAT reopens our files (warm load).  Gated on
 //! `MAT_BINARY` env var or auto-detected from known install paths; skips when
 //! MAT is absent.
 
@@ -32,7 +32,13 @@ fn mat_indices_match_real_fixtures() {
     }
 
     // Fresh output dir under the system temp dir.
-    let out_dir = std::env::temp_dir().join("hprof_mat_pipeline_out");
+    // Unique per run (removed on drop): fixed names collided between
+    // concurrent runs and left GBs of MAT output behind.
+    let out_dir_guard = tempfile::Builder::new()
+        .prefix("hprof_mat_pipeline_out")
+        .tempdir()
+        .expect("create temp dir");
+    let out_dir = out_dir_guard.path().to_path_buf();
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).expect("create out dir");
 
@@ -154,7 +160,13 @@ fn mat_phase2_outputs_emitted() {
         return;
     }
 
-    let out_dir = std::env::temp_dir().join("hprof_mat_phase2_out");
+    // Unique per run (removed on drop): fixed names collided between
+    // concurrent runs and left GBs of MAT output behind.
+    let out_dir_guard = tempfile::Builder::new()
+        .prefix("hprof_mat_phase2_out")
+        .tempdir()
+        .expect("create temp dir");
+    let out_dir = out_dir_guard.path().to_path_buf();
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).expect("create out dir");
 
@@ -208,6 +220,17 @@ fn mat_phase2_outputs_emitted() {
         assert!(
             has(b"[Lorg.eclipse.mat.snapshot.model.FieldDescriptor;"),
             "ClassImpl.fields must be an (empty) FieldDescriptor[]"
+        );
+        // SnapshotInfo carries the object/root/class counters MAT sizes its
+        // arrays from (only creationDate + properties made them all 0).
+        assert!(
+            has(b"\x00\x0fnumberOfObjects") && has(b"\x00\x0fnumberOfGCRoots"),
+            "SnapshotInfo must serialize its counters"
+        );
+        // The roots table is filled (MAT's paths-to-GC-roots need it).
+        assert!(
+            has(b"[Lorg.eclipse.mat.parser.model.XGCRootInfo;"),
+            "the .index roots table must hold XGCRootInfo[] entries"
         );
     }
 
@@ -341,53 +364,62 @@ fn run_our_tool(hprof: &Path, out_dir: &Path, mat_bin: &Path) -> std::time::Dura
     );
 }
 
-/// Run MAT and wait at most `MAT_TIMEOUT_SECS` (default 600). MAT shows an
-/// error and keeps running instead of exiting when it fails to open a
-/// snapshot headless, which would otherwise stall the whole test run.
-fn mat_status(cmd: &mut Command, what: &str) -> std::process::ExitStatus {
+/// Run MAT with its console output in `log` and wait at most
+/// `MAT_TIMEOUT_SECS` (default 600). MAT shows an error and keeps running
+/// instead of exiting when it fails to open a snapshot headless, which would
+/// otherwise stall the whole test run.
+fn run_mat(mat_bin: &Path, hprof: &Path, report_spec: &str, log: &Path, what: &str) {
     let limit = std::env::var("MAT_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(600u64);
-    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("spawn {what}: {e}"));
+    let out = std::fs::File::create(log).expect("create MAT log");
+    let err = out.try_clone().expect("clone MAT log handle");
+    let mut child = Command::new(mat_bin)
+        .args(["-consolelog", "-nosplash", "-application"])
+        .arg("org.eclipse.mat.api.parse")
+        .arg(hprof)
+        .arg(report_spec)
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn {what}: {e}"));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(limit);
-    loop {
+    let status = loop {
         if let Some(st) = child.try_wait().expect("wait for MAT") {
-            return st;
+            break st;
         }
         if std::time::Instant::now() > deadline {
             child.kill().ok();
             child.wait().ok();
             panic!(
-                "{what} did not finish within {limit} s (MAT likely hit an error; see its console log)"
+                "{what} did not finish within {limit} s (MAT likely hit an error); log: {}",
+                log.display()
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+    };
+    assert!(
+        status.success(),
+        "{what} exited non-zero: {status:?}; log: {}",
+        log.display()
+    );
 }
 
 /// Run Eclipse MAT cold-parse on `hprof` (which must be the only file in its dir,
 /// so MAT starts with no pre-existing index). Returns elapsed wall time.
 fn run_mat_cold(mat_bin: &Path, hprof: &Path, report_spec: &str) -> std::time::Duration {
+    let log = hprof.with_extension("mat-cold.log");
     let t = std::time::Instant::now();
-    let status = mat_status(
-        Command::new(mat_bin)
-            .args(["-consolelog", "-nosplash", "-application"])
-            .arg("org.eclipse.mat.api.parse")
-            .arg(hprof)
-            .arg(report_spec),
-        "MAT",
-    );
-    let elapsed = t.elapsed();
-    assert!(
-        status.success(),
-        "MAT cold parse exited non-zero: {status:?}"
-    );
-    elapsed
+    run_mat(mat_bin, hprof, report_spec, &log, "MAT cold parse");
+    t.elapsed()
 }
 
 /// Run Eclipse MAT with pre-built index files (warm load). Touches all index
-/// files so they are newer than the hprof before invoking MAT.
+/// files so they are newer than the hprof before invoking MAT. Asserts that
+/// MAT reopened the snapshot from our files (no re-parse) and hit no
+/// exception: a load that silently fell back to parsing, or that failed some
+/// queries, is not a working cache even if it exited 0.
 fn run_mat_warm(
     mat_bin: &Path,
     hprof: &Path,
@@ -401,19 +433,28 @@ fn run_mat_warm(
             .open(entry.path())
             .and_then(|f| f.set_modified(std::time::SystemTime::now()));
     }
+    let log = hprof.with_extension("mat-warm.log");
     let t = std::time::Instant::now();
-    let status = mat_status(
-        Command::new(mat_bin)
-            .args(["-consolelog", "-nosplash", "-application"])
-            .arg("org.eclipse.mat.api.parse")
-            .arg(hprof)
-            .arg(report_spec),
-        "MAT",
-    );
+    run_mat(mat_bin, hprof, report_spec, &log, "MAT warm load");
     let elapsed = t.elapsed();
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        status.success(),
-        "MAT warm load exited non-zero: {status:?}"
+        text.contains("Reopening parsed heap dump file"),
+        "MAT did not reopen our cache files (it re-parsed the dump); log: {}",
+        log.display()
+    );
+    let problems: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            l.contains("Exception") || l.contains("Error:") || l.contains("Ignoring result")
+        })
+        .take(5)
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "MAT reported problems reading our cache files:\n{}\nlog: {}",
+        problems.join("\n"),
+        log.display()
     );
     elapsed
 }
@@ -537,8 +578,8 @@ fn compare_for_fixture(
 ///   2. Copy the hprof to a fresh temp dir and run MAT cold (full parse).
 ///   3. Compare our files against MAT's: assert byte-identical for `idx` and
 ///      `o2hprof`; assert non-empty for the rest.
-///   4. Run MAT warm (using our files); assert it is at least 1.5× faster than
-///      the cold parse.
+///   4. Run MAT warm (using our files); assert MAT reopened them without
+///      re-parsing or errors, and report the speedup over the cold parse.
 ///
 /// Gated on MAT being present (`MAT_BINARY` env or auto-detect); skips cleanly
 /// when absent.
@@ -570,7 +611,13 @@ fn mat_multi_fixture_equivalence() {
     );
 
     let report_spec = "org.eclipse.mat.api:suspects";
-    let base_tmp = std::env::temp_dir().join("hprof_mat_multi");
+    // Unique per run (removed on drop): fixed names collided between
+    // concurrent runs and left GBs of MAT output behind.
+    let base_tmp_guard = tempfile::Builder::new()
+        .prefix("hprof_mat_multi")
+        .tempdir()
+        .expect("create temp dir");
+    let base_tmp = base_tmp_guard.path().to_path_buf();
     let _ = std::fs::remove_dir_all(&base_tmp);
     std::fs::create_dir_all(&base_tmp).expect("create base_tmp");
 
@@ -648,19 +695,8 @@ fn mat_multi_fixture_equivalence() {
 
         speedup_results.push((stem.to_string(), cold_elapsed, warm_elapsed));
 
-        // Assert warm is at least 1.5× faster than cold for non-trivial dumps.
-        // Very small dumps (< 10s cold) may not show measurable speedup due to
-        // JVM startup overhead dominating; skip the assertion for those.
-        if cold_elapsed.as_secs_f64() >= 10.0 {
-            let speedup = cold_elapsed.as_secs_f64() / warm_elapsed.as_secs_f64();
-            assert!(
-                speedup >= 1.5,
-                "{stem}: warm ({:.2}s) was not ≥1.5× faster than cold ({:.2}s); speedup={:.2}×",
-                warm_elapsed.as_secs_f64(),
-                cold_elapsed.as_secs_f64(),
-                speedup
-            );
-        }
+        // The speedup is reported, not asserted: wall-clock ratios flake on a
+        // loaded machine. run_mat_warm already asserts MAT reopened our files.
     }
 
     eprintln!("\n=== Speedup summary ===");
@@ -734,7 +770,13 @@ fn mat_large_dump_equivalence() {
     eprintln!("MAT binary: {}", mat_bin.display());
 
     // Generate our caches into a fresh temp dir.
-    let out_dir = std::env::temp_dir().join("hprof_mat_large_ours");
+    // Unique per run (removed on drop): fixed names collided between
+    // concurrent runs and left GBs of MAT output behind.
+    let out_dir_guard = tempfile::Builder::new()
+        .prefix("hprof_mat_large_ours")
+        .tempdir()
+        .expect("create temp dir");
+    let out_dir = out_dir_guard.path().to_path_buf();
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).expect("create out_dir");
 
@@ -806,7 +848,13 @@ fn mat_large_dump_equivalence() {
 
     // --- MAT warm-load speedup ---
     // Build a warm dir: symlink the hprof, copy our caches, touch them.
-    let warm_dir = std::env::temp_dir().join("hprof_mat_large_warm");
+    // Unique per run (removed on drop): fixed names collided between
+    // concurrent runs and left GBs of MAT output behind.
+    let warm_dir_guard = tempfile::Builder::new()
+        .prefix("hprof_mat_large_warm")
+        .tempdir()
+        .expect("create temp dir");
+    let warm_dir = warm_dir_guard.path().to_path_buf();
     let _ = std::fs::remove_dir_all(&warm_dir);
     std::fs::create_dir_all(&warm_dir).expect("create warm_dir");
 

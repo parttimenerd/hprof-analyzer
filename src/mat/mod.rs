@@ -20,12 +20,27 @@ pub struct MatClassMeta {
     pub class_info: HashMap<u64, (u64, u64, u32)>,
     /// GC-root object addresses (direct, non-thread-local), in encounter order
     pub gc_root_addrs: Vec<u64>,
+    /// HPROF GC-root sub-tag per entry of `gc_root_addrs`.
+    pub gc_root_types: Vec<u8>,
+    /// GC roots resolved to MAT ids: (mat_id, address, MAT `GCRootInfo.Type`),
+    /// sorted by mat id. Filled by [`MatClassMeta::resolve_roots`] once the id
+    /// map exists; written as the `.index` roots table.
+    pub gc_roots_mat: Vec<(i32, u64, i32)>,
+    /// Class-object address per old dense id (filled by `resolve_ids`).
+    pub class_addr_by_old: HashMap<u32, u64>,
+    /// MAT id of every class, superclass and class-loader address that
+    /// resolves (filled by `resolve_ids`).
+    pub addr_to_mat: HashMap<u64, i32>,
+    /// Class loaders: (mat id, address, old dense id), sorted by mat id.
+    pub loaders: Vec<(i32, u64, u32)>,
     /// HPROF base timestamp in milliseconds since Unix epoch (from header)
     pub timestamp_ms: u64,
     /// HPROF total file size in bytes
     pub file_size: u64,
     /// HPROF format string (e.g. "JAVA PROFILE 1.0.2")
     pub format: String,
+    /// Object id size in bytes (4 or 8).
+    pub id_size: u8,
 }
 
 impl MatClassMeta {
@@ -39,11 +54,114 @@ impl MatClassMeta {
         MatClassMeta {
             class_info,
             gc_root_addrs: p1.gc_root_addrs.clone(),
+            gc_root_types: p1.gc_root_types.clone(),
+            gc_roots_mat: Vec::new(),
+            class_addr_by_old: HashMap::new(),
+            addr_to_mat: HashMap::new(),
+            loaders: Vec::new(),
             timestamp_ms: p1.header_timestamp_ms,
             file_size: p1.file_size,
             format: p1.format.clone(),
+            id_size: p1.id_size,
         }
     }
+
+    /// Resolve everything the `.index` names by MAT id while the per-object
+    /// addresses are still available: GC roots, class-object addresses,
+    /// superclasses and class loaders. `class_objs` are the old dense ids of
+    /// the class objects.
+    pub fn resolve_ids(
+        &mut self,
+        mm: &MatIdMap,
+        addr_of: impl Fn(u32) -> u64,
+        class_objs: impl Iterator<Item = u32>,
+    ) {
+        self.resolve_roots(mm, &addr_of);
+        self.class_addr_by_old = class_objs.map(|o| (o, addr_of(o))).collect();
+        let sorted = mm.sorted();
+        let lookup = |addr: u64| -> Option<(i32, u32)> {
+            let pos = sorted.binary_search_by_key(&addr, |&o| addr_of(o)).ok()?;
+            let mat = mm.translate(sorted[pos] as i32);
+            (mat > 0).then_some((mat, sorted[pos]))
+        };
+        let mut wanted: Vec<u64> = self.class_addr_by_old.values().copied().collect();
+        let mut loader_addrs: Vec<u64> = Vec::new();
+        for &(sup, loader, _) in self.class_info.values() {
+            wanted.push(sup);
+            loader_addrs.push(loader);
+        }
+        loader_addrs.retain(|&a| a != 0);
+        loader_addrs.sort_unstable();
+        loader_addrs.dedup();
+        for a in wanted.into_iter().chain(loader_addrs.iter().copied()) {
+            if a != 0 && !self.addr_to_mat.contains_key(&a) {
+                if let Some((mat, _)) = lookup(a) {
+                    self.addr_to_mat.insert(a, mat);
+                }
+            }
+        }
+        let mut loaders: Vec<(i32, u64, u32)> = loader_addrs
+            .into_iter()
+            .filter_map(|a| lookup(a).map(|(mat, old)| (mat, a, old)))
+            .collect();
+        loaders.sort_unstable();
+        self.loaders = loaders;
+    }
+
+    /// Resolve the GC-root addresses to MAT ids (MAT ids are address-sorted,
+    /// so a binary search over the reachable objects finds each root). Roots
+    /// whose object is not reachable in MAT's id space are dropped, as MAT
+    /// does. `addr_of` maps an old dense id to its address.
+    pub fn resolve_roots(&mut self, mm: &MatIdMap, addr_of: impl Fn(u32) -> u64) {
+        let sorted = mm.sorted();
+        let mut out: Vec<(i32, u64, i32)> = self
+            .gc_root_addrs
+            .iter()
+            .zip(&self.gc_root_types)
+            .filter_map(|(&addr, &tag)| {
+                let pos = sorted.binary_search_by_key(&addr, |&o| addr_of(o)).ok()?;
+                let mat_id = mm.translate(sorted[pos] as i32);
+                (mat_id > 0).then_some((mat_id, addr, mat_root_type(tag)))
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        self.gc_roots_mat = out;
+    }
+}
+
+/// HPROF GC-root sub-tag → MAT `GCRootInfo.Type` bit (as MAT's HPROF parser
+/// maps them).
+fn mat_root_type(tag: u8) -> i32 {
+    match tag {
+        0x01 => 8,   // ROOT_JNI_GLOBAL   → NATIVE_STATIC
+        0x02 => 4,   // ROOT_JNI_LOCAL    → NATIVE_LOCAL
+        0x03 => 64,  // ROOT_JAVA_FRAME   → JAVA_LOCAL
+        0x04 => 128, // ROOT_NATIVE_STACK → NATIVE_STACK
+        0x05 => 2,   // ROOT_STICKY_CLASS → SYSTEM_CLASS
+        0x06 => 16,  // ROOT_THREAD_BLOCK → THREAD_BLOCK
+        0x07 => 32,  // ROOT_MONITOR_USED → BUSY_MONITOR
+        0x08 => 256, // ROOT_THREAD_OBJ   → THREAD_OBJ
+        _ => 1,      // ROOT_UNKNOWN and vendor tags → UNKNOWN
+    }
+}
+
+/// MAT `SnapshotInfo`'s serialized fields (the serializer sorts them).
+fn snapshot_info_fields() -> Vec<serial::FieldDesc> {
+    use serial::{f_int, f_long, f_obj};
+    vec![
+        f_int("identifierSize"),
+        f_int("numberOfClassLoaders"),
+        f_int("numberOfClasses"),
+        f_int("numberOfGCRoots"),
+        f_int("numberOfObjects"),
+        f_long("usedHeapSize"),
+        f_obj("creationDate", "Ljava/util/Date;"),
+        f_obj("jvmInfo", "Ljava/lang/String;"),
+        f_obj("path", "Ljava/lang/String;"),
+        f_obj("prefix", "Ljava/lang/String;"),
+        f_obj("properties", "Ljava/util/Map;"),
+    ]
 }
 
 /// Maps our internal dense-id space (all objects, encounter order) to MAT's
@@ -637,10 +755,7 @@ impl MatEmitter {
                 name: "org.eclipse.mat.snapshot.SnapshotInfo".into(),
                 uid: uid::SNAPSHOT_INFO,
                 flags: SC_SERIALIZABLE,
-                fields: vec![
-                    f_obj("creationDate", "Ljava/util/Date;"),
-                    f_obj("properties", "Ljava/util/Map;"),
-                ],
+                fields: snapshot_info_fields(),
             },
         ];
         // SnapshotInfo field values (superclass first, i.e. SnapshotInfo layer written second):
@@ -655,6 +770,33 @@ impl MatEmitter {
         .to_string();
         let file_size = meta.file_size;
         let ts_ms = meta.timestamp_ms as i64;
+        // SnapshotInfo counters: MAT sizes its per-object arrays from these
+        // (left at 0, its paths-from-GC-roots BFS indexed a length-0 array).
+        let num_class_entries = (0..num_rows)
+            .filter(|&row| inv[row] >= 0 && mm.translate(inv[row]) > 0)
+            .count() as i32;
+        let num_gc_roots = {
+            let mut ids: Vec<i32> = meta.gc_roots_mat.iter().map(|r| r.0).collect();
+            ids.dedup();
+            ids.len() as i32
+        };
+        let num_loaders = {
+            let mut l: Vec<u64> = class_loader_id
+                .iter()
+                .copied()
+                .filter(|&a| a != 0)
+                .collect();
+            l.sort_unstable();
+            l.dedup();
+            l.len() as i32 + 1 // + the system class loader (mat-id 0)
+        };
+        let used_heap_size: i64 = mm
+            .sorted()
+            .iter()
+            .map(|&o| shallow.get(o as usize).copied().unwrap_or(0) as i64)
+            .sum();
+        let info_prefix = format!("{}/{}.", self.dir.display(), self.prefix);
+        let info_path = format!("{}/{}.hprof", self.dir.display(), self.prefix);
         let snapshot_layers = vec![
             // XSnapshotInfo layer (subclass, written second in reverse — actually first since we iterate layers.rev())
             LayerData {
@@ -663,11 +805,29 @@ impl MatEmitter {
             },
             // SnapshotInfo layer (superclass, written first in stream = last in layers.rev())
             LayerData {
-                fields: vec![
-                    f_obj("creationDate", "Ljava/util/Date;"),
-                    f_obj("properties", "Ljava/util/Map;"),
-                ],
+                fields: snapshot_info_fields(),
                 values: vec![
+                    ("identifierSize".into(), FieldVal::Int(meta.id_size as i32)),
+                    ("numberOfClassLoaders".into(), FieldVal::Int(num_loaders)),
+                    ("numberOfClasses".into(), FieldVal::Int(num_class_entries)),
+                    ("numberOfGCRoots".into(), FieldVal::Int(num_gc_roots)),
+                    (
+                        "numberOfObjects".into(),
+                        FieldVal::Int(mm.mat_count() as i32),
+                    ),
+                    ("usedHeapSize".into(), FieldVal::Long(used_heap_size)),
+                    (
+                        "jvmInfo".into(),
+                        FieldVal::ObjRef(Box::new(|s: &mut Ser| s.null())),
+                    ),
+                    (
+                        "path".into(),
+                        FieldVal::ObjRef(Box::new(move |s: &mut Ser| s.string(&info_path))),
+                    ),
+                    (
+                        "prefix".into(),
+                        FieldVal::ObjRef(Box::new(move |s: &mut Ser| s.string(&info_prefix))),
+                    ),
                     (
                         "creationDate".into(),
                         FieldVal::ObjRef(Box::new(move |s: &mut Ser| {
@@ -798,31 +958,32 @@ impl MatEmitter {
                 let (mat_id, row) = class_entries[val_idx];
                 let old_cobj = inv[row];
                 let addr = if old_cobj >= 0 {
-                    mm.addr_at_mat(mat_id)
+                    meta.class_addr_by_old
+                        .get(&(old_cobj as u32))
+                        .copied()
+                        .unwrap_or(0)
                 } else {
                     0
                 };
                 let name = &class_names[row];
                 let loader_addr = class_loader_id[row];
-                let loader_mid = if loader_addr != 0 {
-                    // find old_id for loader address: translate addr → dense id → mat-id
-                    // We don't have a reverse addr→dense map here, so store 0 (boot loader).
-                    // MAT ignores loader_id=0 (treats as bootstrap).
-                    0i32
-                } else {
-                    0i32
-                };
+                // Loader 0 (bootstrap) and unresolved loaders → MAT's system
+                // class loader, mat-id 0.
+                let loader_mid = meta.addr_to_mat.get(&loader_addr).copied().unwrap_or(0);
                 let (super_addr, _loader_addr_ci, inst_size) =
                     meta.class_info.get(&addr).copied().unwrap_or((0, 0, 0));
-                // MAT-14 requires addr→mat-id lookup which needs IdMap; deferred (architectural).
-                let super_mat_id = 0i32;
+                // MAT uses -1 for "no superclass" (java.lang.Object, primitives).
+                let super_mat_id = meta.addr_to_mat.get(&super_addr).copied().unwrap_or(-1);
                 let is_array = name.starts_with('[');
                 let inst_count_val = instance_count[row];
                 let used_heap_val = used_heap[row];
                 let total_size = used_heap_val; // approximate: same as shallow sum
 
                 let key_str = format!("class_0x{:x}", addr);
-                let name_clone = name.clone();
+                // MAT names classes like Java does (`java.lang.Thread`,
+                // `int[]`), not JVM-internal (`java/lang/Thread`, `[I`); with the
+                // internal form its queries could not find java.lang.Thread etc.
+                let name_clone = crate::report::pretty_class_name(name);
                 s.write_object_keyed(
                     &class_impl_chain,
                     vec![
@@ -934,23 +1095,77 @@ impl MatEmitter {
         );
 
         // --- 3. roots: HashMapIntObject<XGCRootInfo[]> ---
-        // Key = object mat-id, value = XGCRootInfo[1] (one root per object).
-        let roots_hm = MatIntMap::new(meta.gc_root_addrs.len() as i32);
-        let mut _root_entries: Vec<(i32, u8)> = Vec::new();
-        for (i, &addr) in meta.gc_root_addrs.iter().enumerate() {
-            // addr is the GC-root object address; translate to mat-id via address lookup.
-            // We don't have a reverse addr→old_id map here, so we skip roots we can't resolve.
-            // Use a simple approach: iterate mm.sorted() to find the right old-id.
-            // For now emit an empty roots map (MAT opens fine without roots in .index on modern versions).
-            let _ = (i, addr);
+        // Key = object mat-id, value = that object's roots (one XGCRootInfo per
+        // root type). MAT computes paths from GC roots from this table; empty,
+        // its "paths to GC roots" queries failed with an index out of bounds.
+        let mut groups: Vec<(i32, Vec<(u64, i32)>)> = Vec::new();
+        for &(mat_id, addr, ty) in &meta.gc_roots_mat {
+            match groups.last_mut() {
+                Some((m, v)) if *m == mat_id => v.push((addr, ty)),
+                _ => groups.push((mat_id, vec![(addr, ty)])),
+            }
         }
-        // For the GC-root type code conversion (HPROF type byte → XGCRootInfo.type int):
-        // This is a best-effort approximation; byte-identity is not a goal here.
+        let mut roots_hm = MatIntMap::new(groups.len().max(1) as i32);
+        for (idx, (mat_id, _)) in groups.iter().enumerate() {
+            roots_hm.put(*mat_id, idx);
+        }
+        // XGCRootInfo (no fields of its own) extends GCRootInfo; primitive
+        // fields in serialization order (sorted by name).
+        let root_info_chain = vec![
+            ClassDesc {
+                name: "org.eclipse.mat.parser.model.XGCRootInfo".into(),
+                uid: 1,
+                flags: SC_SERIALIZABLE,
+                fields: vec![],
+            },
+            ClassDesc {
+                name: "org.eclipse.mat.snapshot.model.GCRootInfo".into(),
+                uid: 2,
+                flags: SC_SERIALIZABLE,
+                fields: vec![
+                    f_long("contextAddress"),
+                    f_int("contextId"),
+                    f_long("objectAddress"),
+                    f_int("objectId"),
+                    f_int("type"),
+                ],
+            },
+        ];
         ser.write_hashmap_int_object(
             "org.eclipse.mat.collect.HashMapIntObject",
             &roots_hm,
-            |_s, _val_idx| {
-                // No entries: empty map
+            |s, val_idx| {
+                let (mat_id, roots) = &groups[val_idx];
+                let (mat_id, roots) = (*mat_id, roots.clone());
+                let chain = root_info_chain.clone();
+                s.write_object_array(
+                    "[Lorg.eclipse.mat.parser.model.XGCRootInfo;",
+                    0,
+                    roots.len() as i32,
+                    move |s| {
+                        for (addr, ty) in roots {
+                            s.write_object(
+                                &chain,
+                                vec![
+                                    LayerData {
+                                        fields: vec![],
+                                        values: vec![],
+                                    },
+                                    LayerData {
+                                        fields: chain[1].fields.clone(),
+                                        values: vec![
+                                            ("contextAddress".into(), FieldVal::Long(0)),
+                                            ("contextId".into(), FieldVal::Int(0)),
+                                            ("objectAddress".into(), FieldVal::Long(addr as i64)),
+                                            ("objectId".into(), FieldVal::Int(mat_id)),
+                                            ("type".into(), FieldVal::Int(ty)),
+                                        ],
+                                    },
+                                ],
+                            );
+                        }
+                    },
+                );
             },
         );
 
@@ -963,11 +1178,26 @@ impl MatEmitter {
         );
 
         // --- 5. loaderLabels: HashMapIntObject<String> ---
-        let loader_hm = MatIntMap::new(1);
+        // MAT recognises class-loader objects by this table (ids without an
+        // entry are read as plain instances, so a path through a loader
+        // failed with a ClassCastException). Id 0 is its system class loader.
+        let mut labels: Vec<(i32, String)> = vec![(0, "<system class loader>".to_string())];
+        for &(mat, addr, old) in &meta.loaders {
+            let cls = class_idx
+                .get(old as usize)
+                .and_then(|&r| class_names.get(r as usize))
+                .map(|n| n.replace('/', "."))
+                .unwrap_or_else(|| "java.lang.ClassLoader".to_string());
+            labels.push((mat, format!("{cls} @ 0x{addr:x}")));
+        }
+        let mut loader_hm = MatIntMap::new(labels.len() as i32);
+        for (idx, (mat, _)) in labels.iter().enumerate() {
+            loader_hm.put(*mat, idx);
+        }
         ser.write_hashmap_int_object(
             "org.eclipse.mat.collect.HashMapIntObject",
             &loader_hm,
-            |_s, _val_idx| {},
+            |s, val_idx| s.string(&labels[val_idx].1),
         );
 
         // --- 6. BitField arrayObjects: n+1 bits (mat-id 0..=n), bit set for array objects ---
@@ -1827,5 +2057,181 @@ mod tests {
         e.emit_dom_out(&entries).unwrap();
         let recon = read_unsorted_1n(&tmp.join("dump_.domOut.index"));
         assert_eq!(recon, entries);
+    }
+
+    // ---- GC roots → MAT ids, root types, .index SnapshotInfo ----
+
+    fn test_meta(roots: &[(u64, u8)]) -> MatClassMeta {
+        MatClassMeta {
+            class_info: HashMap::new(),
+            gc_root_addrs: roots.iter().map(|r| r.0).collect(),
+            gc_root_types: roots.iter().map(|r| r.1).collect(),
+            gc_roots_mat: Vec::new(),
+            class_addr_by_old: HashMap::new(),
+            addr_to_mat: HashMap::new(),
+            loaders: Vec::new(),
+            timestamp_ms: 1_700_000_000_000,
+            file_size: 4096,
+            format: "JAVA PROFILE 1.0.2".to_string(),
+            id_size: 8,
+        }
+    }
+
+    #[test]
+    fn mat_root_type_maps_every_hprof_subtag() {
+        let expect = [
+            (0x01u8, 8),
+            (0x02, 4),
+            (0x03, 64),
+            (0x04, 128),
+            (0x05, 2),
+            (0x06, 16),
+            (0x07, 32),
+            (0x08, 256),
+        ];
+        for (tag, ty) in expect {
+            assert_eq!(mat_root_type(tag), ty, "tag {tag:#x}");
+        }
+        // ROOT_UNKNOWN and vendor tags fall back to UNKNOWN (1).
+        for tag in [0xFFu8, 0x00, 0x09, 0x89, 0x8D] {
+            assert_eq!(mat_root_type(tag), 1, "tag {tag:#x}");
+        }
+    }
+
+    #[test]
+    fn resolve_roots_drops_unreachable_dedups_and_follows_address_order() {
+        // dense ids 0..4 with out-of-order addresses; object 2 unreachable.
+        let addrs = [0x300u64, 0x100, 0x500, 0x200];
+        let idom = vec![4u32, 4, u32::MAX, 4, 4];
+        let mm = MatIdMap::build(4, &idom, |i| addrs[i]);
+        // mat ids by address: 0x100→1, 0x200→2, 0x300→3
+        let mut meta = test_meta(&[
+            (0x300, 0x05),
+            (0x100, 0x08),
+            (0x500, 0x01), // unreachable object: dropped
+            (0x300, 0x05), // exact duplicate: deduped
+            (0x999, 0x01), // no such object: dropped
+            (0x200, 0x02),
+        ]);
+        meta.resolve_roots(&mm, |o| addrs[o as usize]);
+        assert_eq!(
+            meta.gc_roots_mat,
+            vec![(1, 0x100, 256), (2, 0x200, 4), (3, 0x300, 2)]
+        );
+    }
+
+    #[test]
+    fn resolve_roots_keeps_distinct_types_of_one_object() {
+        let addrs = [0x10u64, 0x20];
+        let idom = vec![2u32, 2, 2];
+        let mm = MatIdMap::build(2, &idom, |i| addrs[i]);
+        let mut meta = test_meta(&[(0x20, 0x03), (0x20, 0x01), (0x20, 0x03)]);
+        meta.resolve_roots(&mm, |o| addrs[o as usize]);
+        assert_eq!(meta.gc_roots_mat, vec![(2, 0x20, 8), (2, 0x20, 64)]);
+    }
+
+    #[test]
+    fn resolve_roots_with_no_roots_or_empty_graph_is_empty() {
+        let mm = MatIdMap::build(0, &[0u32], |_| 0);
+        let mut meta = test_meta(&[(0x10, 0x05)]);
+        meta.resolve_roots(&mm, |_| 0);
+        assert!(meta.gc_roots_mat.is_empty());
+        let mut none = test_meta(&[]);
+        none.resolve_roots(&mm, |_| 0);
+        assert!(none.gc_roots_mat.is_empty());
+    }
+
+    #[test]
+    fn resolve_ids_maps_class_super_and_loader_addresses() {
+        // dense ids: 0 Object class (0x400), 1 App class (0x100), 2 loader
+        // instance (0x300), 3 unreachable object (0x200).
+        let addrs = [0x400u64, 0x100, 0x300, 0x200];
+        let idom = vec![4u32, 4, 4, u32::MAX, 4];
+        let mm = MatIdMap::build(4, &idom, |i| addrs[i]);
+        // mat ids by address: 0x100 -> 1, 0x300 -> 2, 0x400 -> 3
+        let mut meta = test_meta(&[(0x100, 0x05)]);
+        // class addr -> (super, loader, instance size)
+        meta.class_info.insert(0x400, (0, 0, 0)); // Object: no super, boot loader
+        meta.class_info.insert(0x100, (0x400, 0x300, 16)); // App: super Object, loader 0x300
+        meta.class_info.insert(0x500, (0x400, 0x200, 8)); // loader object unreachable
+        meta.resolve_ids(&mm, |o| addrs[o as usize], [0u32, 1].into_iter());
+
+        assert_eq!(meta.gc_roots_mat, vec![(1, 0x100, 2)]);
+        assert_eq!(meta.class_addr_by_old.get(&0), Some(&0x400));
+        assert_eq!(meta.class_addr_by_old.get(&1), Some(&0x100));
+        assert_eq!(meta.addr_to_mat.get(&0x400), Some(&3));
+        assert_eq!(meta.addr_to_mat.get(&0x100), Some(&1));
+        assert_eq!(meta.addr_to_mat.get(&0x300), Some(&2), "loader resolved");
+        // Address 0 (no superclass / boot loader) and unreachable objects are
+        // not resolvable: the emitter writes -1 / the system loader for them.
+        assert!(!meta.addr_to_mat.contains_key(&0));
+        assert!(!meta.addr_to_mat.contains_key(&0x200));
+        // Only reachable, non-boot loaders are listed: (mat id, addr, old id).
+        assert_eq!(meta.loaders, vec![(2, 0x300, 2)]);
+    }
+
+    #[test]
+    fn emit_dot_index_writes_snapshot_info_with_object_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = MatEmitter::new(tmp.path(), "dump_", None).unwrap();
+        let addrs = [0x10u64, 0x20, 0x30];
+        let idom = vec![3u32, 3, 3, 3];
+        let mm = MatIdMap::build(3, &idom, |i| addrs[i]);
+        let mut meta = test_meta(&[(0x20, 0x05), (0x20, 0x05), (0x10, 0x08), (0x77, 0x01)]);
+        meta.resolve_roots(&mm, |o| addrs[o as usize]);
+        assert_eq!(meta.gc_roots_mat.len(), 2);
+        e.emit_dot_index(
+            &meta,
+            &[],
+            &[],
+            &HashMap::new(),
+            &[],
+            &mm,
+            3,
+            &[8, 8, 8],
+            &[0, 0, 0],
+        )
+        .unwrap();
+        let b = std::fs::read(tmp.path().join("dump_.index")).unwrap();
+        // Java serialization stream header.
+        assert_eq!(&b[..4], &[0xAC, 0xED, 0x00, 0x05]);
+        let find = |needle: &[u8], from: usize| {
+            b[from..]
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .map(|p| p + from)
+        };
+        assert!(find(b"org.eclipse.mat.snapshot.SnapshotInfo", 0).is_some());
+        for name in [
+            "identifierSize",
+            "numberOfClassLoaders",
+            "numberOfClasses",
+            "numberOfGCRoots",
+            "numberOfObjects",
+            "usedHeapSize",
+            "creationDate",
+            "jvmInfo",
+            "path",
+            "prefix",
+            "properties",
+        ] {
+            assert!(find(name.as_bytes(), 0).is_some(), "missing field {name}");
+        }
+        assert!(find(b"JDK6", 0).is_some(), "hprof.version enum name");
+        // The primitive values follow the SnapshotInfo class descriptor
+        // (end-of-annotation 0x78, null superclass 0x70): five ints, a long.
+        let map_ty = find(b"Ljava/util/Map;", 0).expect("properties type");
+        let after = map_ty + b"Ljava/util/Map;".len();
+        assert_eq!(&b[after..after + 2], &[0x78, 0x70], "descriptor end");
+        let int_at = |i: usize| {
+            i32::from_be_bytes(b[after + 2 + 4 * i..after + 6 + 4 * i].try_into().unwrap())
+        };
+        assert_eq!(int_at(0), 8, "identifierSize");
+        assert_eq!(int_at(1), 1, "numberOfClassLoaders (system loader only)");
+        assert_eq!(int_at(2), 0, "numberOfClasses");
+        assert_eq!(int_at(3), 2, "numberOfGCRoots (distinct objects)");
+        assert_eq!(int_at(4), mm.mat_count() as i32, "numberOfObjects");
+        let used = i64::from_be_bytes(b[after + 22..after + 30].try_into().unwrap());
+        assert_eq!(used, 24, "usedHeapSize = sum of reachable shallow sizes");
     }
 }

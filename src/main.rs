@@ -5263,7 +5263,7 @@ fn run_once(
     let t = Instant::now();
     progress::phase("building object graph (pass 2)");
     // Capture MAT class metadata from p1 before it is consumed by Pass2::build.
-    let mat_class_meta: Option<mat::MatClassMeta> = if mat.is_some() {
+    let mut mat_class_meta: Option<mat::MatClassMeta> = if mat.is_some() {
         Some(mat::MatClassMeta::from_pass1(&p1))
     } else {
         None
@@ -5805,6 +5805,15 @@ fn run_once(
         }
         let addrs = addrs_c.restore()?;
         let mm = mat::MatIdMap::build(g.n, &g.idom, |i| addrs[i]);
+        // GC roots → MAT ids for the `.index` roots table (needs the addresses,
+        // which are dropped below).
+        if let Some(meta) = mat_class_meta.as_mut() {
+            meta.resolve_ids(
+                &mm,
+                |o| addrs[o as usize],
+                g.class_obj_class_idx.keys().copied(),
+            );
+        }
         // Drop idom immediately after build; mm.sorted holds old-ids in addr order.
         g.idom = Vec::new();
         crate::trace::trim();

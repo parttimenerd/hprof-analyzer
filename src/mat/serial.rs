@@ -87,6 +87,7 @@ impl FieldType {
     }
 }
 
+#[derive(Clone)]
 pub struct FieldDesc {
     pub name: String,
     pub ty: FieldType,
@@ -130,6 +131,7 @@ pub fn f_arr(name: &str, sig: &str) -> FieldDesc {
 }
 
 /// A serializable class layer (one level of the superclass chain).
+#[derive(Clone)]
 pub struct ClassDesc {
     pub name: String,
     pub uid: i64,
