@@ -48,6 +48,59 @@ fn deflate_b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(compressed)
 }
 
+/// Histogram rows embedded in the HTML payload, ranked by retained heap.
+const HTML_HISTOGRAM_TOP_RETAINED: usize = 4000;
+/// Additional tail rows kept because of their shallow heap (shallow-heavy,
+/// retained-light classes would otherwise fall off a pure retained ranking).
+const HTML_HISTOGRAM_TOP_SHALLOW: usize = 500;
+
+/// Serialize the report for the HTML payload. Identical to the JSON output
+/// except that a very long class-histogram tail (tens of thousands of
+/// near-empty rows on a large dump, a third of the payload) is capped; the
+/// omitted rows' count / instances / shallow are recorded so the UI can say
+/// so. The full histogram stays available in the JSON and MCP outputs.
+fn report_json_for_html(r: &Report) -> String {
+    let hist = &r.overview.histogram;
+    if hist.len() <= HTML_HISTOGRAM_TOP_RETAINED + HTML_HISTOGRAM_TOP_SHALLOW {
+        return serde_json::to_string(r).expect("Report serializes to JSON");
+    }
+    let mut v = serde_json::to_value(r).expect("Report serializes to JSON");
+    // The model histogram is sorted by retained descending; keep that order.
+    let mut tail: Vec<usize> = (HTML_HISTOGRAM_TOP_RETAINED..hist.len()).collect();
+    tail.sort_by(|&a, &b| hist[b].shallow.cmp(&hist[a].shallow).then(a.cmp(&b)));
+    let mut keep = vec![false; hist.len()];
+    keep[..HTML_HISTOGRAM_TOP_RETAINED].fill(true);
+    for &i in tail.iter().take(HTML_HISTOGRAM_TOP_SHALLOW) {
+        keep[i] = true;
+    }
+    let (mut omitted, mut omitted_instances, mut omitted_shallow) = (0u64, 0u64, 0u64);
+    for (i, row) in hist.iter().enumerate() {
+        if !keep[i] {
+            omitted += 1;
+            omitted_instances += row.instances;
+            omitted_shallow += row.shallow;
+        }
+    }
+    if let Some(ov) = v.get_mut("overview").and_then(|o| o.as_object_mut()) {
+        if let Some(rows) = ov.get_mut("histogram").and_then(|h| h.as_array_mut()) {
+            let mut i = 0;
+            rows.retain(|_| {
+                i += 1;
+                keep[i - 1]
+            });
+            let kept = rows.len() as u64;
+            ov.insert("histogram_truncated_to".into(), kept.into());
+            ov.insert("histogram_omitted_classes".into(), omitted.into());
+            ov.insert(
+                "histogram_omitted_instances".into(),
+                omitted_instances.into(),
+            );
+            ov.insert("histogram_omitted_shallow".into(), omitted_shallow.into());
+        }
+    }
+    serde_json::to_string(&v).expect("Report serializes to JSON")
+}
+
 /// Render a `Report` to a single self-contained HTML document.
 ///
 /// Deterministic: for a given `Report` the output is byte-identical across
@@ -76,7 +129,7 @@ pub fn render_html_dev(r: &Report, bundle_path: Option<&std::path::Path>) -> Str
 }
 
 fn render_html_dev_inner(r: &Report, bundle_raw: &str) -> String {
-    let json = serde_json::to_string(r).expect("Report serializes to JSON");
+    let json = report_json_for_html(r);
     let data_b64 = deflate_b64(json.as_bytes());
     let title = html_escape(&format!("Heap Dump Analysis: {}", r.overview.source_name));
     // Dev mode: embed the raw bundle as an inline <script> so browsers show
@@ -114,7 +167,7 @@ html, body {{ margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemF
 }
 
 fn render_html_inner(r: &Report) -> String {
-    let json = serde_json::to_string(r).expect("Report serializes to JSON");
+    let json = report_json_for_html(r);
     let data_b64 = deflate_b64(json.as_bytes());
     let title = html_escape(&format!("Heap Dump Analysis: {}", r.overview.source_name));
     let bundle_b64 = bundle_b64();

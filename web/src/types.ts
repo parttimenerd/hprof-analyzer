@@ -206,6 +206,18 @@ export interface SystemOverview {
   unreachable_dominator_skipped?: boolean;
   histogram: HistRow[];
   histogram_truncated_to: number | null;
+  /** HTML payload only: totals of the histogram tail omitted from `histogram`. */
+  histogram_omitted_classes?: number;
+  histogram_omitted_instances?: number;
+  histogram_omitted_shallow?: number;
+  /** Classes without instances retaining < 16 KiB, omitted from `histogram`. */
+  classes_without_instances?: number;
+  /** Total retained bytes of those omitted classes. */
+  classes_without_instances_retained?: number;
+  /** Live JDK file/socket and JDBC handle classes, instances desc (capped). */
+  resource_handles?: ResourceHandleRow[];
+  /** Resource-handle classes beyond the cap. */
+  resource_handles_more?: number;
   loader_rollup: LoaderRollup[];
   duplicate_classes: DuplicateClass[];
   // Ratio of unreachable shallow heap to total heap (reachable + unreachable). Range [0, 1].
@@ -860,6 +872,24 @@ export interface SelfReferentialClassRow {
   retained: number;
 }
 
+export type ResourceKind = "file" | "socket" | "jdbc_connection" | "jdbc_statement";
+
+export interface ResourceHandleRow {
+  pretty_class: string;
+  kind: ResourceKind;
+  instances: number;
+  shallow: number;
+  retained: number;
+}
+
+/** Refined culprit for one leak suspect (see Rust `CulpritRef`). */
+export interface CulpritRef {
+  class_name: string;
+  suspect_index: number;
+  retained_pct: number;
+  retained: number;
+}
+
 export interface Report {
   schema_version: number;
   generated: string;
@@ -871,6 +901,8 @@ export interface Report {
   redacted_report?: boolean;
   overview: SystemOverview;
   leaks: LeakSuspects;
+  /** Actionable culprit per suspect: looks past GC-root holders (threads, static owners). */
+  primary_culprits?: CulpritRef[];
   top: TopConsumers;
   threads: ThreadOverview;
   // retained-heap-by-class-loader components. Empty by default.

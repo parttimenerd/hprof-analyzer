@@ -1,7 +1,7 @@
 import React from "react";
 import DataTable from "react-data-table-component";
 import type { TableColumn } from "react-data-table-component";
-import type { AllocSites, ArraysBySize, BiggestCollectionRow, BiggestCollections, CategoryRollup, ClassRow, CollectionAttribution, CollectionContents, CollectionsAnalysis, Component, DominatorAnalysis, DuplicateClass, DuplicateClassLoaderRow, DupArrayHolder, DupPrimArrayRow, DupStringSample, FieldsBySize, FillRatioBucket, FrameworkAnalysis, GcRootClassRow, GcRootRetainedRow, HeapComposition, HistRow, ImmDomPair, KindStat, LeakIndicators, LoaderRollup, MergedPathNode, ObjGraphEdge, ObjGraphFlat, ObjGraphFlatNode, ObjRow, PackageNode, QueryResult, QueryValue, ReferencesAnalysis, ReferenceStats, RefStatClassRow, Report, RootPathStep, SelfReferentialClassRow, SeriesClassRow, SeriesDiffResult, SeriesSuspectRow, StringHolder, Suspect, SystemOverview, ThreadInfo, ThreadLocalLeakRow, ThreadLocalObj, TopArrays, TopComponents, TypeEdge, TypeEdgeDiff, UnreachableClassRow } from "./types";
+import type { AllocSites, ArraysBySize, BiggestCollectionRow, BiggestCollections, CategoryRollup, ClassRow, CollectionAttribution, CollectionContents, CollectionsAnalysis, Component, DominatorAnalysis, DuplicateClass, DuplicateClassLoaderRow, DupArrayHolder, DupPrimArrayRow, DupStringSample, FieldsBySize, FillRatioBucket, FrameworkAnalysis, GcRootClassRow, GcRootRetainedRow, HeapComposition, HistRow, ImmDomPair, KindStat, LeakIndicators, LoaderRollup, MergedPathNode, ObjGraphEdge, ObjGraphFlat, ObjGraphFlatNode, ObjRow, PackageNode, QueryResult, QueryValue, ReferencesAnalysis, ReferenceStats, RefStatClassRow, Report, ResourceHandleRow, ResourceKind, RootPathStep, SelfReferentialClassRow, SeriesClassRow, SeriesDiffResult, SeriesSuspectRow, StringHolder, Suspect, SystemOverview, ThreadInfo, ThreadLocalLeakRow, ThreadLocalObj, TopArrays, TopComponents, TypeEdge, TypeEdgeDiff, UnreachableClassRow } from "./types";
 import { fmtCount, fmtExactBytes, fmtPct, formatBytes, formatBytesKB, formatEpochMs, formatDateNice, pctOf, shortLoader } from "./format";
 import {
   CompositionStackedBar,
@@ -358,8 +358,8 @@ function Nav({ report }: { report: Report }) {
     if (!dataGroupSet) { items.push([id, label, "Data", badge]); dataGroupSet = true; }
     else items.push([id, label, undefined, badge]);
   };
-  addData("duplicate-strings", "Duplicate Strings");
-  addData("duplicate-prim-arrays", "Duplicate Primitive Arrays");
+  if (report.analysis_flags?.find_duplicates || report.overview.duplicate_strings) addData("duplicate-strings", "Duplicate Strings");
+  if (report.analysis_flags?.find_duplicates || report.overview.duplicate_prim_arrays) addData("duplicate-prim-arrays", "Duplicate Primitive Arrays");
   if (report.overview.boxed_numbers?.length) addData("boxed-numbers", "Boxed Numbers");
   if (report.overview.header_overhead?.length) addData("object-header-overhead", "Header Overhead");
   if (report.top_components?.components?.length) addData("top-components", "Top Components");
@@ -377,8 +377,7 @@ function Nav({ report }: { report: Report }) {
   if (report.reference_chains?.length) addData("reference-chains", "Reference Chains");
   const collRetainedRows = report.overview.histogram.filter(h => !h.pretty_class.endsWith("[]") && COLL_NAMES.some(n => h.pretty_class.includes(n)));
   if (collRetainedRows.length > 0) addData("collection-retained-heap", "Collection Retained Heap");
-  const resourceRows = report.overview.histogram.filter(h => { const c = h.pretty_class; return !c.endsWith("[]") && !c.includes("Weak") && !c.includes("Reference") && !c.includes("Buffered") && RESOURCE_NAMES.some(n => c.includes(n)); });
-  if (resourceRows.length > 0) addData("resource-handles", "Resource Handles");
+  if ((report.overview.resource_handles ?? []).length > 0) addData("resource-handles", "Resource Handles");
   if (report.biggest_collections) addData("biggest-collections", "Biggest Collections");
   if (report.collection_contents) addData("collection-contents-by-type", "Collection Contents");
   addData("references", "References");
@@ -445,6 +444,17 @@ function Nav({ report }: { report: Report }) {
     items.forEach(([id]) => { const el = document.getElementById(id); if (el) observer.observe(el); });
     return () => observer.disconnect();
   }, []);
+
+  // Keep the active chip visible in the single-row nav (horizontal only, so
+  // the page itself never jumps).
+  React.useEffect(() => {
+    const nav = navRef.current;
+    const a = nav?.querySelector("a.active") as HTMLElement | null;
+    if (!nav || !a) return;
+    const r = a.getBoundingClientRect();
+    const n = nav.getBoundingClientRect();
+    if (r.left < n.left || r.right > n.right) nav.scrollLeft += r.left - n.left - n.width / 3;
+  }, [active]);
 
   return (
     <nav className="toc" ref={navRef}>
@@ -779,17 +789,27 @@ function ExecSummaryCard({ report }: { report: Report }) {
         </div>
       )}
 
-      {/* Line 4: Top suspect */}
-      {top && (
+      {/* Line 4: Top suspect — the refined culprit (past threads / static owners) */}
+      {top && (() => {
+        const c = report.primary_culprits?.find((x) => x.suspect_index === 0);
+        const cls = c?.class_name || top.pretty_class;
+        const bytes = c && c.class_name !== top.pretty_class ? c.retained : top.retained;
+        const pct = c && c.class_name !== top.pretty_class ? pctOf(c.retained, report.leaks.total_shallow) : topRetainsPct;
+        return (
         <div style={{ margin: "0.3rem 0", fontSize: "0.9rem" }}>
           <span style={labelStyle}>Top suspect</span>
-          <span className="copy-cell" style={{ display: "inline-flex", verticalAlign: "middle" }}><code title={top.pretty_class}>{top.pretty_class}</code><CopyBtn text={top.pretty_class} /><PivotBtn cls={top.pretty_class} /><OqlBtn cls={top.pretty_class} /><ListObjectsBtn cls={top.pretty_class} /><IdeBtn cls={top.pretty_class} /></span>
+          <span className="copy-cell" style={{ display: "inline-flex", verticalAlign: "middle" }}><code title={cls}>{cls}</code><CopyBtn text={cls} /><PivotBtn cls={cls} /><OqlBtn cls={cls} /><ListObjectsBtn cls={cls} /><IdeBtn cls={cls} /></span>
           {" "}retains{" "}
-          <a href="#leak-suspects" className="summary-num" title={`${fmtExactBytes(top.retained)} retained heap — jump to Leak Suspects`}>
-            <strong>{formatBytes(top.retained)}</strong>
+          <a href="#leak-suspects" className="summary-num" title={`${fmtExactBytes(bytes)} retained heap — jump to Leak Suspects`}>
+            <strong>{formatBytes(bytes)}</strong>
           </a>
           {" "}
-          <span title="% of reachable heap by retained size" style={{ color: "var(--muted)", fontSize: "0.85em" }}>({fmtPct(topRetainsPct)} of reachable)</span>
+          <span title="% of reachable heap by retained size" style={{ color: "var(--muted)", fontSize: "0.85em" }}>({fmtPct(pct)} of reachable)</span>
+          {cls !== top.pretty_class && (
+            <span style={{ color: "var(--muted)", marginLeft: "0.5rem", fontSize: "0.85em" }}>
+              held by <code>{top.pretty_class}</code>
+            </span>
+          )}
           {top.root_type_label && top.root_type_label !== "System Class" &&
            !top.pretty_class.toLowerCase().includes(top.root_type_label.toLowerCase()) && (
             <span style={{ color: "var(--muted)", marginLeft: "0.5rem", fontSize: "0.85em" }}>
@@ -797,7 +817,8 @@ function ExecSummaryCard({ report }: { report: Report }) {
             </span>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Line 5: Notable indicators — each links to its detail section */}
       {(showStaleThreadLocals || showOffHeap) && (
@@ -923,15 +944,22 @@ function LeakScoreDashboard({ report }: { report: Report }) {
 function OomTriage({ report }: { report: Report }) {
   const signals = report.triage ?? [];
   const totalHeap = report.overview.total_shallow;
-  return (
-    <div className="oom" id="memory-triage" tabIndex={-1}>
-      <h2>Memory Triage</h2>
-      <p className="subtitle">
-        Automated signals pointing to where memory concentrates and what to investigate first.
-        {totalHeap > 0 && <> Reachable heap: <a href="#system-overview" className="summary-num" title={`${fmtExactBytes(totalHeap)} — jump to System Overview`}><strong>{formatBytes(totalHeap)}</strong></a>.</>}
-      </p>
-      <ul>
-        {signals.map((s, i) => {
+  // Keep the list scannable: every critical signal and the first
+  // VISIBLE_WARNINGS warnings stay visible; the rest (further warnings and
+  // all informational signals) sit in a collapsed block. Registry order is
+  // preserved within each part.
+  const VISIBLE_WARNINGS = 6;
+  const shown: typeof signals = [];
+  const more: typeof signals = [];
+  let warnings = 0;
+  for (const s of signals) {
+    if (s.severity === "critical") shown.push(s);
+    else if (s.severity === "warning" && warnings++ < VISIBLE_WARNINGS) shown.push(s);
+    else more.push(s);
+  }
+  const moreWarn = more.filter((s) => s.severity === "warning").length;
+  const moreInfo = more.length - moreWarn;
+  const renderSignal = (s: (typeof signals)[number], i: number) => {
           const detail = SIGNAL_DETAIL_OVERRIDES[s.id] ?? s.detail;
           const isCritical = s.severity === "critical";
           const isWarning = s.severity === "warning";
@@ -959,8 +987,27 @@ function OomTriage({ report }: { report: Report }) {
               ) : null}
             </li>
           );
-        })}
-      </ul>
+  };
+  return (
+    <div className="oom" id="memory-triage" tabIndex={-1}>
+      <h2>Memory Triage</h2>
+      <p className="subtitle">
+        Automated signals pointing to where memory concentrates and what to investigate first.
+        {totalHeap > 0 && <> Reachable heap: <a href="#system-overview" className="summary-num" title={`${fmtExactBytes(totalHeap)} — jump to System Overview`}><strong>{formatBytes(totalHeap)}</strong></a>.</>}
+      </p>
+      <ul>{shown.map((s, i) => renderSignal(s, i))}</ul>
+      {more.length > 0 && (
+        <details style={{ marginTop: "0.35rem" }}>
+          <summary style={{ cursor: "pointer", color: "var(--muted)", fontSize: "0.9rem" }}>
+            {more.length} more signal{more.length === 1 ? "" : "s"}
+            {" "}({[
+              moreWarn > 0 ? `${moreWarn} warning${moreWarn === 1 ? "" : "s"}` : "",
+              moreInfo > 0 ? `${moreInfo} informational` : "",
+            ].filter(Boolean).join(", ")})
+          </summary>
+          <ul>{more.map((s, i) => renderSignal(s, i))}</ul>
+        </details>
+      )}
       <LeakScoreDashboard report={report} />
     </div>
   );
@@ -1056,13 +1103,17 @@ function KpiStrip({ report }: { report: Report }) {
   // Plain-language verdict mirroring the Markdown executive summary
   // ("Likely problem:" line). CONCENTRATION_PCT = 50.
   const pct = top ? pctOf(top.retained, report.leaks.total_shallow) : 0;
+  // Name the refined culprit (past threads / static owners), not the GC-root holder.
+  const culprit = report.primary_culprits?.find((c) => c.suspect_index === 0);
+  const culpritCls = culprit?.class_name || top?.pretty_class || "";
   let verdict: React.ReactNode;
   if (top && pct >= 50) {
     verdict = (
       <>
         <strong>Top Suspect:</strong>{" "}
-        <span className="copy-cell" style={{ display: "inline-flex", verticalAlign: "middle" }}><code title={top.pretty_class}>{top.pretty_class}</code><CopyBtn text={top.pretty_class} /><PivotBtn cls={top.pretty_class} /><OqlBtn cls={top.pretty_class} /><ListObjectsBtn cls={top.pretty_class} /><IdeBtn cls={top.pretty_class} /></span>
-        — investigate this first.
+        <span className="copy-cell" style={{ display: "inline-flex", verticalAlign: "middle" }}><code title={culpritCls}>{culpritCls}</code><CopyBtn text={culpritCls} /><PivotBtn cls={culpritCls} /><OqlBtn cls={culpritCls} /><ListObjectsBtn cls={culpritCls} /><IdeBtn cls={culpritCls} /></span>
+        {culpritCls !== top.pretty_class ? <> (held by <code>{top.pretty_class}</code>)</> : null}
+        {" "}— investigate this first.
       </>
     );
   } else if (top) {
@@ -1100,7 +1151,7 @@ function KpiStrip({ report }: { report: Report }) {
       </a>
       <a className="kpi kpi-link" href="#leak-suspects" title="Jump to Leak Suspects">
         <div className="kpi-value">
-          <code title={dominantClass}>{dominantClass}</code>
+          <code title={culpritCls || dominantClass}>{culpritCls || dominantClass}</code>
         </div>
         <div className="kpi-label">Dominant Retainer</div>
       </a>
@@ -2133,11 +2184,35 @@ function DupArrayHoldersTable({ rows }: { rows: DupArrayHolder[] }) {
 }
 
 // ── Duplicate Strings (approximate) ────────────────────────────────────────────
+// One line listing optional analyses that were not run in this report (instead
+// of an empty section per analysis), with the flag that enables each.
+function NotAnalyzedNote({ report }: { report: Report }) {
+  const f = report.analysis_flags;
+  const missing: [string, string][] = [];
+  if (!f?.find_duplicates) missing.push(["duplicate strings and primitive arrays", "--find-duplicates"]);
+  if (!f?.collections) missing.push(["collection waste (over-capacity, fill ratios)", "--collections"]);
+  if (missing.length === 0) return null;
+  return (
+    <p className="subtitle" id="not-analyzed" style={{ margin: "0.75rem 0 1.5rem", padding: "0.5rem 0.75rem", border: "1px solid var(--border)", borderRadius: 6 }}>
+      <strong>Not analyzed in this run:</strong>{" "}
+      {missing.map(([what, flag], i) => (
+        <React.Fragment key={flag}>
+          {i > 0 ? "; " : ""}
+          {what} (<code>{flag}</code>)
+        </React.Fragment>
+      ))}
+      . <code>--full-analysis</code> enables all of them (Full Analysis in the browser).
+    </p>
+  );
+}
+
 function DuplicateStringsSection({ report }: { report: Report }) {
   const [fmtB] = useFmtBytes();
   const d = report.overview.duplicate_strings;
   if (!d) {
     const wasRun = report.analysis_flags?.find_duplicates ?? false;
+    // Not run: listed once in NotAnalyzedNote instead of an empty section.
+    if (!wasRun) return null;
     return (
       <section id="duplicate-strings">
         <h2>Duplicate Strings</h2>
@@ -2207,6 +2282,8 @@ function DuplicatePrimArraysSection({ report }: { report: Report }) {
   const d = report.overview.duplicate_prim_arrays;
   if (!d) {
     const wasRun = report.analysis_flags?.find_duplicates ?? false;
+    // Not run: listed once in NotAnalyzedNote instead of an empty section.
+    if (!wasRun) return null;
     return (
       <section id="duplicate-prim-arrays">
         <h2>Duplicate Primitive Arrays</h2>
@@ -2568,10 +2645,14 @@ function SystemOverviewSection({ report }: { report: Report }) {
       })()}
 
       <h3>Class Histogram (by Retained Heap)</h3>
-      <p className="subtitle">Every loaded class with its instance count, shallow heap (own bytes), and retained heap (bytes freed when all instances become unreachable).</p>
+      <p className="subtitle">Every class with instances, plus classes that retain memory only through static fields: instance count, shallow heap (own bytes), and retained heap (bytes freed when all instances become unreachable).{o.classes_without_instances ? <> {fmtCount(o.classes_without_instances)} classes without instances (retaining {formatBytes(o.classes_without_instances_retained ?? 0)} in total through static fields) are not listed.</> : null}</p>
       {o.histogram_truncated_to != null && (
         <p className="subtitle">
-          Histogram capped to the largest {fmtCount(o.histogram_truncated_to)} classes.
+          Showing the {fmtCount(o.histogram_truncated_to)} largest classes by retained heap (plus the biggest by shallow heap)
+          {o.histogram_omitted_classes != null && o.histogram_omitted_classes > 0 && (
+            <>; {fmtCount(o.histogram_omitted_classes)} further small classes ({fmtCount(o.histogram_omitted_instances ?? 0)} instances, {formatBytes(o.histogram_omitted_shallow ?? 0)} shallow) are omitted from this file to keep it small</>
+          )}
+          . Group-by totals below cover the listed classes only. The full histogram is in the JSON output (<code>--format json</code>) and via <code>hprof-analyzer query</code>.
         </p>
       )}
       <ChartOrNote hasData={o.histogram.length > 0} note="No histogram classes to chart.">
@@ -3269,7 +3350,7 @@ function RetentionChainBar({ steps }: { steps: RootPathStep[] }) {
   );
 }
 
-function SuspectCard({ s, total, rank }: { s: Suspect; total: number; rank: number }) {
+function SuspectCard({ s, total, rank, culprit }: { s: Suspect; total: number; rank: number; culprit?: string }) {
   const [fmtB, kbBtn, useKB] = useFmtBytes();
   const share = pctOf(s.retained, total);
   const retainedTip = (
@@ -3299,6 +3380,11 @@ function SuspectCard({ s, total, rank }: { s: Suspect; total: number; rank: numb
           <OqlBtn cls={s.pretty_class} />
           <ListObjectsBtn cls={s.pretty_class} /><IdeBtn cls={s.pretty_class} />
         </span>{" "}
+        {culprit && culprit !== s.pretty_class && (
+          <span title="The actionable class inside this suspect (past thread / static holders)">
+            → <code style={{ cursor: "pointer" }} onClick={() => pivotClass(culprit)}>{culprit}</code>{" "}
+          </span>
+        )}
         <span className="pill">{s.is_single ? "Single Object" : `Class Group ×${fmtCount(s.instance_count)}`}</span>
       </h3>
       <p style={{ margin: "0.25rem 0" }}>
@@ -3428,7 +3514,8 @@ function LeakSuspectsSection({ report }: { report: Report }) {
             }} />
           </ChartOrNote>
           {l.suspects.map((s, i) => (
-            <SuspectCard key={i} s={s} total={l.total_shallow} rank={i + 1} />
+            <SuspectCard key={i} s={s} total={l.total_shallow} rank={i + 1}
+              culprit={report.primary_culprits?.find((c) => c.suspect_index === i)?.class_name} />
           ))}
         </>
       )}
@@ -3544,8 +3631,9 @@ function TopConsumersTreemap({ rows }: { rows: Array<{ pretty_class: string; ret
 }
 
 function BiggestClassHolders({ rows, total }: { rows: import("./types").ClassRow[]; total: number }) {
-  const hasTwoHop = rows.some(c => c.holders?.some(h => h.via_class?.length));
-  const [open, setOpen] = React.useState(hasTwoHop);
+  // Collapsed by default: it is a per-class drill-down (~6.6k px open on a
+  // 34 GB dump) under a table that already answers "which classes".
+  const [open, setOpen] = React.useState(false);
   const [fmtB] = useFmtBytes();
   const withHolders = rows.filter(c => c.holders && c.holders.length > 0);
   if (withHolders.length === 0) return null;
@@ -4391,8 +4479,16 @@ function FrameworkAnalysisSection({ items }: { items?: FrameworkAnalysis[] }) {
 }
 
 function ThreadsSection({ report }: { report: Report }) {
-  const CAP = 100;
-  const threads = report.threads?.threads ?? [];
+  // Cards are sorted by retained heap; by default show the top CAP plus any
+  // thread retaining >= SIGNIFICANT. Listing all of them in thread-serial order
+  // put "main" and "Reference Handler" (a few hundred bytes) first and made the
+  // section ~9k px of collapsed cards on a 271-thread dump.
+  const CAP = 20;
+  const SIGNIFICANT = 1024 * 1024;
+  const threads = React.useMemo(
+    () => [...(report.threads?.threads ?? [])].sort((a, b) => b.retained - a.retained),
+    [report.threads],
+  );
   const [filter, setFilter] = React.useState("");
   const [showAll, setShowAll] = React.useState(false);
   const [openAll, setOpenAll] = React.useState<boolean | undefined>(undefined);
@@ -4411,13 +4507,20 @@ function ThreadsSection({ report }: { report: Report }) {
   const isFiltering = filter.trim().length > 0;
   const visible = React.useMemo(() => {
     if (isFiltering || showAll) return view;
-    const base = view.slice(0, CAP);
-    // Always include threads linked from the "by retained" table (retained > 0 threads
-    // may fall beyond CAP in the default stack-depth order).
-    const baseSerials = new Set(base.map(t => t.thread_serial));
-    const extra = view.filter(t => t.retained > 0 && !baseSerials.has(t.thread_serial));
-    return extra.length > 0 ? [...base, ...extra] : base;
+    return view.filter((t, i) => i < CAP || t.retained >= SIGNIFICANT);
   }, [view, isFiltering, showAll]);
+  // A link from the "by retained" table to a card that is not rendered yet
+  // (#thread-N) expands the list, then scrolls to it.
+  React.useEffect(() => {
+    const onHash = () => {
+      const id = window.location.hash.slice(1);
+      if (!id.startsWith("thread-") || document.getElementById(id)) return;
+      setShowAll(true);
+      window.setTimeout(() => document.getElementById(id)?.scrollIntoView(), 50);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   return (
     <section id="threads">
       <h2>Threads</h2>
@@ -4511,7 +4614,7 @@ function TopComponentsSection({ data }: { data: TopComponents }) {
     <section id="top-components">
       <h2>Top Components</h2>
       <p className="subtitle">
-        Retained heap grouped by class loader (component). <strong>% Heap</strong> is the share of total reachable heap. Totals can exceed 100% because retained sets overlap — an object held by multiple components is counted in each.
+        Retained heap grouped by class loader (component): what would be freed if all objects of the loader's classes were collected, nested objects counted once. <strong>% Heap</strong> is the share of total reachable heap; components can overlap, so the column need not sum to 100%.
       </p>
       <details open>
         <summary>Components by Retained Heap ({fmtCount(components.length)} rows)</summary>
@@ -5188,20 +5291,22 @@ function CollectionRetainedHeapSection({ histogram }: { histogram: HistRow[] }) 
 }
 
 // ── Resource Handles ──────────────────────────────────────────────────────────
-// File, stream, and JDBC resource handle classes ranked by instance count.
+// JDK file/socket handles and JDBC connections/statements, ranked by instance
+// count. Rows are classified in Rust (report::resource_handle_kind).
 // Mirrors render_md.rs::render_resource_handles.
-const RESOURCE_NAMES = ["FileInputStream","FileOutputStream","FileDescriptor","FileChannel","Statement","ResultSet","Connection","Socket","java.io.InputStream","java.io.OutputStream"];
-function ResourceHandlesSection({ histogram }: { histogram: HistRow[] }) {
+const RESOURCE_KIND_LABEL: Record<ResourceKind, string> = {
+  file: "file",
+  socket: "socket",
+  jdbc_connection: "JDBC connection",
+  jdbc_statement: "JDBC statement",
+};
+function ResourceHandlesSection({ overview }: { overview: SystemOverview }) {
   const [fmtB, kbBtn, useKB] = useFmtBytes();
-  const rows = histogram
-    .filter(h => {
-      const c = h.pretty_class;
-      return !c.endsWith("[]") && !c.includes("Weak") && !c.includes("Reference") && !c.includes("Buffered") && RESOURCE_NAMES.some(n => c.includes(n));
-    })
-    .sort((a, b) => b.instances - a.instances);
+  const rows = overview.resource_handles ?? [];
   if (rows.length === 0) return null;
-  const cols: TableColumn<HistRow>[] = [
+  const cols: TableColumn<ResourceHandleRow>[] = [
     { id: "class", name: "Class", grow: 1, maxWidth: "500px", cell: (r) => <span className="copy-cell"><code title={r.pretty_class}>{r.pretty_class}</code><CopyBtn text={r.pretty_class} /><PivotBtn cls={r.pretty_class} /><OqlBtn cls={r.pretty_class} /><ListObjectsBtn cls={r.pretty_class} /><IdeBtn cls={r.pretty_class} /></span>, selector: (r) => r.pretty_class, sortable: true },
+    { id: "kind", name: "Kind", width: "140px", format: (r) => RESOURCE_KIND_LABEL[r.kind] ?? r.kind, selector: (r) => r.kind, sortable: true },
     { id: "instances", name: "Instances", right: true, width: "110px", format: (r) => fmtCount(r.instances), selector: (r) => r.instances, sortable: true },
     { id: "shallow", name: useKB ? "Shallow (KB)" : "Shallow", right: true, width: useKB ? "135px" : "110px", cell: byteCell(r => r.shallow, fmtB, useKB), selector: (r) => r.shallow, sortable: true },
     { id: "retained", name: useKB ? "Retained (KB)" : "Retained", right: true, width: useKB ? "140px" : "110px", cell: byteCell(r => r.retained, fmtB, useKB), selector: (r) => r.retained, sortable: true },
@@ -5210,8 +5315,9 @@ function ResourceHandlesSection({ histogram }: { histogram: HistRow[] }) {
     <section id="resource-handles">
       <h2>Resource Handles</h2>
       <p className="subtitle">
-        File, stream, and JDBC resource handle classes ranked by instance count. High counts suggest resources acquired but never closed.
+        JDK file and socket handles and JDBC connections/statements, ranked by live instances. High counts suggest resources acquired but never closed.
         Fix: wrap acquisitions in <code>try-with-resources</code>. See Memory Triage for <code>connection-leak</code> and <code>unclosed-resource-leak</code> signals.
+        {overview.resource_handles_more ? <> {fmtCount(overview.resource_handles_more)} more classes with fewer instances are not listed.</> : null}
       </p>
       <StdTable columns={cols} data={rows} searchKeys={["pretty_class"]} fmtBtn={kbBtn} defaultSortFieldId="instances" defaultSortAsc={false} />
     </section>
@@ -14179,6 +14285,7 @@ export default function App({ report: originalReport }: { report: Report }) {
       <WasteSummarySection report={report} />
       <WasteBreakdownSection report={report} />
       <KpiStrip report={report} />
+      <NotAnalyzedNote report={report} />
       <SystemOverviewSection report={report} />
       <RecordCensusSection report={report} />
       <LeakSuspectsSection report={report} />
@@ -14209,7 +14316,7 @@ export default function App({ report: originalReport }: { report: Report }) {
         <ReferenceChainsSection classes={report.reference_chains!} />
       )}
       <CollectionRetainedHeapSection histogram={report.overview.histogram} />
-      <ResourceHandlesSection histogram={report.overview.histogram} />
+      <ResourceHandlesSection overview={report.overview} />
       {report.biggest_collections && <BiggestCollectionsSection data={report.biggest_collections} />}
       {report.collection_contents && <CollectionContentsSection data={report.collection_contents} />}
       <ReferencesSection data={report.references} />
