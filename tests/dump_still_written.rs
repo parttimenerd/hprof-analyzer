@@ -269,9 +269,12 @@ fn cached_analysis_discards_the_partial_cache_and_restarts() {
 }
 
 #[test]
-fn dump_changing_during_every_attempt_gives_up_after_three_restarts() {
+fn dump_changing_during_every_attempt_gives_up_when_the_wait_budget_is_spent() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    set_wait(100, 20_000);
+    // Recovery is bounded by time (HPROF_DUMP_STABLE_MAX_MS), not by a small
+    // fixed restart count: keep waiting and retrying while the dump keeps
+    // changing, then give up with the "still being written" error.
+    set_wait(100, 2_000);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("restless.hprof");
     std::fs::write(&path, dump_bytes()).unwrap();
@@ -281,7 +284,11 @@ fn dump_changing_during_every_attempt_gives_up_after_three_restarts() {
         .expect_err("a dump that changes during every attempt must not produce a report");
     let msg = err.to_string();
     let (attempts, msg) = msg.split_once('|').unwrap();
-    assert_eq!(attempts, "4", "1 attempt + 3 restarts, then give up");
+    let attempts: u32 = attempts.parse().unwrap();
+    assert!(
+        (5..=21).contains(&attempts),
+        "more retries than the old fixed 3, at most 1 + 20 (backstop): {attempts}"
+    );
     assert!(msg.contains("changed while it was being analyzed"), "{msg}");
     assert!(msg.contains("still being written"), "{msg}");
     assert!(t0.elapsed() < Duration::from_secs(60), "no hang");
@@ -411,4 +418,92 @@ fn cli_on_a_gzip_dump_still_being_written_waits_and_reports_the_finished_dump() 
         "CLI presented a partial dump as complete (not flagged truncated_input):\n{}",
         d.join("\n")
     );
+}
+
+/// The JVM creates the dump file, then reaches the safepoint and flushes its
+/// first (gzip) block seconds later. An analyzer started in that window fails
+/// on an empty/headerless file whose size has not changed YET — the failure
+/// must still be treated as "still being written" (wait, then retry), not
+/// reported as "does not start with the HPROF magic".
+#[test]
+fn empty_file_that_is_written_shortly_after_start_is_waited_for() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(800, 20_000);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fresh.hprof.gz");
+    std::fs::write(&path, b"").unwrap();
+    let body = gzip(&dump_bytes());
+    let writer = {
+        let path = path.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            append(&path, &body);
+        })
+    };
+    let src = HprofSource::path(path.to_string_lossy().into_owned());
+    let r = hprof_analyzer::analyze_to_report_with_retained(&src, &AnalyzeOptions::default());
+    writer.join().unwrap();
+    let (report, _) = r.expect("analysis waits for the first block instead of failing");
+    assert_eq!(report_json(&report), clean_analysis(&path));
+}
+
+/// A genuinely broken, old file must still fail fast (no 10 s wait).
+#[test]
+fn broken_old_file_fails_without_waiting() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(5_000, 20_000);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken.hprof");
+    std::fs::write(&path, b"JAVA PROFILE 1.0.2\0garbage").unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let t = Instant::now();
+    let src = HprofSource::path(path.to_string_lossy().into_owned());
+    assert!(
+        hprof_analyzer::analyze_to_report_with_retained(&src, &AnalyzeOptions::default()).is_err()
+    );
+    assert!(
+        t.elapsed() < Duration::from_secs(4),
+        "took {:?}",
+        t.elapsed()
+    );
+}
+
+/// A restarted cached analysis must not leave the discarded attempt's cache
+/// dir behind: the dir is keyed by (size, mtime), so after the change the
+/// partial dir has a different name than the final one (several GB on a big
+/// dump, never reused, never cleaned up).
+#[test]
+fn cached_restart_leaves_no_orphaned_partial_cache_dir() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_wait(200, 20_000);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orphan.hprof");
+    std::fs::write(&path, dump_bytes()).unwrap();
+    let growth = trailing_string_record();
+    let mut grown = false;
+    hprof_analyzer::analyze_with_cache(
+        &path,
+        &AnalyzeOptions::default(),
+        hprof_analyzer::cache::CacheMode::Full,
+        |stage| {
+            if !grown && stage != "pass1" {
+                grown = true;
+                append(&path, &growth);
+            }
+        },
+    )
+    .unwrap();
+    assert!(grown);
+    let root = hprof_analyzer::cache::CacheDir::cache_root_for(&path).unwrap();
+    let dirs: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(dirs.len(), 1, "one cache dir per final dump, got {dirs:?}");
 }

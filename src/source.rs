@@ -24,17 +24,37 @@ impl AsRef<[u8]> for ArcBuf {
 /// [`HprofSource::verify_unchanged`] compare against it. Clones share the
 /// record, so all passes of one analysis are checked against the same state.
 #[derive(Clone, Default)]
-pub struct FileGuard(Arc<std::sync::OnceLock<(u64, Option<std::time::SystemTime>)>>);
+pub struct FileGuard(Arc<std::sync::OnceLock<FileStamp>>);
+
+/// (size, mtime, file identity). The identity is (device, inode) on Unix, so
+/// a dump replaced by rename counts as changed even when size and mtime
+/// happen to match; `None` elsewhere.
+type FileStamp = (u64, Option<std::time::SystemTime>, Option<(u64, u64)>);
+
+fn file_identity(md: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((md.dev(), md.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = md;
+        None
+    }
+}
 
 impl FileGuard {
     fn check(&self, path: &str) -> io::Result<()> {
         let md = std::fs::metadata(path)?;
-        let now = (md.len(), md.modified().ok());
+        let now = (md.len(), md.modified().ok(), file_identity(&md));
         let first = *self.0.get_or_init(|| now);
         if first == now {
             return Ok(());
         }
-        let size = if first.0 == now.0 {
+        let size = if first.2 != now.2 {
+            "the file was replaced (different inode)".to_string()
+        } else if first.0 == now.0 {
             format!(
                 "size unchanged at {} bytes, modification time changed",
                 now.0
@@ -76,8 +96,21 @@ pub fn is_dump_changed(e: &io::Error) -> bool {
 // Used by the library's analysis entry points; the binary's own module tree
 // compiles this file too without calling it.
 #[allow(dead_code)]
-/// Restarts after a detected change before giving up with the error.
-const MAX_DUMP_RESTARTS: u32 = 3;
+/// Backstop on restarts after a detected change. Recovery is bounded by time
+/// (see [`may_restart`]): a JVM that pauses for more than the quiet period
+/// while writing a multi-GB dump can cause several restarts, and giving up
+/// after a fixed small count failed analyses that a little more waiting would
+/// have completed.
+const MAX_DUMP_RESTARTS: u32 = 20;
+
+#[allow(dead_code)] // library-only (see with_stable_dump)
+/// Whether a changed-dump failure may wait and restart once more: under the
+/// restart backstop and within `HPROF_DUMP_STABLE_MAX_MS` (60 min) of the
+/// first attempt.
+pub fn may_restart(restarts: u32, started: std::time::Instant) -> bool {
+    restarts < MAX_DUMP_RESTARTS
+        && started.elapsed() < env_ms("HPROF_DUMP_STABLE_MAX_MS", 3_600_000)
+}
 
 // Used by the library's analysis entry points; the binary's own module tree
 // compiles this file too without calling it.
@@ -132,6 +165,21 @@ pub fn wait_until_stable(path: &str) -> io::Result<()> {
     }
 }
 
+#[allow(dead_code)]
+/// True if `path` is empty or was modified within the stability quiet period
+/// (`HPROF_DUMP_STABLE_QUIET_MS`, 10 s): a writer may still be producing it.
+pub fn recently_modified(path: &str) -> bool {
+    let quiet = env_ms("HPROF_DUMP_STABLE_QUIET_MS", 10_000);
+    std::fs::metadata(path).is_ok_and(|md| {
+        md.len() == 0
+            || md
+                .modified()
+                .ok()
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|age| age < quiet)
+    })
+}
+
 // Used by the library's analysis entry points; the binary's own module tree
 // compiles this file too without calling it.
 #[allow(dead_code)]
@@ -143,16 +191,33 @@ pub fn with_stable_dump<T>(
     mut analyze: impl FnMut(&HprofSource) -> io::Result<T>,
 ) -> io::Result<T> {
     let mut restarts = 0;
+    let started = std::time::Instant::now();
     loop {
         let attempt = source.fresh();
         match analyze(&attempt) {
             // Any failure on a file that changed during the attempt (e.g. "no
             // heap objects" on a dump whose heap section was not written yet)
             // is a symptom of reading it too early, so it counts as a change.
-            Err(e)
-                if (is_dump_changed(&e) || attempt.verify_unchanged().is_err())
-                    && restarts < MAX_DUMP_RESTARTS =>
-            {
+            Err(e) if may_restart(restarts, started) => {
+                let path = source.file_path();
+                let changed = is_dump_changed(&e) || attempt.verify_unchanged().is_err();
+                if !changed {
+                    // A failure on a file written moments ago (the JVM creates
+                    // the dump, then reaches the safepoint and flushes its
+                    // first gzip block seconds later) is a too-early read too.
+                    // Wait once; keep the original error if it never changed.
+                    if !matches!(source, HprofSource::Path(..)) || !recently_modified(path) {
+                        return Err(e);
+                    }
+                    eprintln!(
+                        "[warn] {e}\n[warn] {path} was modified moments ago; waiting \
+                         briefly in case it is still being written"
+                    );
+                    wait_until_stable(path)?;
+                    if attempt.verify_unchanged().is_ok() {
+                        return Err(e);
+                    }
+                }
                 restarts += 1;
                 eprintln!(
                     "[warn] {e}\n[warn] waiting until the dump stops changing, then \
@@ -508,6 +573,35 @@ mod tests {
         assert!(src.clone().open().is_err());
         let fresh = HprofSource::path(f.path().to_string_lossy().into_owned());
         assert!(fresh.open().is_ok());
+    }
+
+    // A dump replaced by rename (same size, same mtime) is still a change.
+    #[cfg(unix)]
+    #[test]
+    fn file_guard_detects_replacement_with_same_size_and_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.hprof");
+        std::fs::write(&path, tiny_hprof()).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let src = HprofSource::path(path.to_string_lossy().into_owned());
+        assert!(src.open().is_ok());
+
+        let other = dir.path().join("d2.hprof");
+        std::fs::write(&other, tiny_hprof()).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        std::fs::rename(&other, &path).unwrap();
+
+        let msg = src
+            .open()
+            .err()
+            .expect("replaced file must be refused")
+            .to_string();
+        assert!(msg.contains("replaced"), "{msg}");
     }
 
     #[test]

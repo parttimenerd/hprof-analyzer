@@ -1163,6 +1163,21 @@ fn fail(msg: impl std::fmt::Display) -> ! {
     process::exit(1);
 }
 
+/// Exit code when the dump was still being written (it kept changing until
+/// the restart limit or wait timeout): EX_TEMPFAIL, so watcher scripts can
+/// retry later instead of treating the file as invalid.
+const EXIT_DUMP_STILL_WRITTEN: i32 = 75;
+
+/// Report an analysis error and exit: 75 if the dump was still being
+/// written, 1 otherwise.
+fn fail_analyze(input: &str, e: &io::Error) -> ! {
+    eprintln!("error: {}", analyze_error_hint(input, e));
+    if hprof_analyzer::source::is_dump_changed(e) {
+        process::exit(EXIT_DUMP_STILL_WRITTEN);
+    }
+    process::exit(1);
+}
+
 fn run_redact(
     input: &str,
     output: &str,
@@ -1656,7 +1671,7 @@ fn main() {
                 ..DetailLevel::Default.options()
             };
             if let Err(e) = serve::run_server(&input, port.unwrap_or(serve::DEFAULT_PORT), opts) {
-                fail(analyze_error_hint(&input, &e));
+                fail_analyze(&input, &e);
             }
         }
         Some(Cmd::Query {
@@ -1695,13 +1710,13 @@ fn main() {
                     query_path_depth,
                     port.unwrap_or(serve::DEFAULT_PORT),
                 ) {
-                    fail(analyze_error_hint(&input, &e));
+                    fail_analyze(&input, &e);
                 }
             } else if repl {
                 // Interactive mode reads queries from stdin; --query/--query-file
                 // are ignored.
                 if let Err(e) = crate::query::repl::run_repl(&input, query_path_depth) {
-                    fail(analyze_error_hint(&input, &e));
+                    fail_analyze(&input, &e);
                 }
             } else {
                 if list_named {
@@ -1758,7 +1773,7 @@ fn main() {
                 progress::set_enabled(show_progress);
                 let json_out = format == QueryFormatArg::Json;
                 if let Err(e) = run_queries(&input, opts, json_out) {
-                    fail(analyze_error_hint(&input, &e));
+                    fail_analyze(&input, &e);
                 }
             }
         }
@@ -1772,7 +1787,7 @@ fn main() {
                 ));
             }
             if let Err(e) = crate::query::repl::run_repl(&input, query_path_depth) {
-                fail(analyze_error_hint(&input, &e));
+                fail_analyze(&input, &e);
             }
         }
         Some(Cmd::Mat { cmd }) => match cmd {
@@ -3664,7 +3679,7 @@ fn run_default(cli: Cli) {
             }
         }
         if let Err(e) = result {
-            fail(analyze_error_hint(&input, &e));
+            fail_analyze(&input, &e);
         }
     } else {
         // Re-render path. Analyze-only flags have no effect here — refuse them
@@ -6974,6 +6989,63 @@ mod completions_tests {
         assert!(
             script.contains("complete -F _hprof__analyzer"),
             "bash completion script must register the completion function"
+        );
+    }
+}
+
+/// The panic hook prints location, message, thread, a forced backtrace and the
+/// "analyzer bug" note — even with `RUST_BACKTRACE=0`. The hook writes to
+/// stderr, so the parent test re-executes this test binary and reads it.
+#[cfg(test)]
+mod panic_hook_tests {
+    use super::*;
+
+    const CHILD_ENV: &str = "HPA_PANIC_HOOK_CHILD";
+
+    /// Child half: only does anything when re-executed by the parent test.
+    #[test]
+    fn panic_hook_child_panics() {
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+        install_panic_hook();
+        panic!("synthetic-hook-test-message");
+    }
+
+    #[test]
+    fn panic_hook_prints_location_message_backtrace_and_bug_note() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "panic_hook_tests::panic_hook_child_panics",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ENV, "1")
+            .env("RUST_BACKTRACE", "0")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "child should fail:\n{err}");
+        assert!(err.contains("hprof-analyzer"), "{err}");
+        assert!(err.contains("internal error"), "{err}");
+        assert!(
+            err.contains("panicked at src/main.rs:"),
+            "no panic location:\n{err}"
+        );
+        assert!(err.contains("synthetic-hook-test-message"), "{err}");
+        assert!(err.contains("thread '"), "no thread name:\n{err}");
+        assert!(err.contains("stack backtrace:"), "{err}");
+        // Forced backtrace: real frames even though RUST_BACKTRACE=0.
+        assert!(
+            err.contains("panic_hook_child_panics"),
+            "backtrace has no frames from the panicking function:\n{err}"
+        );
+        assert!(
+            err.contains(
+                "This is a bug in hprof-analyzer, not necessarily a problem with the heap dump."
+            ),
+            "{err}"
         );
     }
 }

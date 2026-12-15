@@ -7,6 +7,9 @@ use std::io::Write;
 
 fn run_json(path: &std::path::Path) -> (bool, String, String) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        // Corrupt fixtures are written just before the run: skip the
+        // "dump may still be written" wait (10 s per failing case).
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
         .arg(path)
         .arg("--format")
         .arg("json")

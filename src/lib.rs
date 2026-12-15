@@ -584,22 +584,41 @@ pub fn analyze_with_cache(
             .ok()
     };
     let mut restarts = 0;
+    let started = std::time::Instant::now();
     loop {
         let before = stat();
+        // The cache dir is keyed by (size, mtime): once the dump has changed,
+        // `CacheDir::for_dump` names a NEW dir, so remember the one this
+        // attempt writes to remove it if the attempt is discarded.
+        let attempt_dir = cache::CacheDir::for_dump(path)?.path;
         match analyze_with_cache_once(path, opts, mode, &mut progress) {
             // Any failure on a file that changed during the attempt is a
             // symptom of reading it too early (see source::with_stable_dump).
-            Err(e) if (crate::source::is_dump_changed(&e) || stat() != before) && restarts < 3 => {
+            Err(e) if crate::source::may_restart(restarts, started) => {
+                let p = path
+                    .to_str()
+                    .ok_or_else(|| std::io::Error::other("non-UTF8 path"))?;
+                let changed = crate::source::is_dump_changed(&e) || stat() != before;
+                if !changed && !crate::source::recently_modified(p) {
+                    return Err(e);
+                }
+                if !changed {
+                    // Failed on a file that was just written (e.g. the JVM
+                    // created it but has not flushed the first block yet).
+                    crate::source::wait_until_stable(p)?;
+                    if stat() == before {
+                        return Err(e);
+                    }
+                }
                 restarts += 1;
                 eprintln!(
                     "[warn] {e}\n[warn] clearing the partial cache, waiting until the dump \
                      stops changing, then restarting (attempt {})",
                     restarts + 1
                 );
-                cache::CacheDir::for_dump(path)?.clear()?;
-                let p = path
-                    .to_str()
-                    .ok_or_else(|| std::io::Error::other("non-UTF8 path"))?;
+                if attempt_dir.exists() {
+                    std::fs::remove_dir_all(&attempt_dir)?;
+                }
                 crate::source::wait_until_stable(p)?;
             }
             other => return other,

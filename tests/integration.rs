@@ -44,6 +44,9 @@ fn load_class_record(serial: u32, class_addr: u64, name_id: u64) -> Vec<u8> {
 /// Run `hprof-analyzer <file> --format json` and return (exit_success, stdout, stderr).
 fn run_json(path: &std::path::Path) -> (bool, String, String) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        // Corrupt fixtures are written just before the run: skip the
+        // "dump may still be written" wait (10 s per failing case).
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
         .arg(path)
         .arg("--format")
         .arg("json")
@@ -59,6 +62,9 @@ fn run_json(path: &std::path::Path) -> (bool, String, String) {
 /// Run `hprof-analyzer report <file>` and return (exit_success, combined output).
 fn run_report(path: &std::path::Path) -> (bool, String) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        // Corrupt fixtures are written just before the run: skip the
+        // "dump may still be written" wait (10 s per failing case).
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
         .arg("report")
         .arg(path)
         .output()
@@ -124,6 +130,9 @@ fn end_to_end_dump0() {
         _ => return,
     }
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        // Corrupt fixtures are written just before the run: skip the
+        // "dump may still be written" wait (10 s per failing case).
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
         .arg(path)
         .output()
         .expect("failed to run hprof-analyzer");
@@ -238,6 +247,9 @@ fn json_golden_snapshot() {
     }
 
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        // Corrupt fixtures are written just before the run: skip the
+        // "dump may still be written" wait (10 s per failing case).
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
         .arg(&hprof)
         .arg("--format")
         .arg("json")
@@ -368,6 +380,9 @@ fn ref_paths_flag_smoke() {
         _ => return,
     }
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        // Corrupt fixtures are written just before the run: skip the
+        // "dump may still be written" wait (10 s per failing case).
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
         .arg(hprof)
         .arg("--ref-paths")
         .arg("--format")
@@ -414,6 +429,9 @@ fn field_stats_smoke() {
         _ => return,
     }
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        // Corrupt fixtures are written just before the run: skip the
+        // "dump may still be written" wait (10 s per failing case).
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
         .arg(hprof)
         .arg("--field-stats")
         .arg("--format")
@@ -462,6 +480,9 @@ fn full_analysis_smoke() {
         _ => return,
     }
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        // Corrupt fixtures are written just before the run: skip the
+        // "dump may still be written" wait (10 s per failing case).
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
         .arg(hprof)
         .arg("--full-analysis")
         .arg("--format")
@@ -505,6 +526,9 @@ fn parity_field_stats_golden() {
     }
 
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        // Corrupt fixtures are written just before the run: skip the
+        // "dump may still be written" wait (10 s per failing case).
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
         .arg(&hprof)
         .arg("--field-stats")
         .arg("--format")
