@@ -228,6 +228,12 @@ pub fn with_stable_dump<T>(
     source: &HprofSource,
     mut analyze: impl FnMut(&HprofSource) -> io::Result<T>,
 ) -> io::Result<T> {
+    // In-memory input cannot change while it is analysed, so there is nothing
+    // to wait for — and the browser (wasm32) build has no clock: `Instant`
+    // panics with "time not implemented on this platform".
+    if !matches!(source, HprofSource::Path(..)) {
+        return analyze(source);
+    }
     let mut restarts = 0;
     let started = std::time::Instant::now();
     loop {
