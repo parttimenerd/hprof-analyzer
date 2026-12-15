@@ -470,6 +470,10 @@ impl Pass1 {
         // terminator as truncated. (Gzip corruption additionally sets
         // `r.is_truncated()` via LenientGzDecoder.)
         let truncated_input = r.is_truncated() || plain_truncated || !saw_heap_dump_end;
+        if truncated_input {
+            // A fresh file that ends early is most likely still being written.
+            crate::source::check_truncated(source)?;
+        }
         let redacted = plain_redacted;
         // Free the reader buffer and no-longer-needed intern map before the
         // sort to trim the working set as much as possible before allocating order.

@@ -507,3 +507,106 @@ fn cached_restart_leaves_no_orphaned_partial_cache_dir() {
         .collect();
     assert_eq!(dirs.len(), 1, "one cache dir per final dump, got {dirs:?}");
 }
+
+/// Split an HPROF into chunks that end on top-level record boundaries (the
+/// header is the first chunk), so every prefix is itself a well-formed,
+/// shorter HPROF — the hardest case for "is this dump finished?".
+fn record_boundary_chunks(hprof: &[u8], records_per_chunk: usize) -> Vec<&[u8]> {
+    let nul = hprof.iter().position(|&b| b == 0).unwrap();
+    let mut cuts = vec![nul + 1 + 4 + 8]; // "JAVA PROFILE 1.0.2\0" + id_size + timestamp
+    let mut p = cuts[0];
+    let mut n = 0;
+    while p + 9 <= hprof.len() {
+        let len = u32::from_be_bytes(hprof[p + 5..p + 9].try_into().unwrap()) as usize;
+        p += 9 + len;
+        n += 1;
+        if n % records_per_chunk == 0 && p < hprof.len() {
+            cuts.push(p);
+        }
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    for &c in &cuts {
+        out.push(&hprof[start..c]);
+        start = c;
+    }
+    out.push(&hprof[start..]);
+    out
+}
+
+/// The JDK writes a compressed dump (`jmap -dump:gz=…`, `-XX:HeapDumpGzipLevel`)
+/// as many independent gzip members. A file that so far ends on a member
+/// boundary is a VALID gzip stream of a shorter dump, and when that boundary
+/// is also a record boundary nothing in the bytes says "unfinished" except the
+/// missing HEAP_DUMP_END. The CLI, started while members are still being
+/// appended, must report the finished dump — never the prefix as complete.
+#[test]
+fn cli_on_a_jdk_style_multi_member_gzip_still_being_written_reports_the_finished_dump() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let plain = dump_bytes();
+    let members: Vec<Vec<u8>> = record_boundary_chunks(&plain, 2)
+        .into_iter()
+        .map(gzip)
+        .collect();
+    assert!(
+        members.len() >= 4,
+        "dump too small to split: {}",
+        members.len()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jdk.hprof.gz");
+    // Header plus the first records exist when the analyzer starts.
+    std::fs::write(&path, [members[0].clone(), members[1].clone()].concat()).unwrap();
+
+    let writer = {
+        let (path, rest) = (path.clone(), members[2..].to_vec());
+        std::thread::spawn(move || {
+            for m in rest {
+                std::thread::sleep(Duration::from_millis(150));
+                append(&path, &m);
+            }
+        })
+    };
+    let bin = env!("CARGO_BIN_EXE_hprof-analyzer");
+    let out = dir.path().join("live.json");
+    let run = std::process::Command::new(bin)
+        .arg(&path)
+        .arg(&out)
+        .args(["--format", "json"])
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "1000")
+        .env("HPROF_DUMP_STABLE_MAX_MS", "60000")
+        .output()
+        .unwrap();
+    writer.join().unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "analyzer failed:\n{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+
+    let clean_out = dir.path().join("clean.json");
+    let clean = std::process::Command::new(bin)
+        .arg(&path)
+        .arg(&clean_out)
+        .args(["--format", "json"])
+        .env("HPROF_DUMP_STABLE_QUIET_MS", "0")
+        .output()
+        .unwrap();
+    assert!(clean.status.success());
+    let load = |p: &std::path::Path| {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("generated");
+        v
+    };
+    let got = load(&out);
+    // `truncated_input` is omitted from the JSON when false.
+    assert!(
+        !got["truncated_input"].as_bool().unwrap_or(false),
+        "reported a prefix of the dump as truncated instead of waiting for the rest\n{stderr}"
+    );
+    let d = json_diff(&got, &load(&clean_out));
+    assert!(
+        d.is_empty(),
+        "report differs from the finished dump:\n{}\n{stderr}",
+        d.join("\n")
+    );
+}

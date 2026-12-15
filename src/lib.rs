@@ -602,7 +602,9 @@ pub fn analyze_with_cache(
         // `CacheDir::for_dump` names a NEW dir, so remember the one this
         // attempt writes to remove it if the attempt is discarded.
         let attempt_dir = cache::CacheDir::for_dump(path)?.path;
-        match analyze_with_cache_once(path, opts, mode, &mut progress) {
+        match crate::source::retrying_truncated(|| {
+            analyze_with_cache_once(path, opts, mode, &mut progress)
+        }) {
             // Any failure on a file that changed during the attempt is a
             // symptom of reading it too early (see source::with_stable_dump).
             Err(e) if crate::source::may_restart(restarts, started) => {

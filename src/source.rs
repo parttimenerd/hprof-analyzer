@@ -180,6 +180,44 @@ pub fn recently_modified(path: &str) -> bool {
     })
 }
 
+std::thread_local! {
+    /// Set while a retry loop ([`with_stable_dump`], the cached analysis) runs
+    /// an attempt: only then may a truncated read of a fresh file be reported
+    /// as "still being written". Other readers (query, export) keep reporting
+    /// truncation as before.
+    static RETRY_TRUNCATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[allow(dead_code)] // library-only (see with_stable_dump)
+/// Run `f` as one attempt of a retry loop (see [`check_truncated`]).
+pub fn retrying_truncated<T>(f: impl FnOnce() -> T) -> T {
+    let prev = RETRY_TRUNCATED.with(|c| c.replace(true));
+    let out = f();
+    RETRY_TRUNCATED.with(|c| c.set(prev));
+    out
+}
+
+#[allow(dead_code)] // not called by every crate that compiles this file
+/// Called when a dump reads as truncated (no HEAP_DUMP_END, cut gzip). Inside
+/// a retry loop, a file modified within the quiet period is most likely still
+/// being written: a gzip dump cut at a member boundary (as the JDK writes
+/// them) even reads as a valid, shorter stream. Report that as a change so
+/// the loop waits until the file is stable and restarts; a file that stays
+/// truncated after settling is then reported as truncated as before.
+pub fn check_truncated(source: &HprofSource) -> io::Result<()> {
+    if !RETRY_TRUNCATED.with(|c| c.get()) || !matches!(source, HprofSource::Path(..)) {
+        return Ok(());
+    }
+    let path = source.file_path();
+    if recently_modified(path) {
+        return Err(io::Error::other(DumpChanged(format!(
+            "heap dump {path} ends early and was modified moments ago; \
+             it is probably still being written"
+        ))));
+    }
+    Ok(())
+}
+
 // Used by the library's analysis entry points; the binary's own module tree
 // compiles this file too without calling it.
 #[allow(dead_code)]
@@ -194,7 +232,7 @@ pub fn with_stable_dump<T>(
     let started = std::time::Instant::now();
     loop {
         let attempt = source.fresh();
-        match analyze(&attempt) {
+        match retrying_truncated(|| analyze(&attempt)) {
             // Any failure on a file that changed during the attempt (e.g. "no
             // heap objects" on a dump whose heap section was not written yet)
             // is a symptom of reading it too early, so it counts as a change.
@@ -641,5 +679,77 @@ mod tests {
             name: "x.hprof".to_string(),
         };
         assert_eq!(s.len().unwrap(), 5);
+    }
+    // ── check_truncated / retrying_truncated ────────────────────────────────
+
+    fn path_source_with_age(age: Option<std::time::Duration>) -> (tempfile::TempDir, HprofSource) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.hprof");
+        std::fs::write(&path, tiny_hprof()).unwrap();
+        if let Some(age) = age {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        }
+        let src = HprofSource::path(path.to_string_lossy().into_owned());
+        (dir, src)
+    }
+
+    #[test]
+    fn check_truncated_is_ok_outside_a_retry_loop() {
+        let (_d, src) = path_source_with_age(None);
+        assert!(check_truncated(&src).is_ok());
+    }
+
+    #[test]
+    fn check_truncated_is_ok_for_bytes_sources_inside_a_retry_loop() {
+        let src = HprofSource::from_bytes(tiny_hprof(), "b.hprof");
+        assert!(retrying_truncated(|| check_truncated(&src)).is_ok());
+    }
+
+    #[test]
+    fn check_truncated_reports_fresh_file_as_changed_inside_a_retry_loop() {
+        let (_d, src) = path_source_with_age(None);
+        let r = retrying_truncated(|| check_truncated(&src));
+        let e = r.expect_err("a just-written file may still be growing");
+        assert!(is_dump_changed(&e), "{e}");
+        assert!(e.to_string().contains("still being written"), "{e}");
+    }
+
+    #[test]
+    fn check_truncated_reports_empty_old_file_as_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.hprof");
+        std::fs::write(&path, b"").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(86_400))
+            .unwrap();
+        let src = HprofSource::path(path.to_string_lossy().into_owned());
+        let e = retrying_truncated(|| check_truncated(&src)).expect_err("empty file");
+        assert!(is_dump_changed(&e));
+    }
+
+    #[test]
+    fn check_truncated_accepts_old_file_inside_a_retry_loop() {
+        let (_d, src) = path_source_with_age(Some(std::time::Duration::from_secs(86_400)));
+        assert!(retrying_truncated(|| check_truncated(&src)).is_ok());
+    }
+
+    #[test]
+    fn retrying_truncated_restores_the_flag_and_nests() {
+        let (_d, src) = path_source_with_age(None);
+        retrying_truncated(|| {
+            retrying_truncated(|| ());
+            // Still inside the outer loop after the inner one returned.
+            assert!(check_truncated(&src).is_err());
+        });
+        // Flag cleared again once the outermost closure returned.
+        assert!(check_truncated(&src).is_ok());
     }
 }
