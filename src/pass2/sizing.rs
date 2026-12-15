@@ -384,6 +384,10 @@ pub(crate) fn should_add_system_class_root(
 /// The `owner_class` filter is essential: a subclass may declare its own field
 /// with the same simple name (e.g. a Scala `PhilosopherThread.name`) that would
 /// otherwise be picked instead of the inherited `java.lang.Thread.name`.
+/// Longest superclass chain [`field_offset`] walks (real hierarchies are a few
+/// dozen deep at most).
+const MAX_SUPER_CHAIN: usize = 1024;
+
 pub(crate) fn field_offset(
     class_addr: u64,
     field_name: &str,
@@ -392,10 +396,16 @@ pub(crate) fn field_offset(
     strings: &HashMap<u64, String>,
     obj_ref_width: usize,
 ) -> Option<(u32, HprofType)> {
-    // Collect the super-chain child-first.
+    // Collect the super-chain child-first. Stop at a class already on the
+    // chain: pass 1 calls this (thread-name follower) before it breaks the
+    // superclass cycles of a corrupt dump, and an unbounded walk around such a
+    // cycle grew `chain` until a 16 GiB allocation failed.
     let mut chain: Vec<u64> = Vec::new();
     let mut cur = class_addr;
     loop {
+        if chain.len() >= MAX_SUPER_CHAIN || chain.contains(&cur) {
+            break;
+        }
         match class_map.get(&cur) {
             None => break,
             Some(ci) => {
@@ -438,6 +448,44 @@ pub(crate) fn field_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A corrupt dump can make two classes each other's superclass. Pass 1
+    /// calls `field_offset` before it breaks such cycles; the walk must stop
+    /// (it used to loop until a 16 GiB allocation failed — found by fuzz_graph).
+    #[test]
+    fn field_offset_terminates_on_a_superclass_cycle() {
+        let mut strings: HashMap<u64, String> = HashMap::new();
+        strings.insert(1, "java/lang/Thread".into());
+        strings.insert(2, "name".into());
+        let mut class_map: HashMap<u64, ClassInfo> = HashMap::new();
+        class_map.insert(
+            0x10,
+            ClassInfo {
+                name_id: 1,
+                super_id: 0x20,
+                fields: vec![(2, HprofType::Object)],
+                ..Default::default()
+            },
+        );
+        class_map.insert(
+            0x20,
+            ClassInfo {
+                name_id: 1,
+                super_id: 0x10, // cycle
+                ..Default::default()
+            },
+        );
+        // Terminates, and still finds the field declared on the first class.
+        assert_eq!(
+            field_offset(0x10, "name", "java/lang/Thread", &class_map, &strings, 8),
+            Some((0, HprofType::Object))
+        );
+        // A field that does not exist anywhere on the cycle: None, not a hang.
+        assert_eq!(
+            field_offset(0x10, "missing", "java/lang/Thread", &class_map, &strings, 8),
+            None
+        );
+    }
 
     #[test]
     fn array_shallow_saturates_instead_of_wrapping() {

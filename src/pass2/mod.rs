@@ -27,7 +27,7 @@ mod boxed;
 mod dup_prim_arrays;
 mod fielddecode;
 pub mod framework_scan;
-mod meta;
+pub(crate) mod meta;
 mod model;
 mod scan;
 pub(crate) mod sizing;
@@ -602,7 +602,14 @@ impl Pass2 {
         // Capture the objects the thread-name / system-property lookups read
         // (threads, their name Strings, System.props entries, ...) during 2a,
         // so most lookup rounds need no further read of the dump.
-        let mut follower = meta::BlobFollower::new(&p1);
+        // On compressed dumps pass 1 already followed from the thread roots (so
+        // name Strings stored before their thread are wanted from the start of
+        // 2a), and 2a remembers recent small arrays (a String's backing array
+        // precedes it). Each lookup round avoided is a full decompression.
+        let mut follower = match p1.follower.take() {
+            Some(f) => f.continue_with(&p1, true),
+            None => meta::BlobFollower::new(&p1),
+        };
 
         // Pre-locate java/lang/System class addr and "props" name_id so we can
         // capture the props static field address during the 2a CLASS_DUMP scan.
@@ -2321,7 +2328,8 @@ impl Pass2 {
                         return Ok(());
                     }
                     let followed = follower.wants_prim(addr);
-                    if fd.is_some() || dup_prim.is_some() || followed {
+                    let recent = !followed && follower.keeps_recent(byte_len);
+                    if fd.is_some() || dup_prim.is_some() || followed || recent {
                         try_read!(r.read_bytes_reuse(scratch, byte_len as usize));
                     } else {
                         try_read!(r.skip(byte_len));
@@ -2329,6 +2337,8 @@ impl Pass2 {
                     checked_sub!(remaining, ids + 4 + 4 + 1 + byte_len);
                     if followed {
                         follower.on_prim_array(addr, scratch);
+                    } else if recent {
+                        follower.remember_recent(addr, scratch);
                     }
                     // No object edges; shallow already set by Phase 0b.
 

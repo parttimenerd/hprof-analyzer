@@ -75,6 +75,10 @@ pub struct RecordChunk {
 /// Result of pass 1: interned strings, class/thread metadata, the `id_map`, and
 /// the parallel per-object arrays (all 1:1 by index) that pass 2 consumes.
 pub struct Pass1 {
+    /// Compressed dumps only: the thread-name / system-property follower,
+    /// started here from the thread GC roots so pass 2a can capture objects
+    /// stored before their referrer (see `pass2::meta::BlobFollower`).
+    pub(crate) follower: Option<crate::pass2::meta::BlobFollower>,
     /// String id → decoded UTF-8 (lossy) from STRING_IN_UTF8 records.
     pub strings: HashMap<u64, String>,
     /// Class-object address → per-class metadata.
@@ -179,6 +183,11 @@ impl Pass1 {
         let file_size = source.len()?;
         let mut r = source.open()?;
         let id_size = r.id_size;
+        // Plain dumps seek to the lookup targets through the record-chunk
+        // index instead, so they skip the follower here.
+        let mut follower = (!source.is_plain().unwrap_or(true))
+            .then(|| crate::pass2::meta::BlobFollower::empty(id_size));
+        let mut follow_buf: Vec<u8> = Vec::new();
         let format = r.format.clone();
         // Header base timestamp (u8 millis-since-epoch after id_size), read by
         // HprofReader::open. This is the dump creation time (not the per-record
@@ -370,6 +379,9 @@ impl Pass1 {
                         &mut prim_array_count,
                         &mut class_dump_count,
                         &mut gc_root_tag_counts,
+                        &strings,
+                        &mut follower,
+                        &mut follow_buf,
                     )
                 }
                 tags::HEAP_DUMP_END => {
@@ -604,6 +616,7 @@ impl Pass1 {
         break_superclass_cycles(&mut class_map);
 
         Ok(Pass1 {
+            follower,
             strings,
             class_map,
             class_serial_to_addr,
@@ -673,6 +686,15 @@ fn finish_record_chunks(marks: &[(u64, u64, u64)], addrs: &[u64]) -> Vec<RecordC
 /// Scans one HEAP_DUMP(_SEGMENT) body, appending one entry per object to the
 /// parallel `tmp_*` arrays (kept 1:1 aligned) and collecting roots/threads.
 #[allow(clippy::too_many_arguments)]
+/// The follower only captures small objects (threads, Strings, property
+/// entries and table): read a wanted record only if its declared length fits
+/// the rest of the segment and is at most 1 MiB. A corrupt length on a wanted
+/// address must not allocate gigabytes (a fuzzed object array claimed tens of
+/// GB); skipped records are fetched by the normal lookup round if needed.
+fn followable(len: u64, segment_remaining: u64) -> bool {
+    len <= segment_remaining && len <= 1 << 20
+}
+
 fn scan_heap_segment(
     r: &mut HprofReader,
     id_size: u8,
@@ -698,6 +720,9 @@ fn scan_heap_segment(
     prim_array_count: &mut u64,
     class_dump_count: &mut u64,
     gc_root_tag_counts: &mut HashMap<u8, u64>,
+    strings: &HashMap<u64, String>,
+    follower: &mut Option<crate::pass2::meta::BlobFollower>,
+    follow_buf: &mut Vec<u8>,
 ) -> io::Result<()> {
     let ids = id_size as u64;
     let seg_end = r.bytes_consumed() + remaining;
@@ -770,9 +795,20 @@ fn scan_heap_segment(
                 gc_root_addrs.push(obj_id);
                 gc_root_types.push(sub_tag);
                 thread_serial_to_obj_id.insert(thread_serial, obj_id);
+                if let Some(f) = follower.as_mut() {
+                    f.want_thread(obj_id);
+                }
             }
             heap::CLASS_DUMP => {
-                let (class_addr, consumed) = read_class_dump(r, id_size, class_map)?;
+                // With a follower, also pick up System.props from java/lang/System's
+                // statics so the property chain is followed from pass 1 on.
+                let mut props_addr: Option<u64> = None;
+                let props_out = follower.is_some().then_some(&mut props_addr);
+                let (class_addr, consumed) =
+                    read_class_dump(r, id_size, class_map, strings, props_out)?;
+                if let (Some(f), Some(p)) = (follower.as_mut(), props_addr) {
+                    f.want_props(p);
+                }
                 sub_remaining(&mut remaining, consumed)?;
                 *class_dump_count += 1;
                 // Class objects must be in id_map so GC roots referencing them resolve correctly
@@ -816,7 +852,19 @@ fn scan_heap_segment(
                 tmp_alloc_serial.push(stack_serial);
                 let class_id = r.id()?;
                 let data_len = r.u4()? as u64;
-                r.skip(data_len)?;
+                if let Some(f) = follower.as_mut() {
+                    f.note_instance(addr, class_id, class_map, strings);
+                }
+                match follower
+                    .as_mut()
+                    .filter(|f| followable(data_len, remaining) && f.wants(addr))
+                {
+                    Some(f) => {
+                        r.read_bytes_reuse(follow_buf, data_len as usize)?;
+                        f.on_instance(addr, class_id, follow_buf, class_map, strings);
+                    }
+                    None => r.skip(data_len)?,
+                }
                 tmp_addrs.push(addr);
                 {
                     if class_addr_table.len() >= (1usize << 30)
@@ -855,7 +903,16 @@ fn scan_heap_segment(
                 let count = r.u4()? as u64;
                 let elem_class_id = r.id()?;
                 let byte_len = count.saturating_mul(ids);
-                r.skip(byte_len)?;
+                match follower
+                    .as_mut()
+                    .filter(|f| followable(byte_len, remaining) && f.wants(addr))
+                {
+                    Some(f) => {
+                        r.read_bytes_reuse(follow_buf, byte_len as usize)?;
+                        f.on_obj_array(addr, follow_buf);
+                    }
+                    None => r.skip(byte_len)?,
+                }
                 tmp_addrs.push(addr);
                 {
                     if class_addr_table.len() >= (1usize << 30)
@@ -897,7 +954,16 @@ fn scan_heap_segment(
                     .map(|t| t.byte_size() as u64)
                     .unwrap_or(1);
                 let byte_len = count.saturating_mul(elem_size);
-                r.skip(byte_len)?;
+                match follower
+                    .as_mut()
+                    .filter(|f| followable(byte_len, remaining) && f.wants_prim(addr))
+                {
+                    Some(f) => {
+                        r.read_bytes_reuse(follow_buf, byte_len as usize)?;
+                        f.on_prim_array(addr, follow_buf);
+                    }
+                    None => r.skip(byte_len)?,
+                }
                 tmp_addrs.push(addr);
                 // kind 2 stores the raw element type code (0-11) in class_ids bits 0-29,
                 // with kind=2 packed into bits 30-31.
@@ -959,6 +1025,8 @@ fn read_class_dump(
     r: &mut HprofReader,
     id_size: u8,
     class_map: &mut HashMap<u64, ClassInfo>,
+    strings: &HashMap<u64, String>,
+    mut props_out: Option<&mut Option<u64>>,
 ) -> io::Result<(u64, u64)> {
     // (class_addr, consumed)
     let ids = id_size as u64;
@@ -1001,13 +1069,26 @@ fn read_class_dump(
     consumed += 2;
     let mut static_obj_count = 0u32;
     let mut static_prim_bytes = 0u32;
+    // java/lang/System's `props` (only when the caller asks for it).
+    let want_props = props_out.is_some()
+        && class_map
+            .get(&class_addr)
+            .and_then(|ci| strings.get(&ci.name_id))
+            .is_some_and(|n| n == "java/lang/System");
     for _ in 0..static_count {
-        r.skip(ids)?;
-        consumed += ids; // name_id
+        let name_id = r.id()?;
+        consumed += ids;
         let field_type = r.u1()?;
         consumed += 1;
         let vs = value_size(field_type, id_size);
-        r.skip(vs)?;
+        if want_props && field_type == 2 && strings.get(&name_id).is_some_and(|n| n == "props") {
+            let v = r.id()?;
+            if let Some(out) = props_out.as_deref_mut() {
+                *out = Some(v);
+            }
+        } else {
+            r.skip(vs)?;
+        }
         consumed += vs;
         if field_type == 2 {
             static_obj_count += 1;

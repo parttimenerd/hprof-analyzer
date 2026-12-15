@@ -189,22 +189,136 @@ pub(crate) struct BlobFollower {
     offs: HashMap<(u64, Role), Vec<usize>>,
     entries: usize,
     blobs: PrefetchedBlobs,
+    /// The last few small primitive arrays seen (compressed dumps only, see
+    /// [`Self::remember_recent`]): a String's backing array is written right
+    /// before the String, so when a String turns out to be wanted its array
+    /// has usually just gone by. Bounded by `RECENT_ARRAYS` × `RECENT_ARRAY_MAX`.
+    recent: std::collections::VecDeque<(u64, Vec<u8>)>,
+    keep_recent: bool,
+    /// Pass 1: a thread GC root was seen (see [`Self::note_instance`]).
+    thread_roots_seen: bool,
+    /// Pass 1, decided at the first instance: recognise threads by class
+    /// because the thread roots come after the objects (JDK 8 dump order).
+    by_class: Option<bool>,
+    /// Class address → is java.lang.Thread or a subclass (memo for `by_class`).
+    thread_class: super::model::FastU64Map<bool>,
 }
+
+/// How many recent primitive arrays [`BlobFollower`] keeps, and the largest it
+/// keeps (thread names and property keys/values are short).
+const RECENT_ARRAYS: usize = 8;
+const RECENT_ARRAY_MAX: usize = 4096;
 
 impl BlobFollower {
     /// Starts out wanting every thread object.
     pub(crate) fn new(p1: &Pass1) -> Self {
-        let mut f = BlobFollower {
-            id_size: p1.id_size as usize,
-            want: Default::default(),
-            offs: HashMap::new(),
-            entries: 0,
-            blobs: PrefetchedBlobs::default(),
-        };
+        let mut f = Self::empty(p1.id_size);
         for &a in p1.thread_serial_to_obj_id.values() {
             f.add(a, Role::Thread);
         }
         f
+    }
+
+    /// A follower that wants nothing yet; pass 1 adds threads as it reads
+    /// their GC roots ([`Self::want_thread`]).
+    pub(crate) fn empty(id_size: u8) -> Self {
+        BlobFollower {
+            id_size: id_size as usize,
+            want: Default::default(),
+            offs: HashMap::new(),
+            entries: 0,
+            blobs: PrefetchedBlobs::default(),
+            recent: std::collections::VecDeque::new(),
+            keep_recent: false,
+            thread_roots_seen: false,
+            by_class: None,
+            thread_class: Default::default(),
+        }
+    }
+
+    pub(crate) fn want_thread(&mut self, addr: u64) {
+        self.thread_roots_seen = true;
+        self.add(addr, Role::Thread);
+    }
+
+    /// Pass 1, for every instance before it is checked with [`Self::wants`].
+    /// Dumps that write the thread GC roots after the objects (JDK 8) give
+    /// pass 1 no thread addresses in time, so if no thread root was seen by
+    /// the first instance, instances of java.lang.Thread (or a subclass) are
+    /// followed as threads instead. Dumps with roots first skip this at the
+    /// cost of one check per instance.
+    pub(crate) fn note_instance(
+        &mut self,
+        addr: u64,
+        class_id: u64,
+        class_map: &HashMap<u64, crate::pass1::ClassInfo>,
+        strings: &HashMap<u64, String>,
+    ) {
+        let roots_seen = self.thread_roots_seen;
+        if !*self.by_class.get_or_insert(!roots_seen) {
+            return;
+        }
+        let is_thread = match self.thread_class.get(&class_id) {
+            Some(&b) => b,
+            None => {
+                let mut cur = class_id;
+                let mut found = false;
+                for _ in 0..64 {
+                    let Some(ci) = class_map.get(&cur) else { break };
+                    if strings
+                        .get(&ci.name_id)
+                        .is_some_and(|n| n == "java/lang/Thread")
+                    {
+                        found = true;
+                        break;
+                    }
+                    if ci.super_id == 0 {
+                        break;
+                    }
+                    cur = ci.super_id;
+                }
+                self.thread_class.insert(class_id, found);
+                found
+            }
+        };
+        if is_thread && !self.want.contains_key(&addr) {
+            self.add(addr, Role::Thread);
+        }
+    }
+
+    /// Continue in the next pass (2a after pass 1): keep what was wanted and
+    /// captured; with `keep_recent`, also remember recent small arrays.
+    pub(crate) fn continue_with(mut self, p1: &Pass1, keep_recent: bool) -> Self {
+        for &a in p1.thread_serial_to_obj_id.values() {
+            self.add(a, Role::Thread);
+        }
+        self.keep_recent = keep_recent;
+        self
+    }
+
+    /// True if the record at `addr` should be read and passed to the
+    /// matching `on_*` method.
+    pub(crate) fn wants(&self, addr: u64) -> bool {
+        self.want.contains_key(&addr)
+    }
+
+    /// True when 2a should read the primitive array of `byte_len` bytes even if
+    /// it is not wanted yet, to pass it to [`Self::remember_recent`].
+    pub(crate) fn keeps_recent(&self, byte_len: u64) -> bool {
+        self.keep_recent && byte_len as usize <= RECENT_ARRAY_MAX
+    }
+
+    /// Remember a small primitive array that was not wanted (yet).
+    pub(crate) fn remember_recent(&mut self, addr: u64, bytes: &[u8]) {
+        if self.recent.len() == RECENT_ARRAYS {
+            if let Some((_, mut buf)) = self.recent.pop_front() {
+                buf.clear();
+                buf.extend_from_slice(bytes);
+                self.recent.push_back((addr, buf));
+                return;
+            }
+        }
+        self.recent.push_back((addr, bytes.to_vec()));
     }
 
     fn add(&mut self, addr: u64, role: Role) {
@@ -218,6 +332,12 @@ impl BlobFollower {
             self.entries += 1;
         }
         self.want.entry(addr).or_insert(role);
+        if role == Role::Array {
+            // The backing array usually precedes its String in the file.
+            if let Some((_, b)) = self.recent.iter().rev().find(|(a, _)| *a == addr) {
+                self.blobs.prim.insert(addr, b.clone());
+            }
+        }
     }
 
     /// `System.props` address, once 2a has read java/lang/System's statics.
@@ -1337,4 +1457,117 @@ pub(crate) fn pretty_binary_name(name: &str) -> String {
     let trimmed = name.strip_prefix('L').unwrap_or(name);
     let trimmed = trimmed.strip_suffix(';').unwrap_or(trimmed);
     trimmed.replace('/', ".")
+}
+
+#[cfg(test)]
+mod blob_follower_tests {
+    use super::*;
+
+    fn follower(keep: bool) -> BlobFollower {
+        let mut f = BlobFollower::empty(8);
+        f.keep_recent = keep;
+        f
+    }
+
+    #[test]
+    fn empty_follower_wants_nothing_until_a_thread_is_added() {
+        let mut f = BlobFollower::empty(8);
+        assert!(!f.wants(0x10));
+        f.want_thread(0x10);
+        f.want_thread(0); // null address is ignored
+        assert!(f.wants(0x10));
+        assert!(!f.wants(0));
+    }
+
+    #[test]
+    fn keeps_recent_is_off_by_default_and_capped_by_size() {
+        let f = follower(false);
+        assert!(!f.keeps_recent(1));
+        let f = follower(true);
+        assert!(f.keeps_recent(0));
+        assert!(f.keeps_recent(RECENT_ARRAY_MAX as u64));
+        assert!(!f.keeps_recent(RECENT_ARRAY_MAX as u64 + 1));
+    }
+
+    #[test]
+    fn array_that_becomes_wanted_is_captured_from_the_ring() {
+        let mut f = follower(true);
+        f.remember_recent(0xA0, b"main");
+        assert!(!f.wants_prim(0xA0));
+        f.add(0xA0, Role::Array);
+        assert!(f.wants_prim(0xA0));
+        assert_eq!(
+            f.into_blobs().prim.get(&0xA0).map(|v| &v[..]),
+            Some(&b"main"[..])
+        );
+    }
+
+    #[test]
+    fn array_not_in_ring_is_not_captured_until_it_is_seen() {
+        let mut f = follower(true);
+        f.remember_recent(0xA0, b"x");
+        f.add(0xB0, Role::Array);
+        assert!(f.blobs.prim.is_empty());
+        f.on_prim_array(0xB0, b"later");
+        assert_eq!(f.blobs.prim.get(&0xB0).map(|v| &v[..]), Some(&b"later"[..]));
+        // An array nobody wants is ignored.
+        f.on_prim_array(0xC0, b"nope");
+        assert!(!f.blobs.prim.contains_key(&0xC0));
+    }
+
+    #[test]
+    fn ring_evicts_the_oldest_array_after_eight() {
+        let mut f = follower(true);
+        for i in 0..(RECENT_ARRAYS as u64 + 1) {
+            f.remember_recent(0x100 + i, &[i as u8]);
+        }
+        assert_eq!(f.recent.len(), RECENT_ARRAYS);
+        // 0x100 (the first) was evicted, 0x101 is the oldest left.
+        f.add(0x100, Role::Array);
+        assert!(
+            f.blobs.prim.is_empty(),
+            "evicted array must not be captured"
+        );
+        f.add(0x101, Role::Array);
+        assert_eq!(f.blobs.prim.get(&0x101).map(|v| &v[..]), Some(&[1u8][..]));
+        f.add(0x108, Role::Array);
+        assert_eq!(f.blobs.prim.get(&0x108).map(|v| &v[..]), Some(&[8u8][..]));
+    }
+
+    #[test]
+    fn eight_arrays_fit_without_eviction() {
+        let mut f = follower(true);
+        for i in 0..RECENT_ARRAYS as u64 {
+            f.remember_recent(0x200 + i, &[i as u8]);
+        }
+        f.add(0x200, Role::Array);
+        assert_eq!(f.blobs.prim.get(&0x200).map(|v| &v[..]), Some(&[0u8][..]));
+    }
+
+    #[test]
+    fn same_address_twice_last_record_wins() {
+        let mut f = follower(true);
+        f.remember_recent(0xA0, b"old");
+        f.remember_recent(0xB0, b"other");
+        f.remember_recent(0xA0, b"new");
+        f.add(0xA0, Role::Array);
+        assert_eq!(f.blobs.prim.get(&0xA0).map(|v| &v[..]), Some(&b"new"[..]));
+        // A record seen after the address became wanted replaces it again.
+        f.on_prim_array(0xA0, b"newest");
+        assert_eq!(
+            f.blobs.prim.get(&0xA0).map(|v| &v[..]),
+            Some(&b"newest"[..])
+        );
+    }
+
+    #[test]
+    fn evicted_slot_reuses_buffer_but_holds_only_the_new_bytes() {
+        let mut f = follower(true);
+        f.remember_recent(1, &[9u8; 100]);
+        for i in 0..RECENT_ARRAYS as u64 {
+            f.remember_recent(10 + i, b"ab");
+        }
+        f.add(10, Role::Array);
+        assert_eq!(f.blobs.prim.get(&10).map(|v| &v[..]), Some(&b"ab"[..]));
+    }
 }
