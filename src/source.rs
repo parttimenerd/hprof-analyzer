@@ -623,9 +623,14 @@ mod tests {
 
     #[test]
     fn path_len_returns_file_size() {
-        let s = HprofSource::from("tests/fixtures/dump_2_scala-doku.hprof");
-        let len = s.len().unwrap();
-        assert!(len > 0, "fixture should have non-zero length");
+        // Self-contained: this module is also compiled into hprof-redact,
+        // whose tests run from crates/hprof-redact (no tests/fixtures there).
+        use std::io::Write;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&[0u8; 1234]).unwrap();
+        f.flush().unwrap();
+        let s = HprofSource::from(f.path().to_str().unwrap());
+        assert_eq!(s.len().unwrap(), 1234);
     }
 
     #[test]
