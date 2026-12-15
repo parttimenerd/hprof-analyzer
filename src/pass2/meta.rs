@@ -370,6 +370,18 @@ where
             }
             None => true,
         });
+        if crate::trace::enabled() {
+            eprintln!(
+                "[trace] lookup round: served from the 2a capture inst={} prim={} obj={}; \
+                 to read inst={} prim={} obj={}",
+                hit_i.len(),
+                hit_p.len(),
+                hit_o.len(),
+                wi.len(),
+                wp.len(),
+                wo.len()
+            );
+        }
         let (mut inst, mut prim, mut obj) = if wi.is_empty() && wp.is_empty() && wo.is_empty() {
             (InstMap::new(), PrimMap::new(), ObjMap::new())
         } else {
