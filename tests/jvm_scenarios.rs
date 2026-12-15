@@ -82,55 +82,51 @@ fn parse_annotations(java_path: &Path) -> Option<JavaAnnotations> {
 // Runner
 // ---------------------------------------------------------------------------
 
-fn run_jvm_scenario(dumps_dir: &Path, ann: &JavaAnnotations) {
+/// Analyse one scenario's dump; returns the mismatches (empty when the
+/// expected signal fired and the expected culprit, if any, was named).
+fn run_jvm_scenario(dumps_dir: &Path, ann: &JavaAnnotations) -> Vec<String> {
     let hprof_path = dumps_dir.join(format!("{}.hprof", ann.stem));
-    if !hprof_path.exists() {
-        eprintln!(
-            "[jvm_scenarios] SKIP {} — dump not found at {}",
-            ann.stem,
-            hprof_path.display()
-        );
-        return;
-    }
-
     let source = HprofSource::path(hprof_path.to_string_lossy().into_owned());
     let opts = AnalyzeOptions::default();
 
-    let (report, _retained) = hprof_analyzer::analyze_to_report_with_retained(&source, &opts)
-        .unwrap_or_else(|e| {
-            panic!("jvm scenario {:?}: analysis failed: {e}", ann.stem);
-        });
-
-    assert_triage_fired(&report, &ann.stem, &ann.expected_triage);
-
-    if let Some(culprit) = &ann.expected_culprit {
-        assert_culprit_named(&report, &ann.stem, culprit);
+    let report = match hprof_analyzer::analyze_to_report_with_retained(&source, &opts) {
+        Ok((report, _retained)) => report,
+        Err(e) => return vec![format!("{}: analysis failed: {e}", ann.stem)],
+    };
+    let mut problems = Vec::new();
+    if let Some(p) = triage_problem(&report, &ann.stem, &ann.expected_triage) {
+        problems.push(p);
     }
+    if let Some(culprit) = &ann.expected_culprit {
+        if let Some(p) = culprit_problem(&report, &ann.stem, culprit) {
+            problems.push(p);
+        }
+    }
+    problems
 }
 
-fn assert_triage_fired(report: &Report, stem: &str, signal_id: &str) {
-    let found = report.triage.iter().any(|s| s.id == signal_id);
-    assert!(
-        found,
-        "jvm scenario {stem:?}: expected triage signal {signal_id:?} to fire, \
-         but it did not.\n\
-         Signals that fired: {:#?}",
+fn triage_problem(report: &Report, stem: &str, signal_id: &str) -> Option<String> {
+    if report.triage.iter().any(|s| s.id == signal_id) {
+        return None;
+    }
+    Some(format!(
+        "{stem}: expected triage signal {signal_id:?}; fired: {:?}",
         report.triage.iter().map(|s| &s.id).collect::<Vec<_>>(),
-    );
+    ))
 }
 
-fn assert_culprit_named(report: &Report, stem: &str, class_contains: &str) {
-    assert!(
-        !report.primary_culprits.is_empty(),
-        "jvm scenario {stem:?}: expected primary culprit containing {class_contains:?}, \
-         but primary_culprits is empty",
-    );
-    let got = &report.primary_culprits[0].class_name;
-    assert!(
-        got.contains(class_contains),
-        "jvm scenario {stem:?}: primary_culprits[0].class_name = {got:?}, \
-         expected it to contain {class_contains:?}",
-    );
+fn culprit_problem(report: &Report, stem: &str, class_contains: &str) -> Option<String> {
+    let Some(first) = report.primary_culprits.first() else {
+        return Some(format!(
+            "{stem}: expected primary culprit containing {class_contains:?}, but there is none"
+        ));
+    };
+    (!first.class_name.contains(class_contains)).then(|| {
+        format!(
+            "{stem}: primary culprit {:?} does not contain {class_contains:?}",
+            first.class_name
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +160,8 @@ fn jvm_scenarios() {
 
     let mut ran = 0usize;
     let mut skipped_no_dump = 0usize;
+    // Collected across all scenarios, so one run shows every mismatch.
+    let mut problems: Vec<String> = Vec::new();
 
     for java_path in &java_files {
         let Some(ann) = parse_annotations(java_path) else {
@@ -179,7 +177,11 @@ fn jvm_scenarios() {
             "[jvm_scenarios] RUN  {} (expected-triage: {})",
             ann.stem, ann.expected_triage
         );
-        run_jvm_scenario(&dumps_dir, &ann);
+        let p = run_jvm_scenario(&dumps_dir, &ann);
+        for line in &p {
+            eprintln!("[jvm_scenarios] MISMATCH {line}");
+        }
+        problems.extend(p);
         ran += 1;
     }
 
@@ -193,4 +195,10 @@ fn jvm_scenarios() {
     }
 
     eprintln!("[jvm_scenarios] DONE — ran {ran} scenario(s), skipped {skipped_no_dump} (no dump)");
+    assert!(
+        problems.is_empty(),
+        "{} of {ran} JVM scenario(s) did not match their annotations:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
 }

@@ -25,6 +25,7 @@
 #
 # Environment overrides:
 #   JAVA      — path to java binary      (default: java)
+#   OOM_TIMEOUT_SECS — limit per OOM scenario (default: 900)
 #   JMAP      — path to jmap binary      (default: jmap)
 #   JCMD      — path to jcmd binary      (default: jcmd)
 #   DUMPS_DIR — output directory         (default: ./dumps)
@@ -94,7 +95,9 @@ capture_oom() {
   log "OOM  ${C_BOLD}$name${C_RESET}"
   rm -f "$dump"
 
-  "$JAVA" "$@" \
+  # Bounded: a scenario that never reaches its OOM on this JVM (e.g. a GC
+  # policy without the overhead limit) must not stall the whole capture.
+  timeout "${OOM_TIMEOUT_SECS:-900}" "$JAVA" "$@" \
     -XX:+HeapDumpOnOutOfMemoryError \
     "-XX:HeapDumpPath=$dump" \
     "$file" >"$logf" 2>&1 || true   # non-zero exit is expected (OOM)
@@ -305,12 +308,20 @@ main() {
   should_run 06 && capture_oom 06_ExecutorLeak.java            -Xmx64m
   should_run 07 && capture_oom 07_ShutdownHookLeak.java        -Xmx64m
   should_run 08 && capture_oom 08_ClassLoaderLeak.java         -XX:MaxMetaspaceSize=64m
-  should_run 09 && capture_oom 09_ClassGenerationOOM.java      -XX:MaxMetaspaceSize=64m
+  # 09 is disabled: on JDK 17 its generated classes are unloaded again, so
+  # Metaspace never fills (4.8M classes in 15 min, no OOM). Re-enable once the
+  # demo keeps its classes reachable.
+  # should_run 09 && capture_oom 09_ClassGenerationOOM.java      -XX:MaxMetaspaceSize=64m
   should_run 10 && capture_oom 10_FinalizerQueueLeak.java      -Xmx128m
   should_run 11 && capture_oom 11_WeakHashMapLeak.java         -Xmx64m
   should_run 12 && capture_oom 12_SoftReferenceCacheLeak.java  -Xmx64m
   should_run 13 && capture_oom 13_DirectBufferLeak.java        -Xmx32m -XX:MaxDirectMemorySize=64m
-  should_run 14 && capture_oom 14_GcOverheadOOM.java           -Xmx64m
+  # "GC overhead limit exceeded" is a Parallel GC feature (G1, the default
+  # since JDK 9, never raises it).
+  # 14 is disabled: its allocations stay garbage (3 MB live), so even the
+  # Parallel GC never reports "GC overhead limit exceeded". Re-enable once the
+  # demo keeps a near-full live set.
+  # should_run 14 && capture_oom 14_GcOverheadOOM.java           -Xmx64m -XX:+UseParallelGC
   # 15 (NativeThreadOOM) and 16 (ArraySizeOOM) rarely produce useful heap dumps
   should_run 15 && warn "15_NativeThreadOOM — skipped (no meaningful heap dump; OS-level limit)"
   should_run 16 && warn "16_ArraySizeOOM    — skipped (immediate error, no dump)"
@@ -356,7 +367,7 @@ main() {
   hdr "PART 8 — New Leak Patterns (ClassLoader / ThreadLocal / Thread / DirectBuffer)"
   should_run 35 && capture_live 35_ClassLoaderSpam.java          20 -Xmx128m
   should_run 36 && capture_live 36_ClassLoaderLeak.java          25 -Xmx256m
-  should_run 37 && capture_live 37_ThreadLocalPooledThread.java  20 -Xmx64m
+  should_run 37 && capture_live 37_ThreadLocalPooledThread.java  20 -Xmx128m
   should_run 38 && capture_live 38_ExcessiveThreads.java         20 -Xmx256m
   should_run 39 && capture_live 39_ThreadExecutorLeak.java       25 -Xmx256m
   should_run 40 && capture_live 40_DirectBufferLeak.java         20 -Xmx64m -XX:MaxDirectMemorySize=256m

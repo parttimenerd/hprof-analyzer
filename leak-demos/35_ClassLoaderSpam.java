@@ -34,6 +34,8 @@
  */
 import java.lang.reflect.*;
 import java.net.*;
+// Single-type import: java.net.* and java.lang.reflect.* both have a Proxy.
+import java.lang.reflect.Proxy;
 
 public class _35_ClassLoaderSpam {
 

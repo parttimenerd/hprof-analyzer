@@ -13,7 +13,11 @@
  * Capture (after "HEAP_DUMP_READY" is printed):
  *   jcmd $(pgrep -f ClassLoaderLeak) GC.heap_dump heap.hprof
  *
- * expected-triage: metaspace-pressure
+ * (no expected-triage: with 10 small deployments of JDK proxies — named per
+ *  loader, a few KB each — the dump shows no class-loader leak pattern. A real
+ *  redeploy leak loads the SAME application classes again in every loader,
+ *  which the classloader-leak signal detects via duplicate classes; rewrite
+ *  the demo that way, then annotate it with expected-triage: classloader-leak.)
  * What's in the heap:
  *   10 URLClassLoader instances                → one per simulated deployment
  *   10 × 100 = 1000 DomainService proxy objs  → created inside each loader
@@ -50,6 +54,8 @@
  */
 import java.lang.reflect.*;
 import java.net.*;
+// Single-type import: java.net.* and java.lang.reflect.* both have a Proxy.
+import java.lang.reflect.Proxy;
 import java.util.*;
 
 public class _36_ClassLoaderLeak {
