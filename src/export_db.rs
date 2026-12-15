@@ -168,7 +168,7 @@ CREATE TABLE field_name (
 -- ═══════════════════════════════════════════════════════════════════════════
 CREATE TABLE object (
     id                   INTEGER PRIMARY KEY,                    -- dense object index (= @objectId)
-    class_id             INTEGER REFERENCES class(id),           -- → class.id  (NULL for primitive arrays)
+    class_id             INTEGER REFERENCES class(id),           -- → class.id  (NULL only if the dump has no class object for it)
     kind                 INTEGER NOT NULL,                       -- 0=instance 1=obj_array 2=prim_array 3=class_obj
     shallow_size         INTEGER NOT NULL,                       -- bytes  (= @usedHeapSize)
     retained_size        INTEGER NOT NULL,                       -- bytes  (= @retainedHeapSize)
@@ -299,8 +299,8 @@ SELECT
     o.value,
     sc.name            AS superclass_name
 FROM object o
-JOIN class c ON o.class_id = c.id
-JOIN category cat ON c.category_id = cat.id
+LEFT JOIN class c ON o.class_id = c.id
+LEFT JOIN category cat ON c.category_id = cat.id
 LEFT JOIN class dc ON o.dominator_class_id = dc.id
 LEFT JOIN class sc ON c.superclass_id = sc.id;
 
@@ -488,7 +488,7 @@ SELECT
     o.shallow_size,
     o.retained_size
 FROM object o
-JOIN class c ON o.class_id = c.id
+LEFT JOIN class c ON o.class_id = c.id
 WHERE o.kind IN (1, 2);
 
 -- ═══════════════════════════════════════════════════════════════════════════
@@ -1171,6 +1171,20 @@ pub fn export_db(
                 )
                 .map_err(sql_err)?;
 
+            // Primitive-array histogram rows are keyed by type code, not by a
+            // class object, so their address is 0. Map them to the dump's
+            // `byte[]`/`int[]`/… class row by name instead (boot-loaded, one
+            // per type), so they appear in the views that join `class`.
+            let prim_class_addr: std::collections::HashMap<String, u64> = sess
+                .pass1
+                .class_map
+                .iter()
+                .filter_map(|(&addr, ci)| {
+                    let name = normalize_class_name(sess.pass1.strings.get(&ci.name_id)?);
+                    prim_elem_size(&name).map(|_| (name, addr))
+                })
+                .collect();
+
             for i in 0..n {
                 if i % 500_000 == 0 {
                     progress(&format!("writing objects... {}/{}", i, n));
@@ -1235,6 +1249,10 @@ pub fn export_db(
 
                 let class_id_col: Option<i64> = if class_addr != 0 {
                     Some(class_addr as i64)
+                } else if kind == 2 {
+                    prim_class_addr
+                        .get(&normalize_class_name(&cname_str))
+                        .map(|&a| a as i64)
                 } else {
                     None
                 };

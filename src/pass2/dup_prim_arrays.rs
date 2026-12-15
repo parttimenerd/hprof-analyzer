@@ -112,9 +112,16 @@ impl DupPrimCollector {
             self.ptr_size,
             self.ref_size,
         ) as u64;
+        // A repeated record for the same address replaces the earlier one
+        // (last record wins, as everywhere else): undo its count so a
+        // duplicated record is not reported as a duplicate array.
+        if let Some(prev) = self.addr_to_hash.insert(addr, hv) {
+            if let Some(p) = self.hash_map.get_mut(&prev) {
+                p.0 = p.0.saturating_sub(1);
+            }
+        }
         let e = self.hash_map.entry(hv).or_insert((0, shallow, elem_type));
         e.0 = e.0.saturating_add(1);
-        self.addr_to_hash.insert(addr, hv);
     }
 
     /// Finalize: compute dup groups and return `(DupPrimArrays, dup_addrs)`.
