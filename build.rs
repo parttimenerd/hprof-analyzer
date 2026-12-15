@@ -46,12 +46,18 @@ fn main() {
             web.join("package.json").exists(),
             "web/package.json not found — cannot build the HTML report bundle"
         );
-        let install_cmd = if web.join("package-lock.json").exists() {
-            "ci"
-        } else {
-            "install"
-        };
-        assert!(run_npm(web, &[install_cmd]), "`npm {install_cmd}` failed");
+        // Install only when node_modules is missing or older than the lock
+        // file. `npm ci` deletes node_modules first, so running it on every
+        // rebuild (e.g. each rust-analyzer `cargo check` after a web/src edit)
+        // broke concurrent builds that were reading node_modules.
+        if !node_modules_current(web) {
+            let install_cmd = if web.join("package-lock.json").exists() {
+                "ci"
+            } else {
+                "install"
+            };
+            assert!(run_npm(web, &[install_cmd]), "`npm {install_cmd}` failed");
+        }
         assert!(
             run_npm_with_env(
                 web,
@@ -152,6 +158,23 @@ fn bundle_is_fresh(bundle: &Path, web: &Path) -> bool {
         return false;
     }
     true
+}
+
+/// True if `web/node_modules` was installed from the current lock file: npm
+/// writes `node_modules/.package-lock.json` on every install, so it is newer
+/// than `package-lock.json` unless the lock changed since.
+fn node_modules_current(web: &Path) -> bool {
+    let Some(installed) = mtime(&web.join("node_modules/.package-lock.json")) else {
+        return false;
+    };
+    match (
+        mtime(&web.join("package-lock.json")),
+        mtime(&web.join("package.json")),
+    ) {
+        (Some(lock), Some(manifest)) => installed >= lock && installed >= manifest,
+        (Some(lock), None) => installed >= lock,
+        _ => false,
+    }
 }
 
 fn dir_has_newer(dir: &Path, threshold: SystemTime) -> bool {
