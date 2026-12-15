@@ -645,7 +645,14 @@ impl MatEmitter {
         ];
         // SnapshotInfo field values (superclass first, i.e. SnapshotInfo layer written second):
         // primitives in alpha order (none here), then object fields in alpha order: creationDate, properties.
-        let hprof_version = meta.format.clone();
+        // MAT stores its `Version` enum constant name, not the HPROF header
+        // label; it re-parses it with `Version.valueOf` when reopening.
+        let hprof_version = match meta.format.trim_end_matches('\0') {
+            "JAVA PROFILE 1.0" => "JDK12BETA3",
+            "JAVA PROFILE 1.0.1" => "JDK12BETA4",
+            _ => "JDK6",
+        }
+        .to_string();
         let file_size = meta.file_size;
         let ts_ms = meta.timestamp_ms as i64;
         let snapshot_layers = vec![
@@ -860,9 +867,19 @@ impl MatEmitter {
                                     "cacheEntry".into(),
                                     FieldVal::ObjRef(Box::new(|s: &mut Ser| s.null())),
                                 ),
+                                // Empty arrays/list, not null: MAT 1.17's
+                                // ClassImpl.setSnapshot iterates staticFields
+                                // (NPE on null), and subClasses is appended to.
                                 (
                                     "fields".into(),
-                                    FieldVal::ObjRef(Box::new(|s: &mut Ser| s.null())),
+                                    FieldVal::ObjRef(Box::new(|s: &mut Ser| {
+                                        s.write_object_array(
+                                            "[Lorg.eclipse.mat.snapshot.model.FieldDescriptor;",
+                                            0,
+                                            0,
+                                            |_| {},
+                                        )
+                                    })),
                                 ),
                                 (
                                     "name".into(),
@@ -872,11 +889,20 @@ impl MatEmitter {
                                 ),
                                 (
                                     "staticFields".into(),
-                                    FieldVal::ObjRef(Box::new(|s: &mut Ser| s.null())),
+                                    FieldVal::ObjRef(Box::new(|s: &mut Ser| {
+                                        s.write_object_array(
+                                            "[Lorg.eclipse.mat.snapshot.model.Field;",
+                                            0,
+                                            0,
+                                            |_| {},
+                                        )
+                                    })),
                                 ),
                                 (
                                     "subClasses".into(),
-                                    FieldVal::ObjRef(Box::new(|s: &mut Ser| s.null())),
+                                    FieldVal::ObjRef(Box::new(|s: &mut Ser| {
+                                        s.write_array_list(0, vec![])
+                                    })),
                                 ),
                             ],
                         },
@@ -966,13 +992,15 @@ impl MatEmitter {
                 name: "org.eclipse.mat.collect.BitField".into(),
                 uid: uid::BIT_FIELD,
                 flags: SC_SERIALIZABLE,
-                fields: vec![f_int("size"), f_arr("words", "[I")],
+                // MAT's BitField (1.13 and 1.17) has a single `int[] bits`
+                // field; a `size`/`words` layout deserialized with `bits`
+                // null and failed every query that checks for arrays.
+                fields: vec![f_arr("bits", "[I")],
             };
             ser.write_class_desc_chain(&[bf_cd]);
         }
         let _bf_handle = ser.assign_handle_pub();
-        ser.i32(mat_n as i32); // size
-        // words: TC_ARRAY of int
+        // bits: TC_ARRAY of int (bit i = object i is an array)
         ser.write_int_array(&words);
 
         // Write stream to file.

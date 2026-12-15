@@ -184,6 +184,31 @@ fn mat_phase2_outputs_emitted() {
             "dump_.index must start with Java serialization magic 0xACED0005"
         );
         eprintln!("  .index: {} bytes, magic OK", bytes.len());
+
+        // MAT reopens this file with Java deserialization; these failed it.
+        let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        // `hprof.version` holds MAT's `Version` enum name (`Version.valueOf`).
+        assert!(
+            has(b"\x00\x04JDK6"),
+            "hprof.version must be the enum name JDK6"
+        );
+        assert!(
+            !has(b"JAVA PROFILE"),
+            "hprof.version must not be the HPROF header label"
+        );
+        // BitField's only serialized field is `int[] bits` (else MAT sees null).
+        assert!(has(b"\x00\x04bits"), "BitField must serialize `bits`");
+        assert!(!has(b"\x00\x05words"), "BitField has no `words` field");
+        // ClassImpl.staticFields / fields are empty arrays, not null (MAT
+        // 1.17 iterates staticFields when it reopens the snapshot).
+        assert!(
+            has(b"[Lorg.eclipse.mat.snapshot.model.Field;"),
+            "ClassImpl.staticFields must be an (empty) Field[]"
+        );
+        assert!(
+            has(b"[Lorg.eclipse.mat.snapshot.model.FieldDescriptor;"),
+            "ClassImpl.fields must be an (empty) FieldDescriptor[]"
+        );
     }
 
     // 2. .i2sv2.index: size must be a multiple of 12 (4-byte classId + 8-byte retained)
@@ -316,17 +341,43 @@ fn run_our_tool(hprof: &Path, out_dir: &Path, mat_bin: &Path) -> std::time::Dura
     );
 }
 
+/// Run MAT and wait at most `MAT_TIMEOUT_SECS` (default 600). MAT shows an
+/// error and keeps running instead of exiting when it fails to open a
+/// snapshot headless, which would otherwise stall the whole test run.
+fn mat_status(cmd: &mut Command, what: &str) -> std::process::ExitStatus {
+    let limit = std::env::var("MAT_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600u64);
+    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("spawn {what}: {e}"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(limit);
+    loop {
+        if let Some(st) = child.try_wait().expect("wait for MAT") {
+            return st;
+        }
+        if std::time::Instant::now() > deadline {
+            child.kill().ok();
+            child.wait().ok();
+            panic!(
+                "{what} did not finish within {limit} s (MAT likely hit an error; see its console log)"
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// Run Eclipse MAT cold-parse on `hprof` (which must be the only file in its dir,
 /// so MAT starts with no pre-existing index). Returns elapsed wall time.
 fn run_mat_cold(mat_bin: &Path, hprof: &Path, report_spec: &str) -> std::time::Duration {
     let t = std::time::Instant::now();
-    let status = Command::new(mat_bin)
-        .args(["-consolelog", "-nosplash", "-application"])
-        .arg("org.eclipse.mat.api.parse")
-        .arg(hprof)
-        .arg(report_spec)
-        .status()
-        .expect("spawn MAT cold");
+    let status = mat_status(
+        Command::new(mat_bin)
+            .args(["-consolelog", "-nosplash", "-application"])
+            .arg("org.eclipse.mat.api.parse")
+            .arg(hprof)
+            .arg(report_spec),
+        "MAT",
+    );
     let elapsed = t.elapsed();
     assert!(
         status.success(),
@@ -351,13 +402,14 @@ fn run_mat_warm(
             .and_then(|f| f.set_modified(std::time::SystemTime::now()));
     }
     let t = std::time::Instant::now();
-    let status = Command::new(mat_bin)
-        .args(["-consolelog", "-nosplash", "-application"])
-        .arg("org.eclipse.mat.api.parse")
-        .arg(hprof)
-        .arg(report_spec)
-        .status()
-        .expect("spawn MAT warm");
+    let status = mat_status(
+        Command::new(mat_bin)
+            .args(["-consolelog", "-nosplash", "-application"])
+            .arg("org.eclipse.mat.api.parse")
+            .arg(hprof)
+            .arg(report_spec),
+        "MAT",
+    );
     let elapsed = t.elapsed();
     assert!(
         status.success(),

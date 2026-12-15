@@ -6160,14 +6160,33 @@ fn run_once(
         let shallow_vec: Vec<u32> = shallow_c.restore()?;
         let mc = mm.mat_count();
 
-        // o2c: mat-id 0 (synthetic root) → class-id 0
+        // o2c must name a class in the `.index` class cache for every object:
+        // MAT loads an object's class with getObject(o2c[id]), and an id that
+        // is not a class (e.g. 0) recurses until the stack overflows when MAT
+        // reopens the dump. Mat-id 0 is MAT's synthetic system class loader,
+        // an instance of java.lang.ClassLoader; objects whose class object is
+        // missing fall back to java.lang.Object.
+        let class_mat = |name: &str| -> Option<i32> {
+            let slash = name.replace('.', "/");
+            g.class_names
+                .iter()
+                .position(|n| n == name || *n == slash)
+                .map(|row| mm.translate(inv[row]))
+                .filter(|&m| m > 0)
+        };
+        let object_cls = class_mat("java.lang.Object").unwrap_or(0);
+        let loader_cls = class_mat("java.lang.ClassLoader").unwrap_or(object_cls);
         let mut o2c_vals: Vec<i32> = Vec::with_capacity(mc);
-        o2c_vals.push(0i32);
+        o2c_vals.push(loader_cls);
         for &old_id in mm.sorted() {
             let row = class_idx_vec[old_id as usize];
             let class_obj_old = inv[row as usize]; // old dense class-object id (-1 = missing)
             let class_obj_mat = mm.translate(class_obj_old);
-            o2c_vals.push(if class_obj_mat >= 0 { class_obj_mat } else { 0 });
+            o2c_vals.push(if class_obj_mat > 0 {
+                class_obj_mat
+            } else {
+                object_cls
+            });
         }
         drop(class_idx_vec);
         m.emit_int_index("o2c", &o2c_vals)?;
