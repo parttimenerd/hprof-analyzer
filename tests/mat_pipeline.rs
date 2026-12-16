@@ -372,6 +372,55 @@ fn run_mat(mat_bin: &Path, hprof: &Path, report_spec: &str, log: &Path, what: &s
     run_mat_args(mat_bin, hprof, &[], report_spec, log, what)
 }
 
+/// The command that starts MAT. MAT's native Linux launcher intermittently
+/// hangs in GTK setup before the JVM even starts (seen on headless ssh
+/// sessions: only GTK/dbus/glycin threads), so when the Equinox launcher jar
+/// sits next to the binary, start it directly with a Java ≥ 21 and the
+/// `-vmargs` from `MemoryAnalyzer.ini`, exactly what the native launcher
+/// would run. Falls back to the binary (e.g. the macOS app layout).
+fn mat_command(mat_bin: &Path) -> Command {
+    let dir = mat_bin.parent().unwrap_or(Path::new("."));
+    let jar = std::fs::read_dir(dir.join("plugins")).ok().and_then(|rd| {
+        rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| {
+            let n = p.file_name().unwrap_or_default().to_string_lossy();
+            n.starts_with("org.eclipse.equinox.launcher_") && n.ends_with(".jar")
+        })
+    });
+    let java_major = |java: &Path| -> Option<u32> {
+        let out = Command::new(java).arg("-version").output().ok()?;
+        let text = String::from_utf8_lossy(&out.stderr);
+        let v = text.split('"').nth(1)?;
+        v.split(['.', '-', '+']).next()?.parse().ok()
+    };
+    let mut javas: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(j) = std::env::var_os("MAT_JAVA") {
+        javas.push(j.into());
+    }
+    if let Some(h) = std::env::var_os("JAVA_HOME") {
+        javas.push(Path::new(&h).join("bin/java"));
+    }
+    javas.push("java".into());
+    javas.push("/usr/bin/java".into());
+    let java = javas
+        .into_iter()
+        .find(|j| java_major(j).is_some_and(|m| m >= 21));
+    match (jar, java) {
+        (Some(jar), Some(java)) => {
+            let ini = std::fs::read_to_string(dir.join("MemoryAnalyzer.ini")).unwrap_or_default();
+            let vmargs = ini
+                .lines()
+                .skip_while(|l| l.trim() != "-vmargs")
+                .skip(1)
+                .map(str::trim)
+                .filter(|l| !l.is_empty());
+            let mut c = Command::new(java);
+            c.args(vmargs).arg("-jar").arg(jar);
+            c
+        }
+        _ => Command::new(mat_bin),
+    }
+}
+
 /// [`run_mat`] with extra MAT arguments before the report spec (e.g. `-command=…`).
 fn run_mat_args(
     mat_bin: &Path,
@@ -387,7 +436,7 @@ fn run_mat_args(
         .unwrap_or(600u64);
     let out = std::fs::File::create(log).expect("create MAT log");
     let err = out.try_clone().expect("clone MAT log handle");
-    let mut child = Command::new(mat_bin)
+    let mut child = mat_command(mat_bin)
         .args(["-consolelog", "-nosplash", "-application"])
         .arg("org.eclipse.mat.api.parse")
         .arg(hprof)
