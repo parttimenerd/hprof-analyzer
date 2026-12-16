@@ -494,3 +494,23 @@ fn bad_id_size_gives_malformed_hint() {
         "missing malformed-record hint for bad id_size, got: {err}"
     );
 }
+
+/// `--help` documents the "dump still being written" behaviour watcher
+/// scripts rely on: the two environment variables and exit code 75.
+#[test]
+fn help_documents_dump_wait_and_exit_codes() {
+    let out = Command::new(BIN).arg("--help").output().unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        "HPROF_DUMP_STABLE_QUIET_MS",
+        "HPROF_DUMP_STABLE_MAX_MS",
+        "EXIT CODES",
+        "75  the dump was still being written",
+    ] {
+        assert!(
+            help.contains(needle),
+            "--help is missing {needle:?}:\n{help}"
+        );
+    }
+}

@@ -80,20 +80,27 @@ To get a complete dump, ensure the JVM finishes writing before you copy the file
 
 The analyzer reads a dump several times, once per pass. A large dump takes minutes to write (`jcmd GC.heap_dump`, `-XX:+HeapDumpOnOutOfMemoryError`), and the JVM writes it under its final file name from the start. A script or watcher that picks up `*.hprof` / `*.hprof.gz` files as soon as they appear can therefore start on a file that is still growing. Each later pass then sees more data than the one before, and the results don't add up. In v0.3.5 and earlier this showed up as a crash (`index out of bounds: the len is N but the index is N` in `chunkvec.rs`) or as a hang at 100% CPU.
 
-The analyzer now detects this. It records the file's size and modification time when it first opens the dump, compares them on every later pass and once more at the end, and if they changed:
+The analyzer now detects this. It records the file's size, modification time and identity (device + inode) when it first opens the dump, compares them on every later pass and once more at the end, and if they changed:
 
 1. it prints a warning (`[warn] heap dump changed while it was being analyzed …`);
 2. it waits until the file has not changed for 10 seconds;
-3. it restarts the analysis from scratch on the finished file. With the disk cache (`heap …`, MCP `load_dump`), the partial cache is deleted first.
+3. it restarts the analysis from scratch on the finished file. With the disk cache (`heap …`, MCP `load_dump`), the partial cache of the discarded attempt is deleted first.
 
-**Limit:** only changes that happen *while* the analysis runs can be detected. A dump that is incomplete but not changing at that moment (e.g. a writer that paused, or a very small dump analyzed between two writes) can't be told apart from a genuinely truncated dump. Such a report is flagged `truncated_input: true`; it is never presented as complete.
+It also waits, instead of failing or reporting a partial dump, when the file was modified moments ago (within the 10-second quiet period) and
 
-A dump that never changes takes none of these steps; the only cost is one file-metadata read per pass. The analyzer gives up with the error above after 3 restarts, or if the file is still changing after 60 minutes.
+- it is still **empty** or has no HPROF header yet (the JVM creates the file, then flushes the first block seconds later), or
+- it **ends early**: no end-of-dump record. A JDK writes `.hprof.gz` as many independent gzip members, so a dump cut between two members is a valid, shorter gzip stream; only the missing end record shows it is unfinished.
+
+A file **replaced** by a rename while it is being read (same size and time, different inode) counts as a change too.
+
+**Limit:** a dump that is incomplete and has not changed for longer than the quiet period (e.g. a writer that stalled) can't be told apart from a genuinely truncated dump. Such a report is flagged `truncated_input: true`; it is never presented as complete.
+
+A dump that never changes takes none of these steps; the only cost is one file-metadata read per pass. The analyzer keeps waiting and restarting until the file settles, for at most 60 minutes (`HPROF_DUMP_STABLE_MAX_MS`); if it is still changing then, it gives up with the error above and **exit code 75** (`EX_TEMPFAIL`, "try again later"). Other errors exit with 1, so a watcher script can retry on 75 and report anything else.
 
 | Environment variable | Default | Meaning |
 |---|---|---|
-| `HPROF_DUMP_STABLE_QUIET_MS` | `10000` | How long the file must stay unchanged before the analysis restarts |
-| `HPROF_DUMP_STABLE_MAX_MS` | `3600000` | Give up if the file is still changing after this long |
+| `HPROF_DUMP_STABLE_QUIET_MS` | `10000` | How long the file must stay unchanged before the analysis (re)starts; also how recent a modification counts as "still being written" |
+| `HPROF_DUMP_STABLE_MAX_MS` | `3600000` | Give up (exit code 75) if the file is still changing after this long |
 
 **Better:** start the analysis only after the dump is complete, for example after the JVM logs `Heap dump file created [... bytes in ... secs]` or after `jcmd` returns. Or write the dump to a temporary name and rename it when it's done; a rename is atomic, so a watcher never sees a half-written file.
 

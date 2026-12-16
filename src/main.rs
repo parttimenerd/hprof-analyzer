@@ -101,7 +101,17 @@ use clap_complete::Shell;
         gotcha are documented in docs/OQL.md.\n\n\
         Install zsh completions:\n  \
         hprof-analyzer completions zsh > \"${fpath[1]}/_hprof-analyzer\"\n  \
-        Then start a new shell (or run: exec zsh) for completions to take effect.",
+        Then start a new shell (or run: exec zsh) for completions to take effect.\n\n\
+        DUMPS STILL BEING WRITTEN:\n  \
+        A dump that changes during the analysis (or was modified moments ago and\n  \
+        is empty or ends early) is waited for until it has not changed for\n  \
+        HPROF_DUMP_STABLE_QUIET_MS (default 10000), then analyzed again; after\n  \
+        HPROF_DUMP_STABLE_MAX_MS (default 3600000) of changes it gives up.\n\n\
+        EXIT CODES:\n  \
+        0   success\n  \
+        1   error (invalid or unreadable dump, write failure, …)\n  \
+        2   invalid command-line arguments\n  \
+        75  the dump was still being written when the wait gave up (retry later)",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
