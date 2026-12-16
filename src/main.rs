@@ -38,6 +38,8 @@ mod serve;
 use hprof_analyzer::source;
 use hprof_analyzer::sweep;
 use hprof_analyzer::trace;
+#[allow(unused_imports)] // used by the `mat` module (crate::types)
+use hprof_analyzer::types;
 use hprof_analyzer::unreachable_retained;
 mod update;
 use hprof_analyzer::vbyte;
@@ -6040,13 +6042,50 @@ fn run_once(
         } else {
             None
         };
+    // MAT: object → class (o2c, mat ids) and class → its reachable instances.
+    // MAT finds a class's instances (ClassImpl.getObjectIds) as a run at the
+    // start of the class object's inbound list, addressed by the class's
+    // cacheEntry {start, count}; the inbound lists below put them there.
+    let mat_o2c: Option<Vec<i32>> = if mat.is_some() {
+        let mm = mat_map.as_ref().expect("mat_map built with mat");
+        let inv = mat_inv.as_ref().expect("mat_inv built when mat present");
+        let class_idx_vec: Vec<u32> = class_idx_c.restore()?;
+        Some(mat::object_classes(mm, inv, &class_idx_vec, &g.class_names))
+    } else {
+        None
+    };
+    let mat_c2o: Option<(Vec<u32>, Vec<i32>)> = mat_o2c.as_ref().map(|o2c| {
+        // CSR over class mat ids: off[c]..off[c+1] are c's instances, sorted.
+        let mut off = vec![0u32; o2c.len() + 1];
+        for &c in o2c {
+            off[c as usize + 1] += 1;
+        }
+        for i in 0..o2c.len() {
+            off[i + 1] += off[i];
+        }
+        let mut next = off.clone();
+        let mut ids = vec![0i32; o2c.len()];
+        for (id, &c) in o2c.iter().enumerate() {
+            ids[next[c as usize] as usize] = id as i32;
+            next[c as usize] += 1;
+        }
+        (off, ids)
+    });
+    // class mat id → (start in the inbound body, instance count)
+    let mut mat_cache_entries: std::collections::HashMap<i32, (i32, i32)> =
+        std::collections::HashMap::new();
     // MAT: emit `inbound` IntArray1N in MAT id order. Decode each object's
     // referrers on demand from inb_data using the block-offset table.
     if let Some(ref m) = mat {
         let mm = mat_map.as_ref().expect("mat_map built with mat");
         if let Some((dfn, inb_pre_off, vertex)) = mat_inb_ctx.as_ref() {
+            let o2c = mat_o2c.as_deref().expect("o2c computed with mat");
+            let (c2o_off, c2o_ids) = mat_c2o.as_ref().expect("c2o computed with mat");
+            let mut body_len: u64 = 0;
+            let cache_entries = &mut mat_cache_entries;
             let iter = std::iter::once(Vec::new()) // entry 0 = synthetic root
-                .chain(mm.sorted().iter().map(|&old_id| {
+                .chain(mm.sorted().iter().enumerate().map(|(idx, &old_id)| {
+                    let mat_id = idx + 1;
                     let pre = dfn[old_id as usize] as usize;
                     // Seek to block start, then skip (pre % INB_BLOCK_MAT) entries.
                     let block_start = pre - (pre % INB_BLOCK_MAT);
@@ -6076,6 +6115,18 @@ fn run_once(
                         }
                     }
                     e.sort_unstable();
+                    // A class object's list starts with its instances (MAT's
+                    // object → class reference), then its other referrers.
+                    let inst = &c2o_ids[c2o_off[mat_id] as usize..c2o_off[mat_id + 1] as usize];
+                    if !inst.is_empty() {
+                        e.retain(|&r| o2c[r as usize] as usize != mat_id);
+                        let mut list = Vec::with_capacity(inst.len() + e.len());
+                        list.extend_from_slice(inst);
+                        list.extend_from_slice(&e);
+                        e = list;
+                        cache_entries.insert(mat_id as i32, (body_len as i32, inst.len() as i32));
+                    }
+                    body_len += e.len() as u64;
                     e
                 }));
             m.emit_inbound_iter(iter)?;
@@ -6083,6 +6134,10 @@ fn run_once(
         }
     }
     drop(mat_inb_ctx);
+    drop(mat_c2o);
+    if let Some(meta) = mat_class_meta.as_mut() {
+        meta.cache_entries = std::mem::take(&mut mat_cache_entries);
+    }
     // Restore g.idom from compressed blob (it was compressed before emit_outbound
     // to save ~1.3 GB of RSS during the outbound + inbound emission window).
     if let Some(c) = mat_idom_c {
@@ -6175,40 +6230,11 @@ fn run_once(
     // phase (restoring a compressed blob is idempotent and cheap).
     if let Some(ref m) = mat {
         let mm = mat_map.as_ref().expect("mat_map built with mat");
-        let inv = mat_inv.as_ref().expect("mat_inv built when mat present");
-        let class_idx_vec: Vec<u32> = class_idx_c.restore()?;
         let shallow_vec: Vec<u32> = shallow_c.restore()?;
         let mc = mm.mat_count();
 
-        // o2c must name a class in the `.index` class cache for every object:
-        // MAT loads an object's class with getObject(o2c[id]), and an id that
-        // is not a class (e.g. 0) recurses until the stack overflows when MAT
-        // reopens the dump. Mat-id 0 is MAT's synthetic system class loader,
-        // an instance of java.lang.ClassLoader; objects whose class object is
-        // missing fall back to java.lang.Object.
-        let class_mat = |name: &str| -> Option<i32> {
-            let slash = name.replace('.', "/");
-            g.class_names
-                .iter()
-                .position(|n| n == name || *n == slash)
-                .map(|row| mm.translate(inv[row]))
-                .filter(|&m| m > 0)
-        };
-        let object_cls = class_mat("java.lang.Object").unwrap_or(0);
-        let loader_cls = class_mat("java.lang.ClassLoader").unwrap_or(object_cls);
-        let mut o2c_vals: Vec<i32> = Vec::with_capacity(mc);
-        o2c_vals.push(loader_cls);
-        for &old_id in mm.sorted() {
-            let row = class_idx_vec[old_id as usize];
-            let class_obj_old = inv[row as usize]; // old dense class-object id (-1 = missing)
-            let class_obj_mat = mm.translate(class_obj_old);
-            o2c_vals.push(if class_obj_mat > 0 {
-                class_obj_mat
-            } else {
-                object_cls
-            });
-        }
-        drop(class_idx_vec);
+        // Computed before the inbound index, which needed it too.
+        let o2c_vals = mat_o2c.expect("o2c computed with mat");
         m.emit_int_index("o2c", &o2c_vals)?;
         drop(o2c_vals);
 

@@ -369,6 +369,18 @@ fn run_our_tool(hprof: &Path, out_dir: &Path, mat_bin: &Path) -> std::time::Dura
 /// instead of exiting when it fails to open a snapshot headless, which would
 /// otherwise stall the whole test run.
 fn run_mat(mat_bin: &Path, hprof: &Path, report_spec: &str, log: &Path, what: &str) {
+    run_mat_args(mat_bin, hprof, &[], report_spec, log, what)
+}
+
+/// [`run_mat`] with extra MAT arguments before the report spec (e.g. `-command=…`).
+fn run_mat_args(
+    mat_bin: &Path,
+    hprof: &Path,
+    extra: &[&str],
+    report_spec: &str,
+    log: &Path,
+    what: &str,
+) {
     let limit = std::env::var("MAT_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -379,6 +391,7 @@ fn run_mat(mat_bin: &Path, hprof: &Path, report_spec: &str, log: &Path, what: &s
         .args(["-consolelog", "-nosplash", "-application"])
         .arg("org.eclipse.mat.api.parse")
         .arg(hprof)
+        .args(extra)
         .arg(report_spec)
         .stdout(out)
         .stderr(err)
@@ -457,6 +470,45 @@ fn run_mat_warm(
         log.display()
     );
     elapsed
+}
+
+/// Run an OQL query in MAT on the already-indexed `hprof` and return the
+/// result page's text (tags stripped). MAT writes `<stem>_Query.zip`.
+fn run_mat_oql(mat_bin: &Path, hprof: &Path, oql: &str) -> String {
+    let zip_path = hprof.with_file_name(format!(
+        "{}_Query.zip",
+        hprof.file_stem().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_file(&zip_path);
+    let log = hprof.with_extension("mat-query.log");
+    let command = format!("-command=oql \"{oql}\"");
+    run_mat_args(
+        mat_bin,
+        hprof,
+        &[command.as_str()],
+        "org.eclipse.mat.api:query",
+        &log,
+        "MAT OQL query",
+    );
+    let f = std::fs::File::open(&zip_path).expect("MAT query result zip");
+    let mut z = zip::ZipArchive::new(f).expect("read MAT query zip");
+    let mut html = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("index.html").expect("index.html"), &mut html)
+        .expect("read index.html");
+    let mut text = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Kinds that must be byte-identical to MAT's own output.
@@ -691,6 +743,19 @@ fn mat_multi_fixture_equivalence() {
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
         let warm_elapsed = run_mat_warm(&mat_bin, &hprof_in_mat, &mat_dir, report_spec);
+        // MAT finds a class's instances through ClassImpl.cacheEntry (a run at
+        // the start of the class's inbound list) and reads their fields with
+        // our field descriptors; without them OQL found no instances at all.
+        let rows = run_mat_oql(
+            &mat_bin,
+            &hprof_in_mat,
+            "SELECT t.name FROM java.lang.Thread t",
+        );
+        assert!(
+            !rows.contains("did not yield any result") && rows.contains("java.lang.String [id="),
+            "{stem}: MAT OQL over java.lang.Thread found no instances with our cache files: {}",
+            &rows[..rows.len().min(400)]
+        );
         eprintln!("  MAT warm (ours): {:.2}s", warm_elapsed.as_secs_f64());
 
         speedup_results.push((stem.to_string(), cold_elapsed, warm_elapsed));

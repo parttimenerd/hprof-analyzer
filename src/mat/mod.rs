@@ -33,6 +33,16 @@ pub struct MatClassMeta {
     pub addr_to_mat: HashMap<u64, i32>,
     /// Class loaders: (mat id, address, old dense id), sorted by mat id.
     pub loaders: Vec<(i32, u64, u32)>,
+    /// Class address → its declared instance fields (name, HPROF type code),
+    /// in HPROF order. MAT reads instance field values from the dump itself
+    /// using these descriptors; without them objects show no fields.
+    pub fields_by_class: HashMap<u64, Vec<(String, u8)>>,
+    /// Class address → its static fields (name, HPROF type code, raw value).
+    pub statics_by_class: HashMap<u64, Vec<(String, u8, u64)>>,
+    /// Class mat id → (start of its instance run in the inbound body,
+    /// reachable instance count): MAT's `ClassImpl.cacheEntry`, filled while
+    /// the inbound index is written.
+    pub cache_entries: HashMap<i32, (i32, i32)>,
     /// HPROF base timestamp in milliseconds since Unix epoch (from header)
     pub timestamp_ms: u64,
     /// HPROF total file size in bytes
@@ -51,6 +61,28 @@ impl MatClassMeta {
             .iter()
             .map(|(&addr, ci)| (addr, (ci.super_id, ci.loader_id, ci.instance_size)))
             .collect();
+        let name = |id: u64| p1.strings.get(&id).cloned().unwrap_or_default();
+        let fields_by_class = p1
+            .class_map
+            .iter()
+            .filter(|(_, ci)| !ci.fields.is_empty())
+            .map(|(&addr, ci)| {
+                let f = ci
+                    .fields
+                    .iter()
+                    .map(|&(nid, t)| (name(nid), hprof_type_code(t)))
+                    .collect();
+                (addr, f)
+            })
+            .collect();
+        let statics_by_class = p1
+            .class_statics
+            .iter()
+            .map(|(&addr, v)| {
+                let f = v.iter().map(|&(nid, t, raw)| (name(nid), t, raw)).collect();
+                (addr, f)
+            })
+            .collect();
         MatClassMeta {
             class_info,
             gc_root_addrs: p1.gc_root_addrs.clone(),
@@ -63,6 +95,9 @@ impl MatClassMeta {
             file_size: p1.file_size,
             format: p1.format.clone(),
             id_size: p1.id_size,
+            fields_by_class,
+            statics_by_class,
+            cache_entries: HashMap::new(),
         }
     }
 
@@ -143,6 +178,149 @@ fn mat_root_type(tag: u8) -> i32 {
         0x07 => 32,  // ROOT_MONITOR_USED → BUSY_MONITOR
         0x08 => 256, // ROOT_THREAD_OBJ   → THREAD_OBJ
         _ => 1,      // ROOT_UNKNOWN and vendor tags → UNKNOWN
+    }
+}
+
+/// MAT's object → class mapping (`o2c`, in mat ids) for every MAT object.
+/// It must name a class in the `.index` class cache for every object: MAT
+/// loads an object's class with getObject(o2c[id]), and an id that is not a
+/// class (e.g. 0) recursed until the stack overflowed when MAT reopened the
+/// dump. Mat-id 0 is MAT's synthetic system class loader, an instance of
+/// java.lang.ClassLoader; objects whose class object is missing fall back to
+/// java.lang.Object.
+pub fn object_classes(
+    mm: &MatIdMap,
+    inv: &[i32],
+    class_idx: &[u32],
+    class_names: &[String],
+) -> Vec<i32> {
+    let class_mat = |name: &str| -> Option<i32> {
+        let slash = name.replace('.', "/");
+        class_names
+            .iter()
+            .position(|n| n == name || *n == slash)
+            .map(|row| mm.translate(inv[row]))
+            .filter(|&m| m > 0)
+    };
+    let object_cls = class_mat("java.lang.Object").unwrap_or(0);
+    let loader_cls = class_mat("java.lang.ClassLoader").unwrap_or(object_cls);
+    let mut o2c: Vec<i32> = Vec::with_capacity(mm.mat_count());
+    o2c.push(loader_cls);
+    for &old_id in mm.sorted() {
+        let row = class_idx[old_id as usize];
+        let class_obj_mat = mm.translate(inv[row as usize]);
+        o2c.push(if class_obj_mat > 0 {
+            class_obj_mat
+        } else {
+            object_cls
+        });
+    }
+    o2c
+}
+
+/// HPROF basic type code of a field type (MAT's `IObject.Type` uses the same
+/// numbers).
+fn hprof_type_code(t: crate::types::HprofType) -> u8 {
+    use crate::types::HprofType as T;
+    match t {
+        T::Object => 2,
+        T::Boolean => 4,
+        T::Char => 5,
+        T::Float => 6,
+        T::Double => 7,
+        T::Byte => 8,
+        T::Short => 9,
+        T::Int => 10,
+        T::Long => 11,
+    }
+}
+
+/// `ClassImpl.fields`: the class's declared instance fields as MAT
+/// `FieldDescriptor[]` (MAT reads the values from the dump with these).
+fn write_field_descriptors(s: &mut serial::Ser, fields: &[(String, u8)]) {
+    use serial::*;
+    let chain = vec![field_descriptor_desc()];
+    s.write_object_array(
+        "[Lorg.eclipse.mat.snapshot.model.FieldDescriptor;",
+        uid::FIELD_DESCRIPTOR_ARRAY,
+        fields.len() as i32,
+        |s| {
+            for (name, ty) in fields {
+                let name = name.clone();
+                s.write_object(
+                    &chain,
+                    vec![LayerData {
+                        fields: chain[0].fields.clone(),
+                        values: vec![
+                            ("type".into(), FieldVal::Int(*ty as i32)),
+                            (
+                                "name".into(),
+                                FieldVal::ObjRef(Box::new(move |s: &mut Ser| s.string(&name))),
+                            ),
+                        ],
+                    }],
+                );
+            }
+        },
+    );
+}
+
+/// `ClassImpl.staticFields`: MAT `Field[]` with the values MAT's parser
+/// stores (boxed primitives, `ObjectReference`s).
+fn write_static_fields(s: &mut serial::Ser, fields: &[(String, u8, u64)]) {
+    use serial::*;
+    let chain = vec![
+        ClassDesc {
+            name: "org.eclipse.mat.snapshot.model.Field".into(),
+            uid: uid::FIELD,
+            flags: SC_SERIALIZABLE,
+            fields: vec![f_obj("value", "Ljava/lang/Object;")],
+        },
+        field_descriptor_desc(),
+    ];
+    s.write_object_array(
+        "[Lorg.eclipse.mat.snapshot.model.Field;",
+        uid::FIELD_ARRAY,
+        fields.len() as i32,
+        |s| {
+            for (name, ty, raw) in fields {
+                let (name, ty, raw) = (name.clone(), *ty, *raw);
+                s.write_object(
+                    &chain,
+                    vec![
+                        LayerData {
+                            fields: chain[0].fields.clone(),
+                            values: vec![(
+                                "value".into(),
+                                FieldVal::ObjRef(Box::new(move |s: &mut Ser| {
+                                    s.write_static_value(ty, raw)
+                                })),
+                            )],
+                        },
+                        LayerData {
+                            fields: chain[1].fields.clone(),
+                            values: vec![
+                                ("type".into(), FieldVal::Int(ty as i32)),
+                                (
+                                    "name".into(),
+                                    FieldVal::ObjRef(Box::new(move |s: &mut Ser| s.string(&name))),
+                                ),
+                            ],
+                        },
+                    ],
+                );
+            }
+        },
+    );
+}
+
+fn field_descriptor_desc() -> serial::ClassDesc {
+    use serial::*;
+    ClassDesc {
+        name: "org.eclipse.mat.snapshot.model.FieldDescriptor".into(),
+        uid: uid::FIELD_DESCRIPTOR,
+        flags: SC_SERIALIZABLE,
+        fields: vec![f_int("type"), f_obj("name", "Ljava/lang/String;")],
     }
 }
 
@@ -975,7 +1153,14 @@ impl MatEmitter {
                 // MAT uses -1 for "no superclass" (java.lang.Object, primitives).
                 let super_mat_id = meta.addr_to_mat.get(&super_addr).copied().unwrap_or(-1);
                 let is_array = name.starts_with('[');
-                let inst_count_val = instance_count[row];
+                // MAT's instance list: where the class's instances start in
+                // the inbound body, and how many (reachable) there are.
+                let cache_entry = meta.cache_entries.get(&mat_id).copied();
+                let inst_count_val = if meta.cache_entries.is_empty() {
+                    instance_count[row] // no inbound index written: all instances
+                } else {
+                    cache_entry.map(|e| e.1).unwrap_or(0) // reachable only, as MAT counts
+                };
                 let used_heap_val = used_heap[row];
                 let total_size = used_heap_val; // approximate: same as shallow sum
 
@@ -984,6 +1169,12 @@ impl MatEmitter {
                 // `int[]`), not JVM-internal (`java/lang/Thread`, `[I`); with the
                 // internal form its queries could not find java.lang.Thread etc.
                 let name_clone = crate::report::pretty_class_name(name);
+                let inst_fields = meta.fields_by_class.get(&addr).cloned().unwrap_or_default();
+                let static_fields = meta
+                    .statics_by_class
+                    .get(&addr)
+                    .cloned()
+                    .unwrap_or_default();
                 s.write_object_keyed(
                     &class_impl_chain,
                     vec![
@@ -1026,20 +1217,22 @@ impl MatEmitter {
                                 ),
                                 (
                                     "cacheEntry".into(),
-                                    FieldVal::ObjRef(Box::new(|s: &mut Ser| s.null())),
+                                    FieldVal::ObjRef(Box::new(
+                                        move |s: &mut Ser| match cache_entry {
+                                            Some((start, count)) => {
+                                                s.write_int_array(&[start, count])
+                                            }
+                                            None => s.null(),
+                                        },
+                                    )),
                                 ),
                                 // Empty arrays/list, not null: MAT 1.17's
                                 // ClassImpl.setSnapshot iterates staticFields
                                 // (NPE on null), and subClasses is appended to.
                                 (
                                     "fields".into(),
-                                    FieldVal::ObjRef(Box::new(|s: &mut Ser| {
-                                        s.write_object_array(
-                                            "[Lorg.eclipse.mat.snapshot.model.FieldDescriptor;",
-                                            0,
-                                            0,
-                                            |_| {},
-                                        )
+                                    FieldVal::ObjRef(Box::new(move |s: &mut Ser| {
+                                        write_field_descriptors(s, &inst_fields)
                                     })),
                                 ),
                                 (
@@ -1050,13 +1243,8 @@ impl MatEmitter {
                                 ),
                                 (
                                     "staticFields".into(),
-                                    FieldVal::ObjRef(Box::new(|s: &mut Ser| {
-                                        s.write_object_array(
-                                            "[Lorg.eclipse.mat.snapshot.model.Field;",
-                                            0,
-                                            0,
-                                            |_| {},
-                                        )
+                                    FieldVal::ObjRef(Box::new(move |s: &mut Ser| {
+                                        write_static_fields(s, &static_fields)
                                     })),
                                 ),
                                 (
@@ -2070,11 +2258,81 @@ mod tests {
             class_addr_by_old: HashMap::new(),
             addr_to_mat: HashMap::new(),
             loaders: Vec::new(),
+            fields_by_class: HashMap::new(),
+            statics_by_class: HashMap::new(),
+            cache_entries: HashMap::new(),
             timestamp_ms: 1_700_000_000_000,
             file_size: 4096,
             format: "JAVA PROFILE 1.0.2".to_string(),
             id_size: 8,
         }
+    }
+
+    #[test]
+    fn hprof_type_code_matches_hprof_basic_types() {
+        use crate::types::HprofType;
+        for code in [2u8, 4, 5, 6, 7, 8, 9, 10, 11] {
+            let t = HprofType::from_code(code).unwrap();
+            assert_eq!(hprof_type_code(t), code);
+        }
+    }
+
+    /// Class records carry the declared instance fields (so MAT can show an
+    /// object's field values) and the static fields with MAT's value types:
+    /// boxed primitives, ObjectReference for a non-null reference, null else.
+    #[test]
+    fn emit_dot_index_writes_field_descriptors_and_static_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = MatEmitter::new(tmp.path(), "dump_", None).unwrap();
+        // Object 0 is the class object of row 0 (java/lang/Thread).
+        let addrs = [0x10u64, 0x20, 0x30];
+        let idom = vec![3u32, 3, 3, 3];
+        let mm = MatIdMap::build(3, &idom, |i| addrs[i]);
+        let mut meta = test_meta(&[]);
+        meta.class_info.insert(0x10, (0, 0, 16));
+        meta.class_addr_by_old.insert(0, 0x10);
+        meta.fields_by_class.insert(
+            0x10,
+            vec![("name".to_string(), 2), ("priority".to_string(), 10)],
+        );
+        meta.statics_by_class.insert(
+            0x10,
+            vec![
+                ("threadInitNumber".to_string(), 10, 7),
+                ("EMPTY".to_string(), 2, 0x30),
+                ("NONE".to_string(), 2, 0),
+            ],
+        );
+        e.emit_dot_index(
+            &meta,
+            &["java/lang/Thread".to_string()],
+            &[0],
+            &HashMap::new(),
+            &[0],
+            &mm,
+            3,
+            &[16, 16, 16],
+            &[0, 0, 0],
+        )
+        .unwrap();
+        let b = std::fs::read(tmp.path().join("dump_.index")).unwrap();
+        let has = |needle: &[u8]| b.windows(needle.len()).any(|w| w == needle);
+        // Java class name, not the JVM-internal one.
+        assert!(has(b"java.lang.Thread"));
+        assert!(!has(b"java/lang/Thread"));
+        assert!(has(b"org.eclipse.mat.snapshot.model.FieldDescriptor"));
+        assert!(has(b"org.eclipse.mat.snapshot.model.Field"));
+        for name in ["name", "priority", "threadInitNumber", "EMPTY", "NONE"] {
+            let mut s = (name.len() as u16).to_be_bytes().to_vec();
+            s.extend_from_slice(name.as_bytes());
+            assert!(has(&s), "field name {name} missing");
+        }
+        // int static boxed as Integer holding 7; the reference as an
+        // ObjectReference to 0x30.
+        assert!(has(b"java.lang.Integer"));
+        assert!(has(&7i32.to_be_bytes()));
+        assert!(has(b"org.eclipse.mat.snapshot.model.ObjectReference"));
+        assert!(has(&0x30i64.to_be_bytes()));
     }
 
     #[test]

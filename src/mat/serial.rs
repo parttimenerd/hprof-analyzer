@@ -59,6 +59,16 @@ pub mod uid {
     pub const BOOLEAN: i64 = -3665804199014368530;
     pub const LONG: i64 = 4290774380558885855;
     pub const NUMBER: i64 = -8742448824652078965;
+    // Verified with the JDK's `serialver`.
+    pub const CHARACTER: i64 = 3786198910865385080;
+    pub const BYTE: i64 = -7183698231559129828;
+    pub const SHORT: i64 = 7515723908773894738;
+    pub const INTEGER: i64 = 1360826667806852920;
+    pub const FLOAT: i64 = -2671257302660747028;
+    pub const DOUBLE: i64 = -9172774392245257468;
+    pub const FIELD_DESCRIPTOR: i64 = 2;
+    pub const FIELD: i64 = 2;
+    pub const OBJECT_REFERENCE: i64 = 1;
 }
 
 /// Java field type tags (single-char typecode as first byte of a field descriptor).
@@ -68,6 +78,10 @@ pub enum FieldType {
     Long,
     Float,
     Boolean,
+    Byte,
+    Short,
+    Char,
+    Double,
     /// Object field: typecode 'L' + a TC_STRING naming the JVM type signature, e.g. "Ljava/lang/String;"
     Object(String),
     /// Array field: typecode '[' + a TC_STRING naming the array signature, e.g. "[I"
@@ -81,6 +95,10 @@ impl FieldType {
             FieldType::Long => b'J',
             FieldType::Float => b'F',
             FieldType::Boolean => b'Z',
+            FieldType::Byte => b'B',
+            FieldType::Short => b'S',
+            FieldType::Char => b'C',
+            FieldType::Double => b'D',
             FieldType::Object(_) => b'L',
             FieldType::Array(_) => b'[',
         }
@@ -584,6 +602,83 @@ impl Ser {
         self.i64(v);
     }
 
+    /// Write a static field's value the way MAT's parser stores it: a boxed
+    /// java.lang wrapper for a primitive (HPROF basic type `hprof_type`,
+    /// `raw` = the value's big-endian bits), an `ObjectReference` for a
+    /// non-null object reference, `null` otherwise.
+    pub fn write_static_value(&mut self, hprof_type: u8, raw: u64) {
+        let (name, suid, ty, number): (&str, i64, FieldType, bool) = match hprof_type {
+            2 => {
+                if raw == 0 {
+                    self.null();
+                } else {
+                    self.write_object_reference(raw);
+                }
+                return;
+            }
+            4 => ("java.lang.Boolean", uid::BOOLEAN, FieldType::Boolean, false),
+            5 => (
+                "java.lang.Character",
+                uid::CHARACTER,
+                FieldType::Char,
+                false,
+            ),
+            6 => ("java.lang.Float", uid::FLOAT, FieldType::Float, true),
+            7 => ("java.lang.Double", uid::DOUBLE, FieldType::Double, true),
+            8 => ("java.lang.Byte", uid::BYTE, FieldType::Byte, true),
+            9 => ("java.lang.Short", uid::SHORT, FieldType::Short, true),
+            10 => ("java.lang.Integer", uid::INTEGER, FieldType::Int, true),
+            11 => ("java.lang.Long", uid::LONG, FieldType::Long, true),
+            _ => {
+                self.null();
+                return;
+            }
+        };
+        self.u8(TC_OBJECT);
+        let mut chain = vec![ClassDesc {
+            name: name.into(),
+            uid: suid,
+            flags: SC_SERIALIZABLE,
+            fields: vec![FieldDesc {
+                name: "value".into(),
+                ty,
+            }],
+        }];
+        if number {
+            chain.push(ClassDesc {
+                name: "java.lang.Number".into(),
+                uid: uid::NUMBER,
+                flags: SC_SERIALIZABLE,
+                fields: vec![],
+            });
+        }
+        self.write_class_desc_chain(&chain);
+        let _handle = self.assign_handle();
+        // Superclass values first: Number has none, then the value itself.
+        match hprof_type {
+            4 => self.u8((raw != 0) as u8),
+            8 => self.u8(raw as u8),
+            5 | 9 => self.u16(raw as u16),
+            6 | 10 => self.i32(raw as u32 as i32),
+            _ => self.i64(raw as i64), // 7 (double bits), 11
+        }
+    }
+
+    /// Write an `org.eclipse.mat.snapshot.model.ObjectReference` (its
+    /// `snapshot` field is transient; only `address` is serialized).
+    pub fn write_object_reference(&mut self, address: u64) {
+        self.u8(TC_OBJECT);
+        let cd = ClassDesc {
+            name: "org.eclipse.mat.snapshot.model.ObjectReference".into(),
+            uid: uid::OBJECT_REFERENCE,
+            flags: SC_SERIALIZABLE,
+            fields: vec![f_long("address")],
+        };
+        self.write_class_desc_chain(&[cd]);
+        let _handle = self.assign_handle();
+        self.i64(address as i64);
+    }
+
     /// Write a java.util.ArrayList. Custom writeObject: defaultWriteObject writes `size:I`, then
     /// block-data `capacity:int`, then each element via writeObject in list order.
     /// `capacity` is the backing-array length MAT emits (for `new ArrayList<>(collection)` it equals size).
@@ -779,6 +874,61 @@ impl MatIntMap {
 
 #[cfg(test)]
 mod tests {
+
+    fn static_bytes(ty: u8, raw: u64) -> Vec<u8> {
+        let mut s = Ser::new();
+        let start = s.buf.len();
+        s.write_static_value(ty, raw);
+        s.buf[start..].to_vec()
+    }
+
+    fn contains(b: &[u8], needle: &[u8]) -> bool {
+        b.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// Static values are written as MAT's parser stores them: boxed java.lang
+    /// wrappers (Number subclasses carry the Number superclass), an
+    /// ObjectReference for a non-null object, TC_NULL for a null object.
+    #[test]
+    fn static_values_use_boxed_wrappers_and_object_references() {
+        let cases: [(u8, u64, &str, bool, &[u8]); 8] = [
+            (4, 1, "java.lang.Boolean", false, &[1]),
+            (5, 0x41, "java.lang.Character", false, &[0x00, 0x41]),
+            (6, 0x3f80_0000, "java.lang.Float", true, &[0x3f, 0x80, 0, 0]),
+            (
+                7,
+                0x4000_0000_0000_0000,
+                "java.lang.Double",
+                true,
+                &[0x40, 0, 0, 0, 0, 0, 0, 0],
+            ),
+            (8, 0xfe, "java.lang.Byte", true, &[0xfe]),
+            (9, 0xfffe, "java.lang.Short", true, &[0xff, 0xfe]),
+            (10, 7, "java.lang.Integer", true, &[0, 0, 0, 7]),
+            (11, 9, "java.lang.Long", true, &[0, 0, 0, 0, 0, 0, 0, 9]),
+        ];
+        for (ty, raw, class, number, tail) in cases {
+            let b = static_bytes(ty, raw);
+            assert_eq!(b[0], TC_OBJECT, "{class}");
+            assert!(contains(&b, class.as_bytes()), "{class}");
+            assert_eq!(contains(&b, b"java.lang.Number"), number, "{class}");
+            assert!(
+                b.ends_with(tail),
+                "{class}: value bytes {:02x?}",
+                &b[b.len() - tail.len()..]
+            );
+        }
+        assert_eq!(static_bytes(2, 0), vec![TC_NULL]);
+        let r = static_bytes(2, 0x1234);
+        assert!(contains(
+            &r,
+            b"org.eclipse.mat.snapshot.model.ObjectReference"
+        ));
+        assert!(r.ends_with(&0x1234i64.to_be_bytes()));
+        // Unknown type codes write null instead of garbage.
+        assert_eq!(static_bytes(99, 5), vec![TC_NULL]);
+    }
+
     use super::*;
 
     // ── Stream header ────────────────────────────────────────────────────────

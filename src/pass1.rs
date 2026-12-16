@@ -79,6 +79,9 @@ pub struct Pass1 {
     /// started here from the thread GC roots so pass 2a can capture objects
     /// stored before their referrer (see `pass2::meta::BlobFollower`).
     pub(crate) follower: Option<crate::pass2::meta::BlobFollower>,
+    /// MAT export only (`capture_hprof_offsets`): each class's static fields
+    /// as (name id, HPROF basic type, raw big-endian value bits).
+    pub class_statics: HashMap<u64, Vec<(u64, u8, u64)>>,
     /// String id → decoded UTF-8 (lossy) from STRING_IN_UTF8 records.
     pub strings: HashMap<u64, String>,
     /// Class-object address → per-class metadata.
@@ -188,6 +191,7 @@ impl Pass1 {
         let mut follower = (!source.is_plain().unwrap_or(true))
             .then(|| crate::pass2::meta::BlobFollower::empty(id_size));
         let mut follow_buf: Vec<u8> = Vec::new();
+        let mut class_statics: HashMap<u64, Vec<(u64, u8, u64)>> = HashMap::new();
         let format = r.format.clone();
         // Header base timestamp (u8 millis-since-epoch after id_size), read by
         // HprofReader::open. This is the dump creation time (not the per-record
@@ -382,6 +386,7 @@ impl Pass1 {
                         &strings,
                         &mut follower,
                         &mut follow_buf,
+                        &mut class_statics,
                     )
                 }
                 tags::HEAP_DUMP_END => {
@@ -617,6 +622,7 @@ impl Pass1 {
 
         Ok(Pass1 {
             follower,
+            class_statics,
             strings,
             class_map,
             class_serial_to_addr,
@@ -723,6 +729,7 @@ fn scan_heap_segment(
     strings: &HashMap<u64, String>,
     follower: &mut Option<crate::pass2::meta::BlobFollower>,
     follow_buf: &mut Vec<u8>,
+    class_statics: &mut HashMap<u64, Vec<(u64, u8, u64)>>,
 ) -> io::Result<()> {
     let ids = id_size as u64;
     let seg_end = r.bytes_consumed() + remaining;
@@ -804,10 +811,16 @@ fn scan_heap_segment(
                 // statics so the property chain is followed from pass 1 on.
                 let mut props_addr: Option<u64> = None;
                 let props_out = follower.is_some().then_some(&mut props_addr);
+                // MAT export: keep the static values for the .index class records.
+                let mut statics: Vec<(u64, u8, u64)> = Vec::new();
+                let statics_out = capture_hprof_offsets.then_some(&mut statics);
                 let (class_addr, consumed) =
-                    read_class_dump(r, id_size, class_map, strings, props_out)?;
+                    read_class_dump(r, id_size, class_map, strings, props_out, statics_out)?;
                 if let (Some(f), Some(p)) = (follower.as_mut(), props_addr) {
                     f.want_props(p);
+                }
+                if !statics.is_empty() {
+                    class_statics.insert(class_addr, statics);
                 }
                 sub_remaining(&mut remaining, consumed)?;
                 *class_dump_count += 1;
@@ -1027,6 +1040,7 @@ fn read_class_dump(
     class_map: &mut HashMap<u64, ClassInfo>,
     strings: &HashMap<u64, String>,
     mut props_out: Option<&mut Option<u64>>,
+    mut statics_out: Option<&mut Vec<(u64, u8, u64)>>,
 ) -> io::Result<(u64, u64)> {
     // (class_addr, consumed)
     let ids = id_size as u64;
@@ -1081,10 +1095,20 @@ fn read_class_dump(
         let field_type = r.u1()?;
         consumed += 1;
         let vs = value_size(field_type, id_size);
-        if want_props && field_type == 2 && strings.get(&name_id).is_some_and(|n| n == "props") {
-            let v = r.id()?;
-            if let Some(out) = props_out.as_deref_mut() {
-                *out = Some(v);
+        if want_props || statics_out.is_some() {
+            // Read the value (big-endian, `vs` bytes) instead of skipping it.
+            let mut v: u64 = 0;
+            for _ in 0..vs {
+                v = (v << 8) | r.u1()? as u64;
+            }
+            if want_props && field_type == 2 && strings.get(&name_id).is_some_and(|n| n == "props")
+            {
+                if let Some(out) = props_out.as_deref_mut() {
+                    *out = Some(v);
+                }
+            }
+            if let Some(out) = statics_out.as_deref_mut() {
+                out.push((name_id, field_type, v));
             }
         } else {
             r.skip(vs)?;
