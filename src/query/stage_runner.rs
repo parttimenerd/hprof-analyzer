@@ -170,9 +170,9 @@ pub struct LateCtx<'a> {
     /// See `Graph::class_super_idx`. Empty slice when not available (test contexts).
     pub class_super_idx: &'a [u32],
     /// Per-dense-index element count for known collection objects.
-    /// `coll_size_per_dense[i]` = element count, or `u32::MAX` if not a collection.
+    /// `(dense_idx, element count)` sorted by index; see `pass2::coll_size_of`.
     /// Empty when not available or shorter than `n` (non-collection indices stay u32::MAX).
-    pub coll_size_per_dense: &'a [u32],
+    pub coll_sizes: &'a [(u32, u32)],
     /// Collection descriptors for `@fillRatio` computation. The forward CSR
     /// (`fwd_off`/`fwd_tgt`/`fwd_field`) must be non-empty for `@fillRatio` to
     /// return meaningful results; otherwise it returns `Null` silently.
@@ -898,11 +898,7 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
                     }
                 }
                 SelectItem::Attr(Attr::CollectionSize) => {
-                    let size = ctx
-                        .coll_size_per_dense
-                        .get(s as usize)
-                        .copied()
-                        .unwrap_or(u32::MAX);
+                    let size = crate::pass2::coll_size_of(ctx.coll_sizes, s).unwrap_or(u32::MAX);
                     if size == u32::MAX {
                         QueryValue::Null
                     } else {
@@ -1397,11 +1393,7 @@ fn eval_late_expr_multi(
                 }
             }
             Attr::CollectionSize => {
-                let size = ctx
-                    .coll_size_per_dense
-                    .get(idx as usize)
-                    .copied()
-                    .unwrap_or(u32::MAX);
+                let size = crate::pass2::coll_size_of(ctx.coll_sizes, idx).unwrap_or(u32::MAX);
                 if size == u32::MAX {
                     QueryValue::Null
                 } else {
@@ -1946,11 +1938,7 @@ fn project_string_row_item(
             }
         }
         SelectItem::Attr(Attr::CollectionSize) => {
-            let size = ctx
-                .coll_size_per_dense
-                .get(dense as usize)
-                .copied()
-                .unwrap_or(u32::MAX);
+            let size = crate::pass2::coll_size_of(ctx.coll_sizes, dense).unwrap_or(u32::MAX);
             if size == u32::MAX {
                 QueryValue::Null
             } else {
@@ -2057,11 +2045,7 @@ fn project_array_index_item(
             }
         }
         SelectItem::Attr(Attr::CollectionSize) => {
-            let size = ctx
-                .coll_size_per_dense
-                .get(dense as usize)
-                .copied()
-                .unwrap_or(u32::MAX);
+            let size = crate::pass2::coll_size_of(ctx.coll_sizes, dense).unwrap_or(u32::MAX);
             if size == u32::MAX {
                 QueryValue::Null
             } else {
@@ -3598,11 +3582,7 @@ fn project_late_row(
                 }
             }
             SelectItem::Attr(Attr::CollectionSize) => {
-                let size = ctx
-                    .coll_size_per_dense
-                    .get(idx as usize)
-                    .copied()
-                    .unwrap_or(u32::MAX);
+                let size = crate::pass2::coll_size_of(ctx.coll_sizes, idx).unwrap_or(u32::MAX);
                 if size == u32::MAX {
                     QueryValue::Null
                 } else {
@@ -3849,7 +3829,7 @@ mod tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4164,7 +4144,7 @@ mod classof_late_tests {
             class_names,
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4294,7 +4274,7 @@ mod classof_late_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4333,7 +4313,7 @@ mod classof_late_tests {
             class_names: &class_names,
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             idom: &[],
             dc_off: &[],
@@ -4452,7 +4432,7 @@ mod dom_ctx_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4503,7 +4483,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4546,7 +4526,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4581,7 +4561,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4619,7 +4599,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4657,7 +4637,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4694,7 +4674,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4732,7 +4712,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4771,7 +4751,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4818,7 +4798,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4862,7 +4842,7 @@ mod dom_run_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4916,7 +4896,7 @@ mod refwalk_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -4959,7 +4939,7 @@ mod refwalk_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -5300,7 +5280,7 @@ mod edge_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -5558,7 +5538,7 @@ mod tostring_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -5779,7 +5759,7 @@ mod tostring_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -6021,7 +6001,7 @@ mod arith_late_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -6263,7 +6243,7 @@ mod arith_late_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],
@@ -6369,7 +6349,7 @@ mod arith_late_tests {
             class_names: &[],
             class_categories: &[],
             class_super_idx: &[],
-            coll_size_per_dense: &[],
+            coll_sizes: &[],
             coll_descs: &[],
             dump_path: None,
             offsets: &[],

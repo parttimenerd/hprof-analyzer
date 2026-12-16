@@ -1395,7 +1395,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     // Scenario 28: collection_size_attr_populated — @collectionSize returns the
     // element count for ArrayList instances (not null), verifying the
-    // coll_size_per_dense capture path through fielddecode.
+    // coll_sizes capture path through fielddecode.
     Scenario {
         name: "collection_size_attr_populated",
         opts: default_opts,

@@ -6377,7 +6377,7 @@ fn run_once(
             class_names: &g.class_names,
             class_categories: &class_categories,
             class_super_idx: &g.class_super_idx,
-            coll_size_per_dense: &g.coll_size_per_dense,
+            coll_sizes: &g.coll_sizes,
             coll_descs: &opts.coll_descs,
             dump_path: Some(std::path::PathBuf::from(input)),
             offsets: &[],

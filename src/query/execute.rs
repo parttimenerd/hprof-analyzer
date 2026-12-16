@@ -2126,7 +2126,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             // against Null and drop rows before the late phase runs. The late
             // phase (join_retained / deferred_where_passes) evaluates these via
             // eval_late_pred_multi, which has full access to class_categories,
-            // class_super_idx, and coll_size_per_dense.
+            // class_super_idx, and coll_sizes.
             if self.plan.finalize_at != crate::query::plan::Phase::P1
                 && crate::query::plan::pred_uses_class_metadata(&term.pred)
             {

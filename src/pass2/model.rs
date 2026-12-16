@@ -556,11 +556,11 @@ pub struct Graph {
     /// when the superclass object address could not be resolved.
     /// Length == `class_names.len()`. Populated during pass2 initialization.
     pub class_super_idx: Vec<u32>,
-    /// Per-dense-index element count for known collection objects.
-    /// `coll_size_per_dense[i]` = element count if object `i` is a recognized
-    /// collection with a resolvable `size` field; `u32::MAX` otherwise.
-    /// Length == `n` (total object count). Populated during pass2 field-decode.
-    pub coll_size_per_dense: Vec<u32>,
+    /// `(dense_idx, element count)` for each recognized collection object,
+    /// sorted by `dense_idx` with one entry per object. Look up with
+    /// [`coll_size_of`]. Sparse: only collections pay (8 bytes each), not
+    /// every heap object. Populated during pass2 field-decode.
+    pub coll_sizes: Vec<(u32, u32)>,
     /// Per `java/lang/ref/Finalizer` instance: `(finalizer_dense_idx, referent_dense_idx)`.
     /// `referent_dense_idx` is `u32::MAX` when the referent is null or could not be resolved.
     /// Populated during pass2 field-decode. Used by `build_finalizer_classes` to compute
@@ -2421,6 +2421,16 @@ fn scatter_edge(fwd_off: &mut Vec<u32>, fwd_tgt: &mut Vec<u32>, src_idx: usize, 
     }
 }
 
+/// Element count of the collection at dense index `idx`, from a
+/// `(dense_idx, size)` list sorted by index (see `Graph::coll_sizes`).
+/// `None` when the object is not a recognized collection.
+pub fn coll_size_of(sizes: &[(u32, u32)], idx: u32) -> Option<u32> {
+    sizes
+        .binary_search_by_key(&idx, |&(i, _)| i)
+        .ok()
+        .map(|pos| sizes[pos].1)
+}
+
 #[cfg(test)]
 mod obj_graph_tests {
     use super::*;
@@ -2492,7 +2502,7 @@ mod obj_graph_tests {
             type_ref_pair_fields: None,
             class_ref_field_names: vec![],
             class_super_idx: vec![],
-            coll_size_per_dense: vec![],
+            coll_sizes: vec![],
             finalizer_referent_tally: vec![],
             finalizer_instances: vec![],
             pool_raw_records: vec![],

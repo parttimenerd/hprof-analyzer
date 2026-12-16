@@ -953,10 +953,12 @@ pub(crate) struct FieldDecodeState {
     /// Slot-target lists captured before `wanted_arrays` was populated for this
     /// address; drained in `finish()`.
     obj_array_deferred_slots: HashMap<u64, Vec<u32>>,
-    /// Per-dense-index element count for recognized collection objects.
-    /// `coll_size_per_dense[i]` = element count if object `i` was seen as a
-    /// collection with a resolvable `size` field; `u32::MAX` otherwise.
-    coll_size_per_dense: Vec<u32>,
+    /// `(dense_idx, element count)` per recognized collection object, in
+    /// record order until `sort_coll_sizes` sorts it by index (last record
+    /// per index wins). Sparse on purpose: a dense per-object `Vec<u32>`
+    /// cost 4 bytes for EVERY heap object (232 MB on a 58M-object dump)
+    /// to describe the comparatively few collections.
+    coll_sizes: Vec<(u32, u32)>,
     /// Collections whose element count is derived from another object;
     /// resolved at the start of `finish()` (record order independent).
     pending_sizes: Vec<PendingSize>,
@@ -1006,6 +1008,19 @@ pub(crate) struct FieldDecodeState {
     hikari_active_off: Option<u32>,
     /// idleConnections field offset for HikariPool (slot 1).
     hikari_idle_off: Option<u32>,
+}
+
+/// Sort `(dense_idx, size)` records by index, keeping the LAST record per
+/// index (a later record overwrote an earlier one in the old dense layout).
+fn sort_coll_sizes(v: &mut Vec<(u32, u32)>) {
+    if v.is_sorted_by(|a, b| a.0 < b.0) {
+        return;
+    }
+    // Stable sort keeps record order within an index; reverse first so the
+    // last record comes first and `dedup_by_key` keeps it.
+    v.reverse();
+    v.sort_by_key(|&(i, _)| i);
+    v.dedup_by_key(|&mut (i, _)| i);
 }
 
 impl FieldDecodeState {
@@ -1064,7 +1079,7 @@ impl FieldDecodeState {
             obj_array_raw_compact: Vec::new(),
             obj_array_wanted_slots: HashMap::new(),
             obj_array_deferred_slots: HashMap::new(),
-            coll_size_per_dense: Vec::new(),
+            coll_sizes: Vec::new(),
             pending_sizes: Vec::new(),
             scalar_values: HashMap::new(),
             wanted_scalars: std::collections::HashSet::new(),
@@ -2040,10 +2055,8 @@ impl FieldDecodeState {
         }
         // Capture per-object size for @collectionSize OQL attribute.
         if let Some(cidx) = self.ic.index_of(&p1.id_map, addr) {
-            if cidx >= self.coll_size_per_dense.len() {
-                self.coll_size_per_dense.resize(cidx + 1, u32::MAX);
-            }
-            self.coll_size_per_dense[cidx] = size.try_into().unwrap_or(u32::MAX - 1);
+            self.coll_sizes
+                .push((cidx as u32, size.try_into().unwrap_or(u32::MAX - 1)));
         }
         // Derived sizes arrive after the scan-time container record exists.
         if let Some(rec) = self.container_records.get_mut(&addr) {
@@ -2118,6 +2131,7 @@ impl FieldDecodeState {
             if delegates.is_empty() {
                 break;
             }
+            sort_coll_sizes(&mut self.coll_sizes);
             let mut rest = Vec::new();
             let before = delegates.len();
             for p in delegates {
@@ -2127,8 +2141,7 @@ impl FieldDecodeState {
                 let tsize = self
                     .ic
                     .index_of(&p1.id_map, t)
-                    .and_then(|i| self.coll_size_per_dense.get(i).copied())
-                    .filter(|&v| v != u32::MAX);
+                    .and_then(|i| crate::pass2::coll_size_of(&self.coll_sizes, i as u32));
                 match tsize {
                     Some(sz) => self.record_coll_size(
                         p.coll_addr,
@@ -2152,6 +2165,8 @@ impl FieldDecodeState {
 
     pub(crate) fn finish(mut self, p1: &Pass1) -> std::io::Result<FieldDecodeViews> {
         self.resolve_pending_sizes(p1);
+        sort_coll_sizes(&mut self.coll_sizes);
+        self.coll_sizes.shrink_to_fit();
         let obj_ref_width = self.obj_ref_width;
         let collect_attribution = self.collect_attribution;
 
@@ -2375,7 +2390,7 @@ impl FieldDecodeState {
             },
             self.tl_null_key_count,
             self.tl_entry_records,
-            self.coll_size_per_dense,
+            self.coll_sizes,
             {
                 // Sort by count desc, convert to Vec<(String, u64, u64)>.
                 let mut v: Vec<(String, u64, u64)> = self
@@ -2416,7 +2431,7 @@ type FieldDecodeViews = (
     Vec<(u32, u64)>, // dbb_top_records: (dense_idx, capacity) top-50 by capacity desc
     u64,      // thread_local_null_key_count
     Vec<(bool, u32)>, // tl_entry_records: (is_stale, value_dense_idx)
-    Vec<u32>, // coll_size_per_dense: element count per object (u32::MAX = not a collection)
+    Vec<(u32, u32)>, // coll_sizes: (dense_idx, element count), sorted by dense_idx
     Vec<(String, u64, u64)>, // finalizer_referent_class_tally: (class_name, count, shallow_sum), sorted by count desc
     Vec<(u32, u32)>,         // finalizer_instances: (finalizer_dense_idx, referent_dense_idx)
     Vec<(u32, u8, i32, i32)>, // pool_raw_records: (dense_idx, slot, field1, field2)
@@ -3077,5 +3092,25 @@ mod tests {
         // Only the populated collection lands in a bucket.
         assert_eq!(cbs.buckets.len(), 1);
         assert_eq!(cbs.buckets[0].objects, 1);
+    }
+
+    #[test]
+    fn coll_sizes_sort_keeps_the_last_record_per_object() {
+        // Record order: object 7 recorded twice (the later record wins, as an
+        // overwrite did in the dense layout), objects out of index order.
+        let mut v = vec![(7, 1), (2, 5), (7, 9), (0, 3), (2, 6)];
+        sort_coll_sizes(&mut v);
+        assert_eq!(v, vec![(0, 3), (2, 6), (7, 9)]);
+        let look = |i| crate::pass2::coll_size_of(&v, i);
+        assert_eq!(look(0), Some(3));
+        assert_eq!(look(2), Some(6));
+        assert_eq!(look(7), Some(9));
+        assert_eq!(look(1), None, "not a collection");
+        assert_eq!(look(u32::MAX), None);
+        // Already sorted input is left untouched.
+        let mut w = vec![(1, 1), (4, 2)];
+        sort_coll_sizes(&mut w);
+        assert_eq!(w, vec![(1, 1), (4, 2)]);
+        assert_eq!(crate::pass2::coll_size_of(&[], 0), None);
     }
 }

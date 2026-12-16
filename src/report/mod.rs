@@ -284,7 +284,7 @@ mod tests {
             type_ref_pair_fields: None,
             class_ref_field_names: vec![],
             class_super_idx: vec![],
-            coll_size_per_dense: vec![],
+            coll_sizes: vec![],
             finalizer_referent_tally: vec![],
             finalizer_instances: vec![],
             pool_raw_records: vec![],
