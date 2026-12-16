@@ -540,6 +540,25 @@ impl From<String> for HprofSource {
 
 #[cfg(test)]
 mod tests {
+
+    /// In-memory input cannot change, so with_stable_dump runs the analysis
+    /// exactly once — even if it reports a change — and never waits (the
+    /// browser build has no clock: Instant::now() panics there).
+    #[test]
+    fn bytes_source_is_analyzed_once_without_the_retry_loop() {
+        let src = HprofSource::Bytes {
+            data: Arc::new(vec![1u8, 2, 3]),
+            name: "x.hprof".to_string(),
+        };
+        let mut calls = 0;
+        let r: io::Result<()> = with_stable_dump(&src, |_| {
+            calls += 1;
+            Err(io::Error::other(DumpChanged("changed".to_string())))
+        });
+        assert_eq!(calls, 1);
+        assert!(r.is_err_and(|e| is_dump_changed(&e)));
+    }
+
     use super::*;
 
     /// Minimal valid HPROF header (8-byte IDs), no records.
