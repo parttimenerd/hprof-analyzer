@@ -4,7 +4,7 @@
 [![crates.io](https://img.shields.io/crates/v/hprof-analyzer.svg)](https://crates.io/crates/hprof-analyzer)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Analyze Java heap dumps and find memory leaks. One binary, no JVM required — generates self-contained HTML reports you can email, diff in CI, or open offline. Peak RSS stays well below the dump size (under 15 GiB on a 34 GiB dump), so you can analyze on the same machine that took the dump.
+Analyze Java heap dumps and find memory leaks. One binary, no JVM required — generates self-contained HTML reports you can email, diff in CI, or open offline. Peak RSS stays well below the dump size (about 13 GiB on a 34 GiB dump), so you can analyze on the same machine that took the dump.
 
 *By the [SapMachine](https://sapmachine.io) team.*
 
@@ -947,18 +947,18 @@ See [`docs/mat-cache.md`](docs/mat-cache.md) for the full list of generated file
 
 ## Performance
 
-Measured on an AMD Ryzen Threadripper PRO 3995WX (64 cores / 128 threads) with 123 GiB RAM, Linux, <!-- bench:commit -->commit [`e0ed4354`](https://github.com/parttimenerd/hprof-analyzer/commit/e0ed4354), 2026-12-15<!-- /bench:commit -->, one run at a time on an otherwise idle machine (dumps under 5 GiB: best of 3). "Basic" = default analysis; "Full" = `--full-analysis` (`--obj-graph --collections --find-duplicates`). Wall-clock in `m:ss` or `s`. RSS is peak. The analysis is single-threaded. Regenerate with [`scripts/update-bench.sh`](scripts/update-bench.sh). The `heap report` / MCP `load_dump` cached path adds ~5–6 GiB peak RSS on large dumps (e.g. 19.5 GiB on the 34 GiB dump) due to cache management overhead; wall time is comparable.
+Measured on an AMD Ryzen Threadripper PRO 3995WX (64 cores / 128 threads) with 123 GiB RAM, Linux, <!-- bench:commit -->commit [`63634840`](https://github.com/parttimenerd/hprof-analyzer/commit/63634840), 2026-12-16<!-- /bench:commit -->, one run at a time on an otherwise idle machine (dumps under 5 GiB: best of 3). "Basic" = default analysis; "Full" = `--full-analysis` (`--obj-graph --collections --find-duplicates`). Wall-clock in `m:ss` or `s`. RSS is peak. The analysis is single-threaded. Regenerate with [`scripts/update-bench.sh`](scripts/update-bench.sh). The `heap report` / MCP `load_dump` cached path adds ~5–6 GiB peak RSS on large dumps (e.g. 19.5 GiB on the 34 GiB dump) due to cache management overhead; wall time is comparable.
 
 <!-- bench:plain -->
 | Workload | Dump size | Wall basic | RSS basic | Wall full | RSS full |
 |----------|-----------|------------|-----------|-----------|----------|
-| Renaissance scala-doku | 51 MiB | 1.1 s | 133 MiB | 2.1 s | 216 MiB |
-| gauss-mix | 70 MiB | 1.0 s | 121 MiB | 1.7 s | 188 MiB |
-| naive-bayes | 1.2 GiB | 2.3 s | 197 MiB | 3.9 s | 298 MiB |
-| VS Code JVM | 1.0 GiB | 16.4 s | 567 MiB | 22.7 s | 749 MiB |
-| HeapothesYs 16g | 10.3 GiB | 1:02 | 1.15 GiB | 1:23 | 2.03 GiB |
-| HeapothesYs 28g | 19.5 GiB | 2:00 | 2.09 GiB | 2:41 | 3.77 GiB |
-| Real-world 34g | 33.4 GiB | 10:53 | 14.67 GiB | 12:42 | 18.55 GiB |
+| Renaissance scala-doku | 51 MiB | 1.1 s | 135 MiB | 2.1 s | 214 MiB |
+| gauss-mix | 70 MiB | 1.0 s | 121 MiB | 1.7 s | 186 MiB |
+| naive-bayes | 1.2 GiB | 2.2 s | 197 MiB | 3.8 s | 303 MiB |
+| VS Code JVM | 1.0 GiB | 15.9 s | 530 MiB | 22.2 s | 716 MiB |
+| HeapothesYs 16g | 10.3 GiB | 58.4 s | 1.03 GiB | 1:21 | 1.93 GiB |
+| HeapothesYs 28g | 19.5 GiB | 1:58 | 1.86 GiB | 2:37 | 3.52 GiB |
+| Real-world 34g | 33.4 GiB | 10:48 | 13.16 GiB | 12:28 | 16.98 GiB |
 <!-- /bench:plain -->
 
 ### Compressed dumps (`.hprof.gz`)
@@ -968,11 +968,11 @@ hprof-analyzer reads gzip, zip and tar(.gz) dumps directly, without unpacking th
 <!-- bench:gz -->
 | Workload | .gz size | Wall basic | RSS basic | Wall full | RSS full |
 |----------|----------|------------|-----------|-----------|----------|
-| Renaissance scala-doku | 9 MiB | 1.3 s | 135 MiB | 2.4 s | 218 MiB |
-| gauss-mix | 17 MiB | 1.4 s | 125 MiB | 2.2 s | 187 MiB |
-| naive-bayes | 198 MiB | 7.0 s | 196 MiB | 10.1 s | 297 MiB |
-| VS Code JVM | 231 MiB | 21.6 s | 554 MiB | 29.3 s | 748 MiB |
-| Real-world 34g | 5.7 GiB | 13:27 | 14.69 GiB | 15:28 | 18.54 GiB |
+| Renaissance scala-doku | 9 MiB | 1.3 s | 135 MiB | 2.3 s | 215 MiB |
+| gauss-mix | 17 MiB | 1.3 s | 119 MiB | 2.1 s | 187 MiB |
+| naive-bayes | 198 MiB | 6.6 s | 196 MiB | 9.7 s | 301 MiB |
+| VS Code JVM | 231 MiB | 20.7 s | 523 MiB | 28.4 s | 711 MiB |
+| Real-world 34g | 5.7 GiB | 12:55 | 13.16 GiB | 14:56 | 16.97 GiB |
 <!-- /bench:gz -->
 
 For dumps ≥ 1 GiB, peak RSS is well below the dump size and needs no heap-size tuning. The standard `hprof-analyzer <dump>` command writes no files to disk. The `heap` subcommands and MCP server write a `<dump>.hprof-cache/` directory alongside the dump on first use; subsequent calls reuse it for sub-second load times. Delete it to force re-analysis or free disk space.
@@ -985,13 +985,13 @@ Eclipse MAT was run with `ParseHeapDump.sh -Xmx60g` (default parse, no extra rep
 <!-- bench:mat -->
 | Workload | Dump size | Wall (hprof-analyzer) | RSS (hprof-analyzer) | Wall (MAT) | RSS (MAT) |
 |----------|-----------|----------------------|---------------------|------------|-----------|
-| Renaissance scala-doku | 51 MiB | 1.1 s | 133 MiB | 4.8 s | 1.32 GiB |
+| Renaissance scala-doku | 51 MiB | 1.1 s | 135 MiB | 4.8 s | 1.32 GiB |
 | gauss-mix | 70 MiB | 1.0 s | 121 MiB | 4.0 s | 1.31 GiB |
-| naive-bayes | 1.3 GiB | 2.3 s | 197 MiB | 5.3 s | 1.44 GiB |
-| VS Code JVM | 1.1 GiB | 16.4 s | 567 MiB | 27.5 s | 4.39 GiB |
-| HeapothesYs 16g | 11 GiB | 1:02 | 1.15 GiB | 1:02 | 5.83 GiB |
-| HeapothesYs 28g | 20 GiB | 2:00 | 2.09 GiB | 1:55 | 7.39 GiB |
-| Real-world 34g | 34 GiB | 10:53 | 14.67 GiB | 19:18 | 79.73 GiB |
+| naive-bayes | 1.3 GiB | 2.2 s | 197 MiB | 5.3 s | 1.44 GiB |
+| VS Code JVM | 1.1 GiB | 15.9 s | 530 MiB | 27.5 s | 4.39 GiB |
+| HeapothesYs 16g | 11 GiB | 58.4 s | 1.03 GiB | 1:02 | 5.83 GiB |
+| HeapothesYs 28g | 20 GiB | 1:58 | 1.86 GiB | 1:55 | 7.39 GiB |
+| Real-world 34g | 34 GiB | 10:48 | 13.16 GiB | 19:18 | 79.73 GiB |
 <!-- /bench:mat -->
 
 Correctness is validated against MAT 1.17.0: the `compare mat` subcommand diffs a MAT System Overview export against our JSON, and the parity fixtures gate on it.
