@@ -557,6 +557,12 @@ fn codegen_secret_patterns() {
         if rule.skip_report {
             continue;
         }
+        // Skip Alibaba Cloud rules: their keyword list includes generic `secret|key`, so
+        // any 30–64-char alphanumeric map key (e.g. Spring bean names such as
+        // `simpleAsyncTaskExecutorBuilder` under ConcurrentHashMap.key) matches.
+        if rule.id.starts_with("alibaba-") {
+            continue;
+        }
         if is_context_dependent(regex_raw) {
             if let Some((kw, val)) = extract_context_pattern(regex_raw) {
                 let category = make_category(&rule.id, &rule.description);

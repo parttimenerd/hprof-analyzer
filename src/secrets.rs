@@ -493,6 +493,41 @@ mod tests {
         findings.iter().any(|f| f.category == cat)
     }
 
+    // ── False positives ──────────────────────────────────────────────────────
+
+    #[test]
+    fn spring_bean_names_under_map_keys_are_not_secrets() {
+        // Spring registers bean names as ConcurrentHashMap keys; the Alibaba rules
+        // (keyword `secret|key`, value `[A-Za-z0-9]{30,64}`) used to flag them.
+        let names = [
+            "standardJacksonObjectMapperBuilderCustomizer",
+            "simpleAsyncTaskExecutorBuilder",
+            "threadPoolTaskSchedulerBuilder",
+            "simpleControllerHandlerAdapter",
+            "httpMessageConvertersRestClientCustomizer",
+            "MessageDigestCredentialHandler",
+        ];
+        let map: HashMap<u32, String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i as u32, s.to_string()))
+            .collect();
+        let attribution: HashMap<u32, Vec<(String, String)>> = (0..names.len() as u32)
+            .map(|i| {
+                let loc = vec![
+                    (
+                        "java.util.concurrent.ConcurrentHashMap".to_string(),
+                        "key".to_string(),
+                    ),
+                    ("java.util.HashMap".to_string(), "key".to_string()),
+                ];
+                (i, loc)
+            })
+            .collect();
+        let r = SecretPatterns::new().scan(&map, &attribution);
+        assert!(r.is_empty(), "bean names flagged as secrets: {r:?}");
+    }
+
     // ── JDBC URLs ────────────────────────────────────────────────────────────
 
     #[test]
