@@ -456,7 +456,7 @@ jobs:
     needs: [changes, build-test, pages-wasm, browser-shell]
     # Allow deploy to run even when build-test was skipped (docs-only push).
     # 'skipped' counts as success here; a genuine failure still blocks deploy.
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.pages-wasm.result == 'success' && needs.browser-shell.result == 'success' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped')
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.pages-wasm.result == 'success' && needs.browser-shell.result == 'success' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped') }}
     runs-on: ubuntu-latest
     environment:
       name: github-pages
