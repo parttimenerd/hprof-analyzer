@@ -1012,10 +1012,12 @@ async function scanFileWithWasm(fileOrBytes, fileName) {
     bytes = fileOrBytes;
   }
 
-  const session = new HprofSession();
-  const loadJson = session.load(bytes);
-  const loadResult = JSON.parse(loadJson);
-  if (!loadResult.ok) throw new Error(loadResult.error?.message || 'heap load failed');
+  let session;
+  try {
+    session = HprofSession.load(bytes, fileName || 'upload.hprof');
+  } catch (e) {
+    throw new Error(e?.message || String(e) || 'heap load failed');
+  }
 
   setScanStatus('Building string attribution map…');
   await new Promise(r => setTimeout(r, 0));
@@ -1052,7 +1054,7 @@ async function scanFileWithWasm(fileOrBytes, fileName) {
 
 // ── Render findings ───────────────────────────────────────────────────────────
 function escHtml(s) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return String(s ?? "").replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
 function maskValue(s) {
@@ -1102,7 +1104,8 @@ function renderFindings(findings, fileName) {
   for (const [category, items] of byCategory) {
     const rows = items.slice(0, 8).map(f => {
       const loc = f.locations?.[0];
-      const key = loc ? escHtml(loc) : escHtml(category);
+      const locStr = Array.isArray(loc) ? loc.filter(Boolean).join('.') : loc;
+      const key = escHtml(String(locStr || category));
       const masked = escHtml(maskValue(f.value || ''));
       return `<div class="leak-row"><div class="leak-key">${key}</div><div class="leak-val secret">${masked}</div></div>`;
     }).join('');
@@ -1132,6 +1135,8 @@ async function storeFileForHandoff(file) {
   });
 }
 
+let handoffStored = Promise.resolve(false);
+
 // ── Main entry point ──────────────────────────────────────────────────────────
 async function startAnalysis() {
   const userFile = fileInput.files[0] || null;
@@ -1160,7 +1165,7 @@ async function startAnalysis() {
   if (userFile) {
     fileToScan = userFile;
     scanName   = userFile.name;
-    storeFileForHandoff(userFile).catch(() => {});
+    handoffStored = storeFileForHandoff(userFile).then(() => true, () => false);
   } else {
     scanName = 'leak-clinic.hprof.gz';
     setScanStatus('Fetching sample heap dump…');
@@ -1168,6 +1173,8 @@ async function startAnalysis() {
       const resp = await fetch('leak-clinic.hprof.gz');
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       fileToScan = await resp.blob();
+      handoffStored = storeFileForHandoff(
+        new File([fileToScan], scanName, { type: 'application/gzip' })).then(() => true, () => false);
     } catch (e) {
       fileToScan = null;
     }
@@ -1206,8 +1213,9 @@ async function startAnalysis() {
   }
 }
 
-document.getElementById('btn-go-safe').addEventListener('click', () => {
-  window.location.href = '../find-leaks/index.html';
+document.getElementById('btn-go-safe').addEventListener('click', async () => {
+  const stored = await handoffStored;
+  window.location.href = '../find-leaks/index.html' + (stored ? '?handoff=1' : '');
 });
 
 
