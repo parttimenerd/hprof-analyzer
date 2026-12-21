@@ -43,8 +43,6 @@ Updated 2026-11-20.
 
 ## LeakCanary-inspired OQL attributes and functions
 
-From `docs/notes/LEAKCANARY_INSPIRED_PROPOSALS.md`.
-
 | Task | Feature | Status |
 |---|---|---|
 | 1 | Scenario tests for shipped features (`@inbounds`, `@outbounds`, `UNION`, `dominators()`, `classof()`) | **DONE** — 9 OQL-result scenario tests in `tests/scenarios.rs` covering `classof()`, `@category`, `@superclass`, `@dominatorClass`, `@dominatorDepth`, `UNION`, `@inbounds`, `@outbounds` |
@@ -63,13 +61,11 @@ From `docs/notes/LEAKCANARY_INSPIRED_PROPOSALS.md`.
 
 | Feature | Notes |
 |---|---|
-| ~~**Redacted reports** (`heap report --redact`)~~ | **DONE** — `report::redact_report()` blanks data values (string contents, system-property values, constant-array values) while keeping class names, counts, retained sizes, dominator tree, and triage; exposed on all transports: `heap report --redact` CLI, `GET /report?redact=1` HTTP, `get_report({redact:true})` MCP; `redacted_report: true` flag + banners in both the Markdown and HTML reports (the HTML header now also shows `truncated_input`/`redacted_input` banners that were previously missing). Leak surface + the planted-sentinel guardrail test are in `docs/notes/DESIGN_REDACTED_REPORTS.md` and `src/report/redact_report.rs`. Distinct from `hprof-redact` (which zeros the raw dump binary). |
+| ~~**Redacted reports** (`heap report --redact`)~~ | **DONE** — `report::redact_report()` blanks data values (string contents, system-property values, constant-array values) while keeping class names, counts, retained sizes, dominator tree, and triage; exposed on all transports: `heap report --redact` CLI, `GET /report?redact=1` HTTP, `get_report({redact:true})` MCP; `redacted_report: true` flag + banners in both the Markdown and HTML reports (the HTML header now also shows `truncated_input`/`redacted_input` banners that were previously missing). Leak surface + the planted-sentinel guardrail test are in `src/report/redact_report.rs`. Distinct from `hprof-redact` (which zeros the raw dump binary). |
 
 ---
 
 ## Serving architecture (unified-serving redesign)
-
-See `docs/notes/DESIGN_UNIFIED_SERVING.md` for the full design.
 
 | Phase | Scope | Status |
 |---|---|---|
@@ -97,7 +93,7 @@ See `docs/notes/DESIGN_UNIFIED_SERVING.md` for the full design.
 
 ## IntelliJ plugin integration
 
-> **Implementation-ready spec: `docs/notes/DESIGN_INTELLIJ_PLUGIN.md`** — grounded
+> **Implementation-ready spec (internal design notes)** — grounded
 > in the working sibling plugin `parttimenerd/jstall-intellij-plugin` and the
 > shipped `mcp --http-port` multiplexing. Key finding: jump-to-source is already
 > done in this repo (`IdeBtn`, commit c3d39b37); the plugin only injects

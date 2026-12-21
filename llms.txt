@@ -138,7 +138,5 @@ cargo install hprof-analyzer
 | `skills/hprof-analyzer.md` | Ready-made skill for AI assistants using the HTTP server |
 | `skills/hprof-analyzer-cli.md` | Ready-made skill for AI assistants using the CLI (no MCP) |
 | `docs/schema.json` | JSON Schema for the report format |
-| `docs/notes/DESIGN.md` | Architecture: two-pass parser, dominator tree, compressed indices |
-| `docs/notes/` | Working notes (design, research, campaign records; not user-facing) |
 | `CONTRIBUTING.md` | Project structure, build instructions, contribution guidelines |
 | `CHANGELOG.md` | Release history |

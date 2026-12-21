@@ -14,8 +14,7 @@
 //! # Leak surface
 //!
 //! The value-bearing fields were enumerated by grepping `src/report/model.rs`
-//! and `src/pass2/model.rs` for `String`/`i64` content fields (see
-//! `docs/notes/DESIGN_REDACTED_REPORTS.md`). They are:
+//! and `src/pass2/model.rs` for `String`/`i64` content fields. They are:
 //!
 //! * `overview.system_properties[].value` — `PropEntry.value`
 //! * `overview.duplicate_strings.top_duplicated[].text` and `.top_by_length[].text` —

@@ -1012,7 +1012,7 @@ Correctness is validated against MAT 1.17.0: the `compare mat` subcommand diffs 
 
 ## How it works
 
-The two-pass parser, the dominator-tree construction, the shallow/retained size formulas, and the compressed index structures are described in [DESIGN.md](docs/notes/DESIGN.md).
+A first pass ([`src/pass1.rs`](src/pass1.rs)) indexes classes and object addresses; a second pass ([`src/pass2/`](src/pass2/)) decodes fields and builds the reference graph; [`src/dominator.rs`](src/dominator.rs) computes the dominator tree and retained sizes; [`src/report/`](src/report/) turns the result into the triage, leak suspects and report sections. Each module's doc comment describes its data structures.
 
 ## Contributing
 

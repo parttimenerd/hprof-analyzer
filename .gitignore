@@ -108,3 +108,6 @@ docs/oql/index.html
 # Conference-talk notes, resources and demos: local only, never committed.
 /talk-*
 /docs/talk-*
+
+# Internal working notes (design drafts, bug lists, QA records): local only.
+docs/notes/
