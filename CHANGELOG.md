@@ -4,6 +4,8 @@ All notable changes to hprof-analyzer are documented here.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-21
+
 ### Added
 
 - **`--help` documents dumps still being written and exit codes** — a "DUMPS STILL BEING WRITTEN" section (waits, `HPROF_DUMP_STABLE_QUIET_MS`, `HPROF_DUMP_STABLE_MAX_MS`) and "EXIT CODES" (0 success, 1 error, 2 invalid arguments, 75 the dump was still being written when the wait gave up); README and `docs/troubleshooting.md` describe the same behaviour.
