@@ -217,6 +217,7 @@ hprof-analyzer heap report heap.hprof --section leaks
 | `--query-file <PATH>` | Read one OQL query per non-empty line from a file. |
 | `--category <NAME=PREFIX>` | Label classes whose package starts with PREFIX as NAME. Evaluated before the built-in `framework`/`jdk` categories. Repeatable; order matters (first match wins). See [Class categories](#class-categories). |
 | `--category-config <PATH>` | Path to a TOML file with `[[category]]` entries. Same format as `.hprof-analyzer.toml`. See [Class categories](#class-categories). |
+| `--perf-report <PATH>` | Write a performance profile (JSON) and print a summary: wall time, CPU share, bytes read and peak-RSS contribution per sub-phase. Free when off. |
 | `--progress auto\|always\|never` | Control the live progress line on stderr. Default: `auto` (terminal only). |
 
 > **Unreachable-forest dominator pass:** When more than 500 000 objects are unreachable (common on dumps taken mid-GC or post-collection), the iterative dominator pass over the garbage subgraph is skipped automatically. The Unreachable Objects report section then shows shallow heap by class instead of retained heap, and a note explains the skip. Use `--full-analysis` to force the full dominator pass regardless of object count.
@@ -299,7 +300,7 @@ hprof-analyzer query heap.hprof \
     --query "SELECT COUNT(*) FROM java.lang.Thread"
 
 # Interactive REPL with tab-completion
-hprof-analyzer query heap.hprof --repl
+hprof-analyzer query heap.hprof --repl   # or: hprof-analyzer repl heap.hprof
 ```
 
 ### Interactive REPL
@@ -484,6 +485,7 @@ claude mcp add hprof -- hprof-analyzer mcp --dump /path/to/heap.hprof
 |------|-------------|
 | `get_session_info` | Check if a dump is loaded and see basic stats. Skip this if you already know the path. |
 | `get_oql_docs` | OQL language reference + workflow guide. No dump needed. |
+| `explain_query` | Show the optimized OQL plan (scan vs index, predicate pushdown, stages) without running the query. |
 | `load_dump` | Load a `.hprof`, `.hprof.gz`, or `.hprof.zip` file. Fast after first run. Pass `with_graph: true` to enable inbound-reference traversal. |
 | `get_histogram` | Class histogram with instance + retained counts. |
 | `get_report` | Full report or a named section as JSON. Simple questions: `top-classes`, `top-objects`, `overview`, `threads`. Leak investigation: `triage` ⭐, `leaks`, `retainers`, `dominators`, `indicators`. Default: `all`. |
@@ -495,6 +497,8 @@ claude mcp add hprof -- hprof-analyzer mcp --dump /path/to/heap.hprof
 | `find_incoming_references_by_class` | Aggregate inbound references to all instances of a class, grouped by source class with counts and retained totals. |
 | `get_dominator_path` | Walk the immediate-dominator chain from an object up to the GC root. Returns the retention chain — every object that must be collected before this one can be freed. |
 | `get_outbound_references` | List all objects a given object directly references (forward edges). Requires `with_graph: true`. Complements `find_incoming_references`. |
+| `get_gc_roots` | Object indices and class names of the GC roots — entry points for `browse_dominators` / `inspect_object`. No `with_graph` needed. |
+| `get_field_name` | Java field name of one outbound reference edge. Requires `with_graph: true` and field-name capture (`--ref-paths`). |
 | `get_retained_set` | Enumerate all objects exclusively retained by a given object (its dominator subtree). Returns objects sorted by retained size with a class-level summary. Optional `class_filter` to focus on specific classes. |
 | `compare_dumps` | Compare two dump reports side-by-side: growth leaders, new classes, grown suspects. |
 | `redact` | Zero primitive values in a dump while preserving the object graph. |
@@ -674,7 +678,7 @@ Detection keys on the **payload prefix** `hprof-analyzer:redacted:v1:` (constant
 
 ## Secret detection
 
-Heap dumps contain everything the JVM held in memory at the time of capture: database passwords, API keys, session tokens, bearer tokens, connection strings. The `detect-secrets` subcommand scans all `String` values and JVM symbol table strings against [betterleaks](https://github.com/betterleaks/betterleaks) patterns (463 service-specific rules, MIT License) plus heap-dump-specific extras (JDBC URLs, JWT tokens, Spring Security encoded passwords, and more).
+Heap dumps contain everything the JVM held in memory at the time of capture: database passwords, API keys, session tokens, bearer tokens, connection strings. The `detect-secrets` subcommand scans all `String` values and JVM symbol table strings against [betterleaks](https://github.com/betterleaks/betterleaks) v1.10.1 patterns (about 415 of its 467 rules, MIT License) plus heap-dump-specific extras (JDBC URLs, JWT tokens, Spring Security encoded passwords, and more).
 
 ```sh
 # Human-readable output grouped by category (default)
@@ -688,6 +692,8 @@ hprof-analyzer detect-secrets --verbatim heap.hprof
 ```
 
 Values are masked by default (`sk-an****...****t-AA`). Pass `--verbatim` only in a secure context — the output will contain live credentials.
+
+Skipped betterleaks rules: low-confidence rules and `skipReport` component rules (their entropy filters and word blocklists aren't implemented here, so they flood heap dumps with false positives), and the Alibaba Cloud rules, which match any 30–64-character alphanumeric value under a field or map key named `key` or `secret` — such as Spring bean names in `ConcurrentHashMap` keys.
 
 Attribution is included where possible: for each finding, the class and field name that held the string is shown (e.g. `com.example.Config.apiKey`), including `Map` entries where the key string names the credential (`Map["password"] → "s3cr3t"`). Symbol table findings are attributed as `JVM symbol table / STRING_IN_UTF8`.
 
@@ -851,15 +857,19 @@ hprof-analyzer <INPUT> [OUTPUT] [OPTIONS]
             a saved report .json[.gz] → re-render it to another format
 
 Named subcommands:
-  compare      Compare reports (MAT export vs ours, or two of ours across time)
-  completions  Generate a shell completion script
-  heap         Cached interactive analysis: query, browse, inspect, export-db (see above)
-  mat          Generate Eclipse MAT index cache files
-  mcp          Start the MCP server for AI assistant integration (Claude, Cline, etc.)
-  query        Run OQL queries against a heap dump (no full report needed)
-  redact       Zero primitive values in a dump while preserving the object graph
-  server       Serve OQL + report sections over HTTP
-  dev          Developer / diagnostic commands
+  compare         Compare reports (MAT export vs ours, or two of ours across time)
+  check-redacted  Check whether a dump was already redacted (exit 0 = redacted, 1 = not)
+  completions     Generate a shell completion script
+  detect-secrets  Scan a dump for API keys, tokens, passwords and other credentials
+  heap            Cached interactive analysis: query, browse, inspect, export-db (see above)
+  mat             Generate Eclipse MAT index cache files
+  mcp             Start the MCP server for AI assistant integration (Claude, Cline, etc.)
+  query           Run OQL queries against a heap dump (no full report needed)
+  redact          Zero primitive values in a dump while preserving the object graph
+  repl            Interactive OQL shell (alias for `query <dump> --repl`)
+  server          Serve OQL + report sections over HTTP
+  update          Show available versions; `update latest|nightly` replaces this binary
+  dev             Developer / diagnostic commands
 ```
 
 ### Analyze a dump
