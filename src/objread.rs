@@ -367,7 +367,7 @@ fn read_array_from(
 }
 
 /// Decode a Java 9+ compact `String`'s `byte[] value` with its `byte coder`
-/// (`0` = LATIN1, `1` = UTF-16 big-endian) into text.
+/// (`0` = LATIN1, `1` = UTF-16 in native, i.e. little-endian, order) into text.
 pub fn text_from_bytes(elems: &[FieldValue], coder: i64) -> String {
     let bytes: Vec<u8> = elems
         .iter()
@@ -379,7 +379,7 @@ pub fn text_from_bytes(elems: &[FieldValue], coder: i64) -> String {
     if coder == 1 {
         let units: Vec<u16> = bytes
             .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&units)
     } else {

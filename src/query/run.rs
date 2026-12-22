@@ -638,10 +638,11 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
         if arr_addr == 0 {
             return;
         } // null backing array — skip
-        // Read coder byte (0=LATIN1, 1=UTF16). Default to 1 (JDK8 char[]).
+        // Read coder byte (0=LATIN1, 1=UTF16 little-endian). No coder field:
+        // JDK8 `char[]` (UTF-16BE).
         let coder = match coder_off {
             Some(co) if co < blob.len() => blob[co],
-            _ => 1,
+            _ => crate::pass2::CODER_CHAR_ARRAY,
         };
         state.capture.insert(src_idx as u32, arr_addr, coder);
     }
@@ -4317,7 +4318,7 @@ impl ReplCache {
             }
             let coder = match coder_off {
                 Some(co) if co < blob.len() => blob[co],
-                _ => 1,
+                _ => crate::pass2::CODER_CHAR_ARRAY,
             };
             // Look up the dense index for this object address.
             if let Some(dense_idx) = id_map.index_of(obj_addr) {

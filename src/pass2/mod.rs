@@ -2188,7 +2188,7 @@ impl Pass2 {
                         if arr_addr != 0 {
                             let coder = string_coder_off
                                 .and_then(|off| scratch.get(off).copied())
-                                .unwrap_or(1);
+                                .unwrap_or(CODER_CHAR_ARRAY);
                             captured_string_instances.push((addr, arr_addr, coder));
                         }
                     }
@@ -3190,24 +3190,26 @@ mod tests {
 
     #[test]
     fn decode_utf16be_string() {
-        // coder 1 = UTF-16BE: pair bytes big-endian.
-        // "main" as UTF-16BE.
+        // coder 1 = byte[] UTF-16 in native (little-endian) order.
         let utf16: Vec<u8> = "main"
             .encode_utf16()
-            .flat_map(|u| u.to_be_bytes())
+            .flat_map(|u| u.to_le_bytes())
             .collect();
         assert_eq!(decode_java_string(&utf16, 1), "main");
         // A non-Latin code point that needs UTF-16 (U+4E2D 中).
-        let cjk: Vec<u8> = "中".encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+        let cjk: Vec<u8> = "中".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         assert_eq!(decode_java_string(&cjk, 1), "中");
     }
 
     #[test]
     fn decode_java8_char_array_is_utf16() {
         // Java 8 Strings have a char[] value and NO coder field; the resolver
-        // passes coder 1 (UTF16) for them. A char[] holds UTF-16BE code units.
+        // passes CODER_CHAR_ARRAY for them. A char[] holds UTF-16BE code units.
         let chars: Vec<u8> = "hi".encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
-        assert_eq!(decode_java_string(&chars, 1), "hi");
+        assert_eq!(
+            decode_java_string(&chars, super::strings::CODER_CHAR_ARRAY),
+            "hi"
+        );
     }
 
     #[test]

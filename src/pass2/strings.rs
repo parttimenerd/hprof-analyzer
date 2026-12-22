@@ -528,21 +528,31 @@ pub(crate) fn truncate_on_char_boundary(s: &mut String, max_bytes: usize) {
 /// `String`. `coder` follows the JDK 9+ `String.coder` convention:
 ///
 /// - `0` = LATIN1: one byte per char, interpreted as ISO-8859-1.
-/// - `1` = UTF16: two bytes per char, big-endian (HPROF byte order).
+/// - `1` = UTF16 in a `byte[]`: raw VM memory, so native (little-endian) order.
+/// - [`CODER_CHAR_ARRAY`] = a JDK 8 `char[]` (no `coder` field): HPROF writes
+///   its elements big-endian.
 ///
-/// A JDK 8 `char[] value` has no `coder` field; callers pass `coder == 1`
-/// because HPROF stores its chars as big-endian UTF-16 code units. Any other
-/// `coder` value is treated as UTF16 (the only multi-byte case). Reusable by
-/// later String-decoding stages.
+/// Reusable by later String-decoding stages.
+/// Pseudo-coder for JDK 8 Strings (`char[] value`, no `coder` field).
+pub const CODER_CHAR_ARRAY: u8 = 2;
+
 pub fn decode_java_string(bytes: &[u8], coder: u8) -> String {
     if coder == 0 {
         // LATIN1 / ISO-8859-1: each byte is a Unicode code point 0..=255.
         bytes.iter().map(|&b| b as char).collect()
-    } else {
-        // UTF-16BE: pair bytes big-endian, lossily decode surrogates.
+    } else if coder == CODER_CHAR_ARRAY {
+        // JDK 8 `char[]`: HPROF writes each element as a big-endian u16.
         let units: Vec<u16> = bytes
             .chunks_exact(2)
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        // JDK 9+ `byte[]` with `coder == 1`: raw VM memory, i.e. UTF-16 in the
+        // dumping machine's native order (little-endian on x86-64/AArch64).
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&units)
     }

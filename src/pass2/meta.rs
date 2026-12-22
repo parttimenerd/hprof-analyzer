@@ -7,8 +7,8 @@ use std::io;
 use crate::{pass1::Pass1, types::HprofType};
 
 use super::{
-    ThreadProps, ThreadStack, collect_blobs, collect_blobs_indexed, decode_java_string,
-    field_offset, read_ref, scan_class_dumps,
+    CODER_CHAR_ARRAY, ThreadProps, ThreadStack, collect_blobs, collect_blobs_indexed,
+    decode_java_string, field_offset, read_ref, scan_class_dumps,
 };
 
 /// Cached byte offsets of the `(daemon, priority, threadStatus)` fields within a
@@ -895,7 +895,7 @@ impl<'a> ThreadWorklist<'a> {
                         let arr_ref = read_ref(&blob[value_off..], obj_ref_width);
                         let coder = match coder_off {
                             Some(co) if co < blob.len() => blob[co],
-                            _ => 1, // Java 8 char[]: no coder field → UTF16
+                            _ => CODER_CHAR_ARRAY, // Java 8 char[]: no coder field
                         };
                         if arr_ref != 0 {
                             self.string_to_arr.insert(addr, (arr_ref, coder));
@@ -1416,7 +1416,7 @@ impl<'a> PropsWorklist<'a> {
                     let arr_ref = read_ref(&blob[value_off..], obj_ref_width);
                     let coder = match coder_off {
                         Some(co) if co < blob.len() => blob[co],
-                        _ => 1,
+                        _ => CODER_CHAR_ARRAY,
                     };
                     if arr_ref != 0 {
                         self.string_to_arr.insert(addr, (arr_ref, coder));
