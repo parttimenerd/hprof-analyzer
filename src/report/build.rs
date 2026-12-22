@@ -136,7 +136,11 @@ fn build_obj_graph_flat(
             queue.push_back(root);
         }
     }
-    roots.sort_unstable_by(|&a, &b| g.retained[b as usize].cmp(&g.retained[a as usize]));
+    roots.sort_unstable_by(|&a, &b| {
+        g.retained[b as usize]
+            .cmp(&g.retained[a as usize])
+            .then(a.cmp(&b))
+    });
 
     let mut visited: HashSet<u32> = HashSet::new();
     while let Some(node) = queue.pop_front() {
@@ -305,7 +309,12 @@ fn build_obj_graph_flat(
             if let Some(hm) = histograms.remove(&node) {
                 let mut rows: Vec<(u32, u32, u64)> =
                     hm.iter().map(|(&ci, &(cnt, sh))| (ci, cnt, sh)).collect();
-                rows.sort_unstable_by_key(|r| std::cmp::Reverse(r.2));
+                rows.sort_unstable_by(|a, b| {
+                    b.2.cmp(&a.2).then_with(|| {
+                        let name = |ci: u32| g.class_names.get(ci as usize);
+                        name(a.0).cmp(&name(b.0)).then(a.0.cmp(&b.0))
+                    })
+                });
                 rows.truncate(TOP_K);
                 node_entry.subtree_classes = rows
                     .into_iter()
@@ -1097,7 +1106,7 @@ fn build_nio_buffer_owners(g: &Graph, root_path_max_depth: usize) -> Vec<NioBuff
     }
 
     let mut records = g.direct_byte_buffer_top_records.clone();
-    records.sort_unstable_by_key(|b| std::cmp::Reverse(b.1));
+    records.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     records.truncate(20);
 
     let mut owners = Vec::with_capacity(records.len());
@@ -2394,6 +2403,7 @@ fn build_dominator_analysis(
             .domd_shallow
             .cmp(&dom_entries[a].domd_shallow)
             .then(dom_entries[b].domd_count.cmp(&dom_entries[a].domd_count))
+            .then_with(|| g.class_names[a].cmp(&g.class_names[b]))
             .then(a.cmp(&b))
     });
     order.truncate(IMMEDIATE_DOMINATORS_CAP);
@@ -3296,7 +3306,11 @@ fn build_system_overview(
                 shallow_heap,
             })
             .collect();
-        prim_array_by_type.sort_by_key(|k| std::cmp::Reverse(k.shallow_heap));
+        prim_array_by_type.sort_by(|a, b| {
+            b.shallow_heap
+                .cmp(&a.shallow_heap)
+                .then_with(|| a.kind.cmp(&b.kind))
+        });
         if prim_array_by_type.len() < 2 {
             prim_array_by_type.clear();
         }
@@ -3395,7 +3409,13 @@ fn build_system_overview(
     let mut order: Vec<usize> = (0..class_count)
         .filter(|&ci| remap[ci] as usize == ci)
         .collect();
-    order.sort_unstable_by(|&a, &b| hist[b].retained.cmp(&hist[a].retained).then(a.cmp(&b)));
+    order.sort_unstable_by(|&a, &b| {
+        hist[b]
+            .retained
+            .cmp(&hist[a].retained)
+            .then_with(|| g.class_names[a].cmp(&g.class_names[b]))
+            .then(a.cmp(&b))
+    });
     let mut histogram: Vec<HistRow> = order
         .iter()
         .copied()
@@ -3551,7 +3571,11 @@ fn build_system_overview(
                 })
             })
             .collect();
-        rows.sort_unstable_by_key(|b| std::cmp::Reverse(b.retained));
+        rows.sort_unstable_by(|a, b| {
+            b.retained
+                .cmp(&a.retained)
+                .then_with(|| a.pretty_class.cmp(&b.pretty_class))
+        });
         rows.truncate(SELF_REF_CAP);
         rows
     };
@@ -3633,7 +3657,11 @@ fn build_system_overview(
                 avg_shallow: r.shallow.checked_div(r.instances).unwrap_or(0),
             })
             .collect();
-        rows.sort_unstable_by_key(|r| std::cmp::Reverse(r.total_shallow));
+        rows.sort_unstable_by(|a, b| {
+            b.total_shallow
+                .cmp(&a.total_shallow)
+                .then_with(|| a.pretty_class.cmp(&b.pretty_class))
+        });
         rows
     };
 
@@ -3663,7 +3691,11 @@ fn build_system_overview(
                 }
             })
             .collect();
-        rows.sort_unstable_by_key(|r| std::cmp::Reverse(r.total_header_bytes));
+        rows.sort_unstable_by(|a, b| {
+            b.total_header_bytes
+                .cmp(&a.total_header_bytes)
+                .then_with(|| a.pretty_class.cmp(&b.pretty_class))
+        });
         rows.truncate(30);
         rows
     };
@@ -3698,6 +3730,7 @@ fn build_system_overview(
             unreach_shallow[b]
                 .cmp(&unreach_shallow[a])
                 .then(unreach_count[b].cmp(&unreach_count[a]))
+                .then_with(|| g.class_names[a].cmp(&g.class_names[b]))
                 .then(a.cmp(&b))
         });
         order.truncate(UNREACHABLE_HISTOGRAM_CAP);
@@ -4226,6 +4259,11 @@ pub(crate) fn build_leak_suspects(
     suspects.sort_unstable_by(|a, b| {
         b.retained
             .cmp(&a.retained)
+            .then_with(|| {
+                g.class_names
+                    .get(a.class_idx)
+                    .cmp(&g.class_names.get(b.class_idx))
+            })
             .then(a.class_idx.cmp(&b.class_idx))
             .then(a.obj_idx.cmp(&b.obj_idx))
     });
@@ -5632,8 +5670,12 @@ fn build_top_consumers(
     let mut class_order: Vec<usize> = (0..class_count)
         .filter(|&ci| class_retained[ci] > 0)
         .collect();
-    class_order
-        .sort_unstable_by(|&a, &b| class_retained[b].cmp(&class_retained[a]).then(a.cmp(&b)));
+    class_order.sort_unstable_by(|&a, &b| {
+        class_retained[b]
+            .cmp(&class_retained[a])
+            .then_with(|| g.class_names[a].cmp(&g.class_names[b]))
+            .then(a.cmp(&b))
+    });
 
     // ── Holder breakdown: two O(n) passes over all objects ────────────────────
     // Pass 1: for each obj whose class is in top-N, accumulate

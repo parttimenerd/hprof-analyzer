@@ -846,7 +846,11 @@ pub fn capture_type_ref_and_obj_graph(
             .filter_map(|(i, &s)| if s >= threshold { Some(i as u32) } else { None })
             .collect();
         if nodes.len() > top_n {
-            nodes.sort_unstable_by(|&a, &b| g.shallow[b as usize].cmp(&g.shallow[a as usize]));
+            nodes.sort_unstable_by(|&a, &b| {
+                g.shallow[b as usize]
+                    .cmp(&g.shallow[a as usize])
+                    .then(a.cmp(&b))
+            });
             nodes.truncate(top_n);
         }
         nodes
@@ -1099,7 +1103,11 @@ pub fn capture_obj_graph_edges(g: &Graph, top_n: usize, edge_cap: usize) -> ObjG
             .collect();
         // If we overshot, sort and truncate.
         if nodes.len() > top_n {
-            nodes.sort_unstable_by(|&a, &b| g.shallow[b as usize].cmp(&g.shallow[a as usize]));
+            nodes.sort_unstable_by(|&a, &b| {
+                g.shallow[b as usize]
+                    .cmp(&g.shallow[a as usize])
+                    .then(a.cmp(&b))
+            });
             nodes.truncate(top_n);
         }
         nodes

@@ -6949,8 +6949,8 @@ _Shallow heap is additive; retained sets overlap — nested subtrees are counted
 | `jdk.internal.reflect.DirectConstructorHandleAccessor`                  |       8 |    192 B |   1.4 KB | ▏                |
 | `java.lang.ClassValue$Entry`                                            |       6 |    192 B |    352 B | ▏                |
 | `java.lang.ref.WeakReference`                                           |       5 |    160 B |    160 B | ▏                |
-| `java.lang.invoke.DirectMethodHandle`                                   |       4 |    160 B |    384 B | ▏                |
 | `java.lang.invoke.BoundMethodHandle$Species_L`                          |       4 |    160 B |    544 B | ▏                |
+| `java.lang.invoke.DirectMethodHandle`                                   |       4 |    160 B |    384 B | ▏                |
 
 ### Garbage-Root Dominator Trees
 

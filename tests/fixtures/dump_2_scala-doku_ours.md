@@ -220,8 +220,8 @@ _Classes where object headers (12 bytes with compressed OOPs, 16 without) consum
 | 22 | `jdk.internal.util.WeakReferenceKey`              |       900 |         12 B |       10.5 KB |        37.5% |     32 B |
 | 23 | `java.lang.invoke.MethodType`                     |       894 |         12 B |       10.5 KB |        30.0% |     40 B |
 | 24 | `java.lang.invoke.ResolvedMethodName`             |       803 |         12 B |        9.4 KB |        75.0% |     16 B |
-| 25 | `cafesat.asts.core.Trees$PredicateSymbol`         |       729 |         12 B |        8.5 KB |        50.0% |     24 B |
-| 26 | `cafesat.api.Formulas$PropVar`                    |       729 |         12 B |        8.5 KB |        75.0% |     16 B |
+| 25 | `cafesat.api.Formulas$PropVar`                    |       729 |         12 B |        8.5 KB |        75.0% |     16 B |
+| 26 | `cafesat.asts.core.Trees$PredicateSymbol`         |       729 |         12 B |        8.5 KB |        50.0% |     24 B |
 | 27 | `java.lang.Class[]`                               |       725 |         12 B |        8.5 KB |        38.4% |     31 B |
 | 28 | `java.lang.invoke.LambdaForm$Name`                |       503 |         12 B |        5.9 KB |        37.5% |     32 B |
 | 29 | `java.lang.String[]`                              |       449 |         12 B |        5.3 KB |        30.9% |     38 B |
@@ -1723,8 +1723,8 @@ _Shallow heap is additive; retained sets overlap — nested subtrees are counted
 | `jdk.internal.reflect.DirectConstructorHandleAccessor`                  |       8 |    192 B |   1.4 KB |
 | `java.lang.ClassValue$Entry`                                            |       6 |    192 B |    352 B |
 | `java.lang.ref.WeakReference`                                           |       5 |    160 B |    160 B |
-| `java.lang.invoke.DirectMethodHandle`                                   |       4 |    160 B |    384 B |
 | `java.lang.invoke.BoundMethodHandle$Species_L`                          |       4 |    160 B |    544 B |
+| `java.lang.invoke.DirectMethodHandle`                                   |       4 |    160 B |    384 B |
 
 ### Garbage-Root Dominator Trees
 

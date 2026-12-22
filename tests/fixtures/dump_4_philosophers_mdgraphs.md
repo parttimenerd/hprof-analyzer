@@ -7570,8 +7570,8 @@ _Shallow heap is additive; retained sets overlap — nested subtrees are counted
 | `java.lang.Thread`                                                      |       2 |    208 B |    520 B | ▏                |
 | `java.lang.ref.ReferenceQueue`                                          |       6 |    192 B |    624 B | ▏                |
 | `java.util.concurrent.locks.ReentrantLock$NonfairSync`                  |       6 |    192 B |    192 B | ▏                |
-| `java.lang.invoke.DirectMethodHandle`                                   |       4 |    160 B |    384 B | ▏                |
 | `java.lang.invoke.BoundMethodHandle$Species_L`                          |       4 |    160 B |    544 B | ▏                |
+| `java.lang.invoke.DirectMethodHandle`                                   |       4 |    160 B |    384 B | ▏                |
 | `java.util.WeakHashMap$Entry`                                           |       4 |    160 B |    160 B | ▏                |
 | `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` |       6 |    144 B |    144 B | ▏                |
 | `jdk.internal.reflect.DirectMethodHandleAccessor`                       |       4 |    128 B |    672 B | ▏                |

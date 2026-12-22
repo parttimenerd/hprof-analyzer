@@ -214,8 +214,8 @@ _Classes where object headers (12 bytes with compressed OOPs, 16 without) consum
 | 18 | `java.lang.Integer`                                   |       301 |         12 B |        3.5 KB |        75.0% |     16 B |
 | 19 | `sun.security.util.KnownOIDs`                         |       264 |         12 B |        3.1 KB |        30.0% |     40 B |
 | 20 | `java.lang.ThreadLocal$ThreadLocalMap$Entry`          |       261 |         12 B |        3.1 KB |        37.5% |     32 B |
-| 21 | `java.lang.Long`                                      |       256 |         12 B |        3.0 KB |        50.0% |     24 B |
-| 22 | `java.lang.Byte`                                      |       256 |         12 B |        3.0 KB |        75.0% |     16 B |
+| 21 | `java.lang.Byte`                                      |       256 |         12 B |        3.0 KB |        75.0% |     16 B |
+| 22 | `java.lang.Long`                                      |       256 |         12 B |        3.0 KB |        50.0% |     24 B |
 | 23 | `java.lang.Short`                                     |       256 |         12 B |        3.0 KB |        75.0% |     16 B |
 | 24 | `java.util.ImmutableCollections$Set12`                |       245 |         12 B |        2.9 KB |        50.0% |     24 B |
 | 25 | `java.util.HashSet`                                   |       212 |         12 B |        2.5 KB |        75.0% |     16 B |
@@ -2383,8 +2383,8 @@ _Shallow heap is additive; retained sets overlap — nested subtrees are counted
 | `java.lang.Thread`                                                      |       2 |    208 B |    520 B |
 | `java.lang.ref.ReferenceQueue`                                          |       6 |    192 B |    624 B |
 | `java.util.concurrent.locks.ReentrantLock$NonfairSync`                  |       6 |    192 B |    192 B |
-| `java.lang.invoke.DirectMethodHandle`                                   |       4 |    160 B |    384 B |
 | `java.lang.invoke.BoundMethodHandle$Species_L`                          |       4 |    160 B |    544 B |
+| `java.lang.invoke.DirectMethodHandle`                                   |       4 |    160 B |    384 B |
 | `java.util.WeakHashMap$Entry`                                           |       4 |    160 B |    160 B |
 | `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` |       6 |    144 B |    144 B |
 | `jdk.internal.reflect.DirectMethodHandleAccessor`                       |       4 |    128 B |    672 B |
