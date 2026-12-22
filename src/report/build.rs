@@ -2491,6 +2491,9 @@ fn build_dominator_analysis(
             .cmp(&a.dominated_retained)
             .then(a.dominator_class.cmp(&b.dominator_class))
             .then(a.dominated_class.cmp(&b.dominated_class))
+            .then(b.dominated_shallow.cmp(&a.dominated_shallow))
+            .then(b.pair_count.cmp(&a.pair_count))
+            .then_with(|| a.top_app_dominator.cmp(&b.top_app_dominator))
     });
     let pairs_total_count = pairs_vec.len() as u64;
     // Beyond the first IMDOM_PAIRS_ALWAYS rows keep only pairs that account
