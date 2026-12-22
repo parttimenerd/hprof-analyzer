@@ -2097,7 +2097,23 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             HprofType::Double => read_be(blob, o, 8)
                 .map(|v| QueryValue::Float(f64::from_bits(v)))
                 .unwrap_or(QueryValue::Null),
-            HprofType::Object => QueryValue::Null,
+            // A reference field yields the referenced object (null stays null).
+            // The scan has no class-of-index table, so the class is shown as
+            // `?`; `toString(x.f)` / `x.f.g` resolve properly via RefWalk.
+            HprofType::Object => {
+                let w = self.resolver.ref_width();
+                match read_be(blob, o, w) {
+                    Some(addr) if addr != 0 => match self.resolver.index_of_addr(addr) {
+                        Some(idx) => QueryValue::ObjRef {
+                            index: idx as u64,
+                            class: "?".to_string(),
+                            addr: Some(addr),
+                        },
+                        None => QueryValue::Null,
+                    },
+                    _ => QueryValue::Null,
+                }
+            }
         }
     }
     fn where_passes(&self, src_idx: usize, class_id: u64, blob: &[u8]) -> bool {

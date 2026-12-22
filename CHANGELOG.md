@@ -4,6 +4,11 @@ All notable changes to hprof-analyzer are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **OQL: String fields read through a reference** (the 0.4.0 known limit) — `h.route` on an object reference was always `null`, and `toString(h.route)` / `toString(h.ctx.route)` ignored the field path and returned the holder object. A reference field now yields the referenced object, and `toString(<path>)` decodes the String it points to (null reference or missing backing array: `null`; non-String target: the usual object rendering).
+- **UTF-16 Strings from JDK 9+ dumps decoded as garbage** — a `byte[]` with `coder` 1 holds raw VM memory, i.e. little-endian UTF-16 on x86-64/AArch64, but was read big-endian (`日本x` came out as `栀⼠愀`-style text). Affects `toString`, thread names, system properties and duplicate-string samples. JDK 8 `char[]` Strings (big-endian in HPROF) are unchanged.
+
 ## [0.4.0] — 2026-12-21
 
 ### Added

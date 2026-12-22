@@ -1803,6 +1803,20 @@ fn eval_late_pred_impl(
             {
                 return true;
             }
+            // A comparison on plain instance fields (`h.route IS NOT NULL`,
+            // `s.coder = 1`) was already applied at scan time, where the field
+            // blob is available; the late window has no blob and would see Null
+            // (dropping every row). Pass such comparisons through.
+            if pred_has_attr_dyn(p, &|a| matches!(a, Attr::Field(_)))
+                && !pred_has_attr_dyn(p, &|a| {
+                    !matches!(
+                        a,
+                        Attr::Field(_) | Attr::ObjectId | Attr::ObjectAddress | Attr::UsedHeapSize
+                    )
+                })
+            {
+                return true;
+            }
             let lv = eval_late_expr_multi(lhs, idx, ret, ctx, like_regexes);
             let rv = eval_late_expr_multi(rhs, idx, ret, ctx, like_regexes);
             cmp_late_qv(&lv, *op, &rv, like_regexes)
@@ -2440,9 +2454,18 @@ fn project_tail(
         },
         // `@name` tail: the walked-to object is a String — look up its decoded text
         // in the string-values table (populated when needs.string_values is true).
-        Attr::ToString(_) => ctx
-            .string_value(dense)
-            .map(|s| QueryValue::Str(s.to_string())),
+        Attr::ToString(_) => match ctx.string_value(dense) {
+            Some(s) => Some(QueryValue::Str(s.to_string())),
+            // Not a decodable String: a String whose backing array is not in the
+            // dump stays null; any other object keeps MAT's `<class> @ 0x<addr>`.
+            None => match ctx.class_name_of(dense) {
+                Some(c) if c != "java.lang.String" => Some(QueryValue::Str(format!(
+                    "{c} @ 0x{:x}",
+                    ctx.id_map.to_addr_opt(dense).unwrap_or(0)
+                ))),
+                _ => None,
+            },
+        },
         // `.@usedHeapSize` tail (e.g. `s.value.@usedHeapSize`, the String's
         // backing-array bytes): the late window carries per-object shallow sizes.
         Attr::UsedHeapSize => ctx

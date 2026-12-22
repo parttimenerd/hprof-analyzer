@@ -1213,14 +1213,13 @@ These constructs produce results matching MAT (modulo the reachability note belo
 
 ### Silent NULLs (not an error, but worth knowing)
 
-Some field navigations silently return `NULL` rather than raising an error, because the necessary type information is not available at plan time:
+One field navigation silently returns `NULL` rather than raising an error, because the necessary type information is not available at plan time:
 
 | Case | Example | Workaround |
 |------|---------|------------|
-| **Object-ref field navigation** | `x.parent` where `parent` is typed `Object` | Field names are known but types are not; the engine cannot auto-rewrite to a ref-walk at plan time. Use `@objectAddress` and a separate query to look up the referent. |
 | **Two-hop collection introspection** | `x.size` on `java.util.HashSet` | `HashSet` delegates to a backing `HashMap`; a single-hop field read returns `NULL`. Use `FROM INSTANCEOF java.util.AbstractCollection` to reach classes that store size directly. |
 
-Both limitations require extending the field-type schema (`FieldSchema` currently provides names only, not types). They are tracked for a future pass.
+Reference fields are not affected: `x.parent` yields the referenced object, and `toString(x.route)` / `toString(x.ctx.route)` decode the `java.lang.String` it points to (`null` for a null reference or a String whose backing array is not in the dump; a non-String target keeps the `<class> @ 0x<addr>` rendering).
 
 ### `--query-file` parse error format
 

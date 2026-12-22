@@ -2338,6 +2338,28 @@ fn rewrite_alias_refs_in_attr(
     }
 }
 
+/// `toString(h.route)` / `toString(h.ctx.route)`: the argument is a field path
+/// below the FROM alias, not the alias itself. Lower it to a `RefPath` whose
+/// tail decodes the String the last hop points to (non-String targets keep the
+/// object rendering; null/missing arrays yield null). Returns `None` for the
+/// bare alias (`toString(h)`) or an argument without a dotted path.
+fn tostring_path(arg: &str, alias: Option<&str>) -> Option<Attr> {
+    let stripped = match alias {
+        Some(al) => arg.strip_prefix(&format!("{al}.")).unwrap_or(arg),
+        None => arg,
+    };
+    if !arg.contains('.') || stripped.is_empty() {
+        return None;
+    }
+    let hops: Vec<String> = stripped.split('.').map(str::to_string).collect();
+    let last = hops.last().cloned().unwrap_or_default();
+    Some(Attr::RefPath {
+        hops,
+        tail: Box::new(Attr::ToString(last)),
+        role: crate::query::ast::RefRole::ProjectionOnly,
+    })
+}
+
 fn normalize_select_item(item: &mut SelectItem, alias: Option<&str>) {
     // If this item is exactly the bare alias name (no dot), rewrite it to Star —
     // the alias denotes the FROM object itself, just like `*`. This must fire
@@ -2358,8 +2380,12 @@ fn normalize_select_item(item: &mut SelectItem, alias: Option<&str>) {
         // `path(a, b)` operands are already resolved to Alias/Class at parse time;
         // they carry no dotted RefPath to normalize.
         SelectItem::Path { .. } => {}
-        // `toString(s)` carries a single alias token; no dotted path to normalize.
-        SelectItem::ToString(_) => {}
+        // `toString(s)` carries the alias; `toString(s.f.g)` is a field path.
+        SelectItem::ToString(arg) => {
+            if let Some(path) = tostring_path(arg, alias) {
+                *item = SelectItem::Attr(path);
+            }
+        }
         // `jsonify(s)` likewise carries only the FROM alias (plus an optional
         // literal depth), so there is no dotted path to normalize.
         SelectItem::Jsonify { .. } => {}
@@ -2547,6 +2573,12 @@ fn normalize_attr(a: &mut Attr, alias: Option<&str>) {
         }
         if let Some(e) = end {
             normalize_expr(e, alias);
+        }
+        return;
+    }
+    if let Attr::ToString(arg) = a {
+        if let Some(path) = tostring_path(arg, alias) {
+            *a = path;
         }
         return;
     }
