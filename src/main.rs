@@ -1327,7 +1327,12 @@ fn run_detect_secrets(input: &str, progress: ProgressWhen, verbatim: bool, forma
     let findings = patterns.finish_with_symbol_table(state, &cache.p1.strings);
 
     if findings.is_empty() {
-        eprintln!("No secrets found.");
+        // Human output is stdout like the findings; TSV stays machine-clean
+        // (empty stdout) with the notice on stderr.
+        match format {
+            SecretsFormat::Human => println!("No secrets found."),
+            SecretsFormat::Tsv => eprintln!("No secrets found."),
+        }
         return;
     }
 
@@ -1377,7 +1382,7 @@ fn run_detect_secrets(input: &str, progress: ProgressWhen, verbatim: bool, forma
         }
         SecretsFormat::Human => {
             let n_cats = categories.len();
-            eprintln!(
+            println!(
                 "Found {} secret(s) in {} categor{}:",
                 findings.len(),
                 n_cats,
@@ -1385,8 +1390,8 @@ fn run_detect_secrets(input: &str, progress: ProgressWhen, verbatim: bool, forma
             );
             for cat in &categories {
                 let items = &by_category[cat];
-                eprintln!();
-                eprintln!(
+                println!();
+                println!(
                     "  {cat} ({} value{})",
                     items.len(),
                     if items.len() == 1 { "" } else { "s" }
@@ -1410,7 +1415,7 @@ fn run_detect_secrets(input: &str, progress: ProgressWhen, verbatim: bool, forma
                     }
                 }
             }
-            eprintln!();
+            println!();
         }
     }
 }
