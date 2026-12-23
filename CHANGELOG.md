@@ -17,6 +17,7 @@ All notable changes to hprof-analyzer are documented here.
 - **OQL: primitive fields null next to `toString()` or a reference path** — such queries are finished in the late phase, which has no instance data, so `h.threadId` next to `toString(h.route)` came out `null`. The scan now keeps each carried object's primitive SELECT fields for the late projection.
 - **Thread locals listed once** — an object rooted in several stack frames appeared once per frame in a thread's local objects (and in the Markdown/HTML thread tables as "×2"), and the duplicates crowded distinct locals out of the per-thread cap of 20.
 - **Big Drop no longer names a non-dominant child** — instead of "its largest child is `Product` (0% of its retained heap)", a node that fans out into many small children is described as such.
+- **Diffuse headline retainer is no longer a warning** — "Largest retainer … is below the 50% dominance floor, so retention is not concentrated" was reported as a warning (and the biggest-objects fallback likewise), so every healthy heap opened with a warning-level headline (e.g. `threadlocal-pool-fixed`, `jcmd-dump`). Both are now info; a dominant culprit is still critical, a static-held cache is still a warning.
 
 
 ## [0.4.0] — 2026-12-21

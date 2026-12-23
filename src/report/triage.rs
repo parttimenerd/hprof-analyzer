@@ -1031,10 +1031,10 @@ impl Rule for HeadlineRetainer {
         );
         if let Some(s) = r.leaks.suspects.first() {
             // No suspect crossed CULPRIT_DOMINANT_PCT (primary_culprits is
-            // empty), so retention is NOT concentrated in one object. Emit a
-            // Warning — never Critical — with wording that does not claim
+            // empty), so retention is NOT concentrated in one object. Emit an
+            // Info (a healthy diffuse heap is not a problem) with wording that does not claim
             // dominance, consistent with Concentration calling this same state
-            // "diffuse" and with the already-Warning biggest_objects fallback
+            // "diffuse" and with the Info biggest_objects fallback
             // below.
             let kind = if s.is_single {
                 "a single object"
@@ -1044,7 +1044,7 @@ impl Rule for HeadlineRetainer {
             let value_hint = map_entry_value_suffix(&s.pretty_class, r);
             Some(signal_cls(
                 "headline-retainer",
-                TriageSeverity::Warning,
+                TriageSeverity::Info,
                 "Headline Retainer",
                 format!(
                     "Largest retainer `{}` ({}) holds {} ({:.1}% of reachable heap) — \
@@ -1063,7 +1063,7 @@ impl Rule for HeadlineRetainer {
         } else if let Some(o) = r.top.biggest_objects.first() {
             Some(signal_cls(
                 "headline-retainer",
-                TriageSeverity::Warning,
+                TriageSeverity::Info,
                 "Headline Retainer",
                 format!(
                     "`{}` retains {} ({:.1}% of reachable heap).",
@@ -5366,6 +5366,25 @@ mod tests {
     /// healthy intentional cache) must be reported as WARNING, not Critical, and
     /// name the static owner + the "verify unbounded growth" caveat — so a cold
     /// agent does not read it as a confirmed leak.
+    #[test]
+    fn diffuse_headline_retainer_is_info_not_warning() {
+        // A healthy heap with no dominant retainer must not raise a warning-level
+        // headline: the text itself says retention is not concentrated.
+        let mut r = base_report();
+        r.leaks.total_shallow = 1000;
+        r.leaks.suspects = vec![Suspect {
+            is_single: true,
+            pretty_class: "java.util.HashMap".into(),
+            instance_count: 1,
+            retained: 100,
+            ..Default::default()
+        }];
+        r.primary_culprits.clear();
+        let h = HeadlineRetainer.eval(&r).expect("headline always fires");
+        assert_eq!(h.severity, TriageSeverity::Info);
+        assert!(h.detail.contains("not concentrated"), "{}", h.detail);
+    }
+
     #[test]
     fn static_held_cache_downgrades_headline_and_concentration_to_warning() {
         let mut r = base_report();

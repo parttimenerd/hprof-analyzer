@@ -47,7 +47,7 @@ const MAGIC: &[u8; 4] = b"HPCA";
 // stayed true and the stale report.json.zst was served as-is. Bump this on
 // any change that could alter the CONTENT of a freshly-built Report, not
 // just on raw array-format changes.
-pub(crate) const VERSION: u16 = 31; // 31: empty-collection heap share + severity, big-drop no-dominant-child wording, deduped thread locals; 30: UTF-16 byte[] Strings decode little-endian (thread names, dup samples); 29: report content fixes (no-overlap roll-ups, per-path multi-hop holders, histogram without 0-instance rows, resource handles, triage consolidation)
+pub(crate) const VERSION: u16 = 32; // 32: triage fixes (diffuse headline is Info, shutdown-hook count, component imbalance among app loaders, static owner naming, waste dedup); 31: empty-collection heap share + severity, big-drop no-dominant-child wording, deduped thread locals; 30: UTF-16 byte[] Strings decode little-endian (thread names, dup samples); 29: report content fixes (no-overlap roll-ups, per-path multi-hop holders, histogram without 0-instance rows, resource handles, triage consolidation)
 const ENTRY_SIZE: usize = 16 + 8 + 8; // name[16] + offset:u64 + len:u64
 
 // ── CacheMode ────────────────────────────────────────────────────────────────

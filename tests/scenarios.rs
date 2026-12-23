@@ -1027,7 +1027,7 @@ fn check_thread_as_transiter_no_triple_fire(report: &Report) {
         );
     }
 
-    // headline-retainer must fire (at Warning level since primary_culprits empty).
+    // headline-retainer must fire (at Info level since primary_culprits empty).
     let hr = report.triage.iter().find(|s| s.id == "headline-retainer");
     assert!(
         hr.is_some(),
