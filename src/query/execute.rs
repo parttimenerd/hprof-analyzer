@@ -1294,7 +1294,10 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             // OQL-4: LIMIT 0 is a zero-length request, not an early-stopped scan.
             // scan_limit=0 would make scan_satisfied() return true before any rows
             // are visited, causing truncated=true even though the user asked for 0 rows.
-            Some(lim) if lim > 0 => self.matched >= lim,
+            // Stop only once a (lim+1)th match was seen and refused (that sets
+            // `truncated`): stopping at exactly `lim` would flag `truncated`
+            // even when the scan had no further match to cut.
+            Some(lim) if lim > 0 => self.matched >= lim && self.truncated,
             _ => false,
         }
     }
@@ -4619,6 +4622,39 @@ mod tests {
         assert!(res.truncated);
     }
 
+    #[test]
+    fn limit_equal_to_available_rows_is_not_truncated() {
+        let q = crate::query::parse::parse("SELECT @objectId FROM com.acme.Foo LIMIT 2").unwrap();
+        let plan = crate::query::optimize::optimize(
+            pq(&q),
+            &q,
+            &crate::query::optimize::SchemaStats::default(),
+        );
+        let sc = schema(&[(10, "com.acme.Foo")]);
+        let mut ex = SingleScanExecutor::new(&q, &plan, &sc);
+        ex.visit_instance(3, 10, &[]);
+        ex.visit_instance(4, 10, &[]);
+        let res = ex.finish("q1");
+        assert_eq!(res.row_count, 2);
+        assert!(!res.truncated, "2 rows available, LIMIT 2: nothing was cut");
+    }
+
+    #[test]
+    fn limit_zero_is_not_truncated() {
+        let q = crate::query::parse::parse("SELECT @objectId FROM com.acme.Foo LIMIT 0").unwrap();
+        let plan = crate::query::optimize::optimize(
+            pq(&q),
+            &q,
+            &crate::query::optimize::SchemaStats::default(),
+        );
+        let sc = schema(&[(10, "com.acme.Foo")]);
+        let mut ex = SingleScanExecutor::new(&q, &plan, &sc);
+        ex.visit_instance(3, 10, &[]);
+        let res = ex.finish("q1");
+        assert_eq!(res.row_count, 0);
+        assert!(!res.truncated, "LIMIT 0 asks for nothing: nothing is cut");
+    }
+
     // --- Additional edge-case tests (beyond the plan's two) ---
 
     // --- MAT gap #5: quoted/regex FROM matcher unit tests ---
@@ -5841,12 +5877,17 @@ mod tests {
         assert!(!ex.scan_satisfied(), "not satisfied after 1 of 2");
         ex.visit_instance(2, 10, &[]);
         assert!(
-            ex.scan_satisfied(),
-            "must be satisfied after matched >= scan_limit"
+            !ex.scan_satisfied(),
+            "exactly scan_limit matches seen: more may or may not exist, keep scanning"
         );
         ex.visit_instance(3, 10, &[]);
+        assert!(
+            ex.scan_satisfied(),
+            "a match beyond scan_limit proves truncation: stop"
+        );
         let res = ex.finish("q1");
         assert_eq!(res.row_count, 2, "exactly 2 rows despite 3 visits");
+        assert!(res.truncated);
     }
 
     #[test]

@@ -5528,8 +5528,11 @@ mod tests {
         driver.visit_instance(0, 10, &[]);
         assert!(!driver.is_done(), "not done after 1 of 2");
         driver.visit_instance(1, 10, &[]);
-        assert!(driver.is_done(), "done after scan_limit reached");
-        // A third visit must be skipped (executor already satisfied).
+        assert!(
+            !driver.is_done(),
+            "exactly scan_limit matches seen: a further match decides `truncated`"
+        );
+        // The third match proves a row is cut: now the scan may stop.
         driver.visit_instance(2, 10, &[]);
         let state = driver.finish_state();
         let (finished, _pending) = state.into_parts();
@@ -5647,6 +5650,9 @@ mod tests {
             name: String::new(),
             oql: String::new(),
             columns: vec![QueryColumn { name: "c".into() }],
+        assert!(driver.is_done(), "done once scan_limit is exceeded");
+        // A fourth visit must be skipped (executor already satisfied).
+        driver.visit_instance(3, 10, &[]);
             rows: vals.iter().map(|&v| vec![QueryValue::Int(v)]).collect(),
             row_count: vals.len() as u64,
             truncated: false,

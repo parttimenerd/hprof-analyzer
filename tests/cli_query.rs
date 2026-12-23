@@ -9283,3 +9283,50 @@ fn group_by_aggregate_alias_is_an_error() {
         "expected an aggregate-alias error, got: {e}"
     );
 }
+
+/// BUG: `LIMIT 0` reported `truncated: true`; a LIMIT equal to the number of
+/// available rows did too.
+#[test]
+fn limit_truncated_flag_is_accurate() {
+    let Some(hprof) = philosophers() else { return };
+    let (json, ok, _) = heap_query_json(&hprof, "SELECT @objectId FROM java.lang.String LIMIT 0");
+    assert!(ok);
+    assert_eq!(json["row_count"], 0);
+    assert_eq!(json["truncated"], false, "LIMIT 0: {json}");
+    let t = query_table(&hprof, "SELECT @objectId FROM java.lang.String LIMIT 0");
+    assert!(!t.truncated, "LIMIT 0 via `query`: {t:?}");
+
+    // `--all` scans every object with the LIMIT pushed into the scan (early
+    // stop), the path that flagged `truncated` at exactly LIMIT rows.
+    let total = query_table_args(&hprof, &["--all"], "SELECT COUNT(*) FROM java.lang.Thread")
+        .cell(0, 0)
+        .parse::<u64>()
+        .unwrap();
+    assert!(total > 1);
+    let (exact, _, _) = heap_query_json_args(
+        &hprof,
+        &["--all"],
+        &format!("SELECT @objectId FROM java.lang.Thread LIMIT {total}"),
+    );
+    assert_eq!(exact["row_count"], total);
+    assert_eq!(
+        exact["truncated"], false,
+        "LIMIT == rows available: {exact}"
+    );
+    let (cut, _, _) = heap_query_json_args(
+        &hprof,
+        &["--all"],
+        &format!("SELECT @objectId FROM java.lang.Thread LIMIT {}", total - 1),
+    );
+    assert_eq!(cut["row_count"], total - 1);
+    assert_eq!(cut["truncated"], true, "a row was cut: {cut}");
+    let (beyond, _, _) = heap_query_json_args(
+        &hprof,
+        &["--all"],
+        &format!("SELECT @objectId FROM java.lang.Thread LIMIT {}", total + 1),
+    );
+    assert_eq!(
+        beyond["truncated"], false,
+        "LIMIT above row count: {beyond}"
+    );
+}

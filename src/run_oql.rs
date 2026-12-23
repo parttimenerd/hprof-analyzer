@@ -557,7 +557,10 @@ pub fn run_oql_escalated(
                         if r.rows.len() > lim {
                             r.rows.truncate(lim);
                             r.row_count = lim as u64;
-                            r.truncated = true;
+                            // LIMIT 0 asks for nothing: nothing is cut.
+                            if lim > 0 {
+                                r.truncated = true;
+                            }
                         }
                     }
                 }

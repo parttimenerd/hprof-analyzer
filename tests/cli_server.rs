@@ -796,3 +796,17 @@ fn server_oql_json_body() {
         &body[..body.len().min(400)]
     );
 }
+
+/// BUG: `LIMIT 0` reported `truncated: true`.
+#[test]
+fn server_oql_limit_zero_is_not_truncated() {
+    let Some(hprof) = philosophers() else { return };
+    let (mut child, port) = start_server(&hprof);
+    let (status, body) = curl_post(port, "/", "SELECT @objectId FROM java.lang.String LIMIT 0");
+    child.kill().ok();
+    child.wait().ok();
+    assert_eq!(status, 200, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).expect("JSON body");
+    assert_eq!(v["result"]["truncated"], false, "LIMIT 0: {body}");
+    assert_eq!(v["result"]["row_count"], 0, "{body}");
+}

@@ -270,3 +270,19 @@ fn mcp_http_port_requires_dump() {
         "error should explain that --http-port requires --dump, got: {stderr}"
     );
 }
+
+/// BUG: `LIMIT 0` reported `truncated: true`.
+#[test]
+fn mcp_http_limit_zero_is_not_truncated() {
+    let Some(hprof) = philosophers() else { return };
+    let (child, port) = start_mcp_http(&hprof);
+    let (s1, b1) = curl_post(
+        port,
+        "/query",
+        "SELECT @objectId FROM java.lang.String LIMIT 0",
+    );
+    kill(child);
+    assert_eq!(s1, 200, "{b1}");
+    let v1: serde_json::Value = serde_json::from_str(&b1).unwrap();
+    assert_eq!(v1[0]["truncated"], false, "{b1}");
+}
