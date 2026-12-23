@@ -1258,6 +1258,10 @@ fn run_check_redacted(input: &str) {
     }
 }
 
+/// Strings decoded and scanned per batch by `detect-secrets` (bounds the decoded
+/// text and referrer attribution held in memory at once).
+const SECRETS_BATCH_STRINGS: usize = 4_000_000;
+
 fn run_detect_secrets(input: &str, progress: ProgressWhen, verbatim: bool, format: SecretsFormat) {
     use hprof_analyzer::query::run::ReplCache;
     use hprof_analyzer::secrets::SecretPatterns;
@@ -1283,28 +1287,44 @@ fn run_detect_secrets(input: &str, progress: ProgressWhen, verbatim: bool, forma
         Err(e) => fail(format!("failed to load {input}: {e}")),
     };
 
-    let string_values = match cache.build_string_values() {
-        Ok(sv) => sv,
-        Err(e) => fail(format!("failed to extract string values: {e}")),
+    // Scan EVERY String, in bounded batches (never truncated, never one decoded
+    // copy of the whole heap): the secrets pass must not silently skip Strings.
+    let patterns = SecretPatterns::new();
+    let mut state = hprof_analyzer::secrets::ScanState::new();
+    let stats = {
+        let mut progress = |stage: &str| {
+            if show_progress {
+                eprint!("\r\x1b[K[hprof] {stage}...");
+            }
+        };
+        let r = cache.scan_strings_in_batches(
+            SECRETS_BATCH_STRINGS,
+            &mut progress,
+            &mut |values, attribution| patterns.scan_batch(values, attribution, &mut state),
+        );
+        if show_progress {
+            eprint!("\r\x1b[K");
+        }
+        match r {
+            Ok(st) => st,
+            Err(e) => fail(format!("failed to scan strings: {e}")),
+        }
     };
-
-    let string_idxs: std::collections::HashSet<u32> = string_values.keys().copied().collect();
-    if show_progress {
-        eprint!("\r\x1b[K[hprof] scanning referrers...");
+    if stats.decoded < stats.total {
+        eprintln!(
+            "warning: only {} of {} Strings could be decoded and scanned ({} had no readable backing array)",
+            stats.decoded,
+            stats.total,
+            stats.total - stats.decoded
+        );
     }
-    let attribution = match cache.build_string_referrers(&string_idxs, &string_values) {
-        Ok(a) => a,
-        Err(e) => fail(format!("failed to scan referrers: {e}")),
-    };
-    if show_progress {
-        eprint!("\r\x1b[K");
+    if stats.batches > 1 {
+        eprintln!(
+            "note: {} Strings scanned in {} batches; map-key labels only resolve within a batch",
+            stats.total, stats.batches
+        );
     }
-
-    let findings = SecretPatterns::new().scan_with_symbol_table(
-        &string_values,
-        &attribution,
-        &cache.p1.strings,
-    );
+    let findings = patterns.finish_with_symbol_table(state, &cache.p1.strings);
 
     if findings.is_empty() {
         eprintln!("No secrets found.");

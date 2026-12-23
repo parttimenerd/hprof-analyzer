@@ -41,6 +41,20 @@ pub struct SecretPatterns {
     context: Vec<CompiledContextPattern>,
 }
 
+/// Accumulates findings across several `scan_batch` calls so the heap can be
+/// scanned in bounded batches (never holding every decoded String at once).
+#[derive(Default)]
+pub struct ScanState {
+    seen: HashMap<(String, String), usize>,
+    findings: Vec<SecretFinding>,
+}
+
+impl ScanState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 struct CompiledPattern {
     category: &'static str,
     re: regex::Regex,
@@ -156,6 +170,31 @@ impl SecretPatterns {
             standalone,
             context,
         }
+    }
+
+    /// Scan one batch of decoded Strings, merging into `state`.
+    pub fn scan_batch(
+        &self,
+        string_values: &HashMap<u32, String>,
+        attribution: &HashMap<u32, Vec<(String, String)>>,
+        state: &mut ScanState,
+    ) {
+        self.scan_heap_strings_into(
+            string_values,
+            attribution,
+            &mut state.seen,
+            &mut state.findings,
+        );
+    }
+
+    /// Scan JVM symbol-table strings into `state` and return all findings.
+    pub fn finish_with_symbol_table(
+        &self,
+        mut state: ScanState,
+        symbol_strings: &HashMap<u64, String>,
+    ) -> Vec<SecretFinding> {
+        self.scan_symbol_strings_into(symbol_strings, &mut state.seen, &mut state.findings);
+        state.findings
     }
 
     /// Scan `string_values` (dense_idx → decoded string) for all patterns.

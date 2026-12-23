@@ -4264,6 +4264,17 @@ pub struct ReplCache {
     pub string_values_memo: std::sync::OnceLock<std::collections::HashMap<u32, String>>,
 }
 
+/// Coverage numbers of `ReplCache::scan_strings_in_batches`.
+#[derive(Debug, Clone, Copy)]
+pub struct StringScanStats {
+    /// Non-empty `java.lang.String` instances found in the dump.
+    pub total: usize,
+    /// Of those, how many had their backing array decoded and scanned.
+    pub decoded: usize,
+    /// Number of batches the Strings were processed in.
+    pub batches: usize,
+}
+
 impl ReplCache {
     /// Decoded String values for `toString(s)`, computed once per session.
     pub fn string_values_cached(&self) -> std::collections::HashMap<u32, String> {
@@ -4363,6 +4374,23 @@ impl ReplCache {
     /// from the cache; this re-scans the file once on demand).
     pub fn build_string_values(&self) -> std::io::Result<std::collections::HashMap<u32, String>> {
         use crate::query::stringvals::{STRING_VALUES_CAP, StringCapture};
+        let mut capture = StringCapture::new(STRING_VALUES_CAP);
+        self.scan_string_instances(|dense_idx, backing| match backing {
+            None => capture.insert_empty(dense_idx),
+            Some((arr_addr, coder)) => capture.insert(dense_idx, arr_addr, coder),
+        })?;
+        let id_size = self.id_size as u8;
+        let source2 = self.source.clone();
+        capture.decode_all(move || source2.open(), id_size)
+    }
+
+    /// One scan over every `java.lang.String` instance. Calls
+    /// `sink(dense_idx, None)` for an empty String (null backing array) and
+    /// `sink(dense_idx, Some((backing_array_addr, coder)))` otherwise.
+    fn scan_string_instances(
+        &self,
+        mut sink: impl FnMut(u32, Option<(u64, u8)>),
+    ) -> std::io::Result<()> {
         use crate::types::HprofType;
 
         let resolver = LiveResolver::new(
@@ -4379,7 +4407,6 @@ impl ReplCache {
         // memoized so we compute it at most once per class.
         let mut off_cache: std::collections::HashMap<u64, Option<(usize, Option<usize>)>> =
             std::collections::HashMap::new();
-        let mut capture = StringCapture::new(STRING_VALUES_CAP);
         let id_map = &self.p1.id_map;
 
         let source = self.source.clone();
@@ -4406,26 +4433,80 @@ impl ReplCache {
             for &b in &blob[value_off..value_off + ref_width] {
                 arr_addr = (arr_addr << 8) | b as u64;
             }
+            let Some(dense_idx) = id_map.index_of(obj_addr) else {
+                return;
+            };
             if arr_addr == 0 {
                 // Java "" has a null/zero backing array; record it as empty string
                 // so toString("") returns "" instead of null.
-                if let Some(dense_idx) = id_map.index_of(obj_addr) {
-                    capture.insert_empty(dense_idx as u32);
-                }
+                sink(dense_idx as u32, None);
                 return;
             }
             let coder = match coder_off {
                 Some(co) if co < blob.len() => blob[co],
                 _ => crate::pass2::CODER_CHAR_ARRAY,
             };
-            // Look up the dense index for this object address.
-            if let Some(dense_idx) = id_map.index_of(obj_addr) {
-                capture.insert(dense_idx as u32, arr_addr, coder);
+            sink(dense_idx as u32, Some((arr_addr, coder)));
+        })
+    }
+
+    /// Scan ALL Strings of the dump in bounded batches, never truncating.
+    ///
+    /// One scan records a compact `(dense_idx, backing_array_addr, coder)` triple
+    /// per non-empty String (16 bytes each). The triples are then processed
+    /// `batch_size` at a time: each batch decodes its backing arrays (one
+    /// `scan_prim_arrays` pass), attributes its Strings to their referrers (one
+    /// record pass) and is handed to `on_batch`; the decoded text is dropped
+    /// before the next batch. With a single batch (the common case) this costs
+    /// the same as the old unbounded path.
+    ///
+    /// Map-key labels resolve only against keys in the same batch, so on
+    /// multi-batch dumps a value whose key String landed in another batch gets
+    /// the generic label `value`.
+    pub fn scan_strings_in_batches(
+        &self,
+        batch_size: usize,
+        progress: &mut dyn FnMut(&str),
+        on_batch: &mut dyn FnMut(
+            &std::collections::HashMap<u32, String>,
+            &std::collections::HashMap<u32, Vec<(String, String)>>,
+        ),
+    ) -> std::io::Result<StringScanStats> {
+        let batch_size = batch_size.max(1);
+        progress("collecting Strings");
+        let mut refs: Vec<(u64, u32, u8)> = Vec::new();
+        self.scan_string_instances(|dense_idx, backing| {
+            if let Some((arr_addr, coder)) = backing {
+                refs.push((arr_addr, dense_idx, coder));
             }
         })?;
-
-        let source2 = self.source.clone();
-        capture.decode_all(move || source2.open(), id_size)
+        let total = refs.len();
+        let batches = total.div_ceil(batch_size);
+        let mut decoded = 0usize;
+        let id_size = self.id_size as u8;
+        for (bi, chunk) in refs.chunks(batch_size).enumerate() {
+            if batches > 1 {
+                progress(&format!("decoding batch {}/{batches}", bi + 1));
+            } else {
+                progress("decoding Strings");
+            }
+            let mut capture = crate::query::stringvals::StringCapture::new(usize::MAX);
+            for &(arr_addr, dense_idx, coder) in chunk {
+                capture.insert(dense_idx, arr_addr, coder);
+            }
+            let source = self.source.clone();
+            let values = capture.decode_all(move || source.open(), id_size)?;
+            decoded += values.len();
+            progress("scanning referrers");
+            let idxs: std::collections::HashSet<u32> = values.keys().copied().collect();
+            let attribution = self.build_string_referrers(&idxs, &values)?;
+            on_batch(&values, &attribution);
+        }
+        Ok(StringScanStats {
+            total,
+            decoded,
+            batches,
+        })
     }
 
     /// Scan all instances and record which (owner_class, field_label) holds

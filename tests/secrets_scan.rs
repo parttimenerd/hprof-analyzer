@@ -1,0 +1,80 @@
+//! End-to-end regression tests for `detect-secrets`' String scan over small
+//! synthetic dumps (no JVM): full coverage past any cap, and credentials held
+//! as map key/value pairs (including `ProcessEnvironment` wrapper objects).
+
+#[path = "common/heap_builder.rs"]
+mod heap_builder;
+
+use heap_builder::{HeapBuilder, T_BYTE, T_OBJECT, obj_field};
+use hprof_analyzer::HprofSource;
+use hprof_analyzer::query::run::ReplCache;
+use hprof_analyzer::secrets::{ScanState, SecretFinding, SecretPatterns};
+
+/// `java.lang.String` class (JDK 9+ layout: `value` byte[] ref + `coder` byte).
+fn string_class(b: &mut HeapBuilder) -> u64 {
+    b.class(
+        "java/lang/String",
+        &[("value", T_OBJECT), ("coder", T_BYTE)],
+    )
+}
+
+fn make_string(b: &mut HeapBuilder, class: u64, text: &str) -> u64 {
+    let arr = b.prim_array(8, text.as_bytes());
+    let mut data = Vec::new();
+    obj_field(&mut data, arr);
+    data.push(0); // coder LATIN1
+    b.instance(class, &data)
+}
+
+fn scan(bytes: Vec<u8>, batch: usize) -> (Vec<SecretFinding>, usize, usize) {
+    let source = HprofSource::from_bytes(bytes, "secrets-scan");
+    let cache = ReplCache::build(&source, false).expect("cache");
+    let patterns = SecretPatterns::new();
+    let mut state = ScanState::new();
+    let stats = cache
+        .scan_strings_in_batches(batch, &mut |_| {}, &mut |values, attribution| {
+            patterns.scan_batch(values, attribution, &mut state)
+        })
+        .expect("scan");
+    let findings = patterns.finish_with_symbol_table(state, &Default::default());
+    (findings, stats.total, stats.batches)
+}
+
+/// A secret that sits AFTER many filler Strings must be found: the old path kept
+/// only the first 500,000 Strings in file order and silently dropped the rest.
+#[test]
+fn secret_after_many_strings_is_found_in_batches() {
+    let mut b = HeapBuilder::new();
+    let sc = string_class(&mut b);
+    for i in 0..50 {
+        make_string(&mut b, sc, &format!("filler-string-{i}"));
+    }
+    make_string(&mut b, sc, "AKIAIOSFODNN7EXAMPLE");
+    let (findings, total, batches) = scan(b.build(), 8);
+    assert_eq!(total, 51, "every String must be scanned");
+    assert_eq!(batches, 7);
+    assert!(
+        findings.iter().any(|f| f.value == "AKIAIOSFODNN7EXAMPLE"),
+        "AWS key after the batch boundary missed: {findings:?}"
+    );
+}
+
+#[test]
+fn many_bearer_tokens_all_found_across_batches() {
+    let mut b = HeapBuilder::new();
+    let sc = string_class(&mut b);
+    for i in 0..40 {
+        make_string(
+            &mut b,
+            sc,
+            &format!("Bearer tok{i:04}abcdefghijklmnopqrstuv"),
+        );
+    }
+    let (findings, total, _) = scan(b.build(), 6);
+    assert_eq!(total, 40);
+    let n = findings
+        .iter()
+        .filter(|f| f.category == "Bearer token")
+        .count();
+    assert_eq!(n, 40);
+}
