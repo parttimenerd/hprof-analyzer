@@ -1786,26 +1786,43 @@ impl Rule for OverCapacityCollections {
 /// Constant-value arrays (--collections only). Reads
 /// `collections.constant_primitive_arrays`. Empty rows when --collections was off.
 struct ConstantValueArrays;
+impl ConstantValueArrays {
+    /// Rows that count: on a redacted dump every primitive array is zeroed, so
+    /// the zero-valued groups are an artifact of redaction, not a finding.
+    fn counted_rows(r: &Report) -> impl Iterator<Item = &crate::report::model::ConstantArrayRow> {
+        let redacted = r.redacted_input;
+        r.collections
+            .constant_primitive_arrays
+            .rows
+            .iter()
+            .filter(move |row| !(redacted && row.value == 0))
+    }
+}
 impl Rule for ConstantValueArrays {
     fn eval(&self, r: &Report) -> Option<TriageSignal> {
         let cpa = &r.collections.constant_primitive_arrays;
         if cpa.rows.is_empty() {
             return None;
         }
-        let sum: u64 = cpa.rows.iter().map(|row| row.shallow).sum();
+        let sum: u64 = Self::counted_rows(r).map(|row| row.shallow).sum();
         if sum < CONSTARR_FLOOR {
             return None;
         }
-        let big = cpa.rows.iter().max_by_key(|row| row.shallow)?;
+        let big = Self::counted_rows(r).max_by_key(|row| row.shallow)?;
         Some(signal_cls(
             "constant-value-arrays",
             TriageSeverity::Info,
             "Constant-Value Arrays",
             format!(
-                "{} in single-value primitive arrays; biggest group `{}` × {} instances — replace duplicates with a shared constant (e.g. `static final byte[] EMPTY = new byte[0]`).",
+                "{} in single-value primitive arrays; biggest group `{}` × {} instances — replace duplicates with a shared constant (e.g. `static final byte[] EMPTY = new byte[0]`).{}",
                 format_bytes(sum),
                 big.array_class,
                 fmt_count(big.objects),
+                if r.redacted_input {
+                    " Zero-filled arrays are excluded: this dump is redacted and redaction zeroes every primitive array."
+                } else {
+                    ""
+                },
             ),
             Some(("collections", "Collections")),
             &big.array_class,
@@ -1817,13 +1834,7 @@ impl Rule for ConstantValueArrays {
     }
 
     fn recoverable_bytes(&self, r: &Report) -> Option<u64> {
-        let sum: u64 = r
-            .collections
-            .constant_primitive_arrays
-            .rows
-            .iter()
-            .map(|row| row.shallow)
-            .sum();
+        let sum: u64 = Self::counted_rows(r).map(|row| row.shallow).sum();
         (sum > 0).then_some(sum)
     }
 }
@@ -6976,6 +6987,38 @@ mod tests {
         r.references.soft.as_mut().unwrap().reference_instances = 500;
         r.references.soft.as_mut().unwrap().null_referent_count = 0;
         assert!(SoftRefCacheExpansion.eval(&r).is_none());
+    }
+
+    #[test]
+    fn constant_value_arrays_ignore_zero_fill_on_redacted_dumps() {
+        use crate::report::model::ConstantArrayRow;
+        let mut r = base_report();
+        let row = |value: i64, shallow: u64| ConstantArrayRow {
+            array_class: "byte[]".into(),
+            length: 1024,
+            value,
+            objects: 100,
+            shallow,
+            ..Default::default()
+        };
+        r.collections.constant_primitive_arrays.rows =
+            vec![row(0, CONSTARR_FLOOR * 3), row(7, CONSTARR_FLOOR / 4)];
+        // Original dump: all groups count.
+        assert!(ConstantValueArrays.eval(&r).is_some());
+        // Redacted dump: zero-filled groups are an artifact; the rest is below the floor.
+        r.redacted_input = true;
+        assert!(ConstantValueArrays.eval(&r).is_none());
+        assert_eq!(
+            ConstantValueArrays.recoverable_bytes(&r),
+            Some(CONSTARR_FLOOR / 4)
+        );
+        // A big non-zero group still fires, and says why zeros are excluded.
+        r.collections
+            .constant_primitive_arrays
+            .rows
+            .push(row(9, CONSTARR_FLOOR * 2));
+        let s = ConstantValueArrays.eval(&r).expect("non-zero group fires");
+        assert!(s.detail.contains("redacted"), "{}", s.detail);
     }
 
     #[test]
