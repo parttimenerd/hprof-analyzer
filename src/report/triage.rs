@@ -3368,9 +3368,15 @@ impl Rule for SoftRefCacheExpansion {
         if live_refs < SOFT_CACHE_REF_FLOOR {
             return None;
         }
-        // Largest class retained only through soft references is the best signal;
-        // fall back to the largest class in the referent histogram.
-        let largest_retained: u64 = soft.referent_histogram.iter().map(|c| c.retained).sum();
+        // Bytes held through soft references. Referents reachable ONLY through a
+        // soft edge have no strong dominator (the referent edge is excluded from
+        // the dominator tree), so their `retained` is 0; their `shallow` is what
+        // the cache actually holds. Take the larger of the two per class.
+        let largest_retained: u64 = soft
+            .referent_histogram
+            .iter()
+            .map(|c| c.retained.max(c.shallow))
+            .sum();
         if largest_retained < SOFT_CACHE_RETAINED_FLOOR {
             return None;
         }
@@ -6920,6 +6926,14 @@ mod tests {
             .expect("500 MB soft-ref cache must fire");
         assert_eq!(s.id, "soft-ref-cache-expansion");
         assert!(s.detail.contains("com.example.CachedEntry"));
+
+        // Referents reachable only through soft refs have retained == 0 (no
+        // strong dominator); their shallow size is what the cache holds.
+        r.references.soft.as_mut().unwrap().referent_histogram[0].retained = 0;
+        assert!(
+            SoftRefCacheExpansion.eval(&r).is_some(),
+            "shallow bytes must count when retained is 0"
+        );
 
         // Too few live refs.
         r.references.soft.as_mut().unwrap().reference_instances = 500;
