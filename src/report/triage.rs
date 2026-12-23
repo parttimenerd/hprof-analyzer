@@ -252,8 +252,30 @@ const THREADLOCAL_VALUE_ENTRY_FLOOR: u32 = 500;
 const HUMONGOUS_ARRAY_FLOOR: u64 = 4 * 1024 * 1024;
 /// Top component retained share floor for the component-imbalance rule to fire.
 const COMPONENT_IMBALANCE_TOP_PCT: f64 = 60.0;
-/// Minimum number of components before the imbalance rule makes sense.
-const COMPONENT_IMBALANCE_MIN_COMPONENTS: usize = 3;
+/// Minimum number of application components before the imbalance rule makes sense.
+const COMPONENT_IMBALANCE_MIN_COMPONENTS: usize = 2;
+/// Absolute floor: the top application component must also retain at least
+/// this share of the WHOLE heap (the relative share is among app loaders only).
+const COMPONENT_IMBALANCE_MIN_HEAP_PCT: f64 = 15.0;
+/// The runner-up application loader must itself retain this share of the whole
+/// heap to count as a peer: an incidental tiny second loader (0.1%) next to the
+/// one real application is not a multi-app imbalance.
+const COMPONENT_IMBALANCE_MIN_PEER_PCT: f64 = 2.0;
+
+/// True for class loaders that are JVM/JDK infrastructure rather than a
+/// deployed application component: JDK classes (byte[], HashMap, ...) belong to
+/// `<boot>`, so it dominates every heap and says nothing about imbalance
+/// between applications. The source-file launcher's `MemoryClassLoader` holds
+/// the single demo application and is likewise not a competing component.
+fn is_infrastructure_loader(label: &str) -> bool {
+    let l = label.replace('.', "/");
+    l == "<boot>"
+        || l.starts_with("jdk/internal/loader/")
+        || l.starts_with("jdk/internal/reflect/")
+        || l.starts_with("sun/reflect/")
+        || l.starts_with("sun/misc/Launcher")
+        || l.starts_with("com/sun/tools/javac/launcher/")
+}
 
 const EXCEPTION_ACCUM_FLOOR: u64 = 50_000;
 const EXCEPTION_ACCUM_SHALLOW_FLOOR: u64 = 16 * 1024 * 1024;
@@ -4269,9 +4291,11 @@ impl Rule for HumongousObjectAllocation {
 
 /// Component (class-loader) retention imbalance.
 ///
-/// Reads `top_components`. Fires when the single top component retains
-/// ≥ [`COMPONENT_IMBALANCE_TOP_PCT`]% of the heap AND there are at least
-/// [`COMPONENT_IMBALANCE_MIN_COMPONENTS`] components — meaning one plugin,
+/// Reads `top_components`, restricted to application loaders (JDK/boot/launcher
+/// loaders excluded). Fires when the single top component retains
+/// ≥ [`COMPONENT_IMBALANCE_TOP_PCT`]% of the application components' retention
+/// (and ≥ [`COMPONENT_IMBALANCE_MIN_HEAP_PCT`]% of the whole heap) AND there are
+/// at least [`COMPONENT_IMBALANCE_MIN_COMPONENTS`] such components — meaning one plugin,
 /// module, or application within a multi-app server monopolizes the heap while
 /// all others are comparatively small. In OSGi, Jakarta EE, or embedded
 /// classloader architectures (Tomcat, OSGi Felix, JBoss modules) this pattern
@@ -4280,37 +4304,55 @@ impl Rule for HumongousObjectAllocation {
 struct ComponentRetentionImbalance;
 impl Rule for ComponentRetentionImbalance {
     fn eval(&self, r: &Report) -> Option<TriageSignal> {
-        let comps = &r.top_components.components;
+        // Only application loaders compete: see `is_infrastructure_loader`.
+        let comps: Vec<&crate::report::model::Component> = r
+            .top_components
+            .components
+            .iter()
+            .filter(|c| !is_infrastructure_loader(&c.loader_label))
+            .collect();
         if comps.len() < COMPONENT_IMBALANCE_MIN_COMPONENTS {
             return None;
         }
-        let top = comps.first()?;
-        // Use `pct_of_retained` (bounded to ≤100%), NOT `pct` — the latter sums
-        // per-class histogram retained and double-counts overlapping/shared
-        // retention, so it can exceed 100% (e.g. 439.7%), which is both
-        // impossible to report honestly and not mutually exclusive across
-        // components. `pct_of_retained` is a self-consistent basis.
-        if top.pct_of_retained < COMPONENT_IMBALANCE_TOP_PCT {
+        let top = *comps.first()?;
+        // Share among the application loaders (mutually exclusive basis; the
+        // per-class `pct` can exceed 100% from overlapping retention).
+        let app_total: u64 = comps.iter().map(|c| c.retained).sum();
+        if app_total == 0 {
+            return None;
+        }
+        let share =
+            |c: &crate::report::model::Component| c.retained as f64 / app_total as f64 * 100.0;
+        let top_share = share(top);
+        if top_share < COMPONENT_IMBALANCE_TOP_PCT {
+            return None;
+        }
+        // ... and a meaningful part of the whole heap in absolute terms, next to a
+        // runner-up that is a real component rather than an incidental loader.
+        let heap = r.leaks.total_shallow.max(r.overview.total_shallow);
+        if pct_of(top.retained, heap) < COMPONENT_IMBALANCE_MIN_HEAP_PCT
+            || pct_of(comps[1].retained, heap) < COMPONENT_IMBALANCE_MIN_PEER_PCT
+        {
             return None;
         }
         // Second component for comparison.
-        let second = &comps[1];
+        let second = comps[1];
         Some(signal(
             "component-retention-imbalance",
             TriageSeverity::Warning,
             "Component Retention Imbalance",
             format!(
-                "Component `{}` retains {:.1}% of heap ({}) while the next \
+                "Component `{}` retains {:.1}% of the application components' heap ({}) while the next \
                  largest component (`{}`) retains only {:.1}%. In a multi-module \
                  or multi-app deployment (OSGi, EE, Tomcat) this imbalance means \
                  one component dominates the heap. Investigate whether a \
                  class-loader-scoped cache, static field, or event-listener \
                  registration in `{}` is accumulating without a release path.",
                 top.loader_label,
-                top.pct_of_retained,
+                top_share,
                 format_bytes(top.retained),
                 second.loader_label,
-                second.pct_of_retained,
+                share(second),
                 top.loader_label,
             ),
             Some(("top-components", "Top Components")),
@@ -7269,49 +7311,66 @@ mod tests {
         use crate::report::model::{Component, TopComponents};
         let mut r = base_report();
 
-        // Fewer than 3 components: silent
+        r.overview.total_shallow = 1000;
+        let comp = |label: &str, retained: u64| Component {
+            loader_label: label.into(),
+            retained,
+            pct: retained as f64 / 10.0,
+            pct_of_retained: retained as f64 / 10.0,
+            top_classes: vec![],
+        };
+
+        // A single application loader plus JDK loaders: silent (this is the
+        // normal single-app heap where `<boot>` holds byte[]/HashMap/...).
         r.top_components = TopComponents {
             components: vec![
-                Component {
-                    loader_label: "app1".into(),
-                    retained: 900,
-                    pct: 90.0,
-                    pct_of_retained: 90.0,
-                    top_classes: vec![],
-                },
-                Component {
-                    loader_label: "app2".into(),
-                    retained: 100,
-                    pct: 10.0,
-                    pct_of_retained: 10.0,
-                    top_classes: vec![],
-                },
+                comp("<boot>", 990),
+                comp("jdk/internal/loader/ClassLoaders$AppClassLoader", 4),
+                comp("com/sun/tools/javac/launcher/MemoryClassLoader", 3),
             ],
         };
         assert!(
             ComponentRetentionImbalance.eval(&r).is_none(),
-            "only 2 components: silent"
+            "<boot> and JDK loaders are not competing components"
         );
 
-        r.top_components.components.push(Component {
-            loader_label: "system".into(),
-            retained: 10,
-            pct: 1.0,
-            pct_of_retained: 1.0,
-            top_classes: vec![],
-        });
-        // Now 3 components, top at 90% >= 60%: fires
+        // Two application loaders, one dominant: fires.
+        r.top_components = TopComponents {
+            components: vec![
+                comp("app1", 600),
+                comp("<boot>", 300),
+                comp("app2", 60),
+                comp("jdk/internal/loader/ClassLoaders$AppClassLoader", 10),
+            ],
+        };
         let s = ComponentRetentionImbalance
             .eval(&r)
-            .expect("90% top component must fire");
+            .expect("app1 is 91% of application retention and 60% of the heap");
         assert_eq!(s.id, "component-retention-imbalance");
         assert!(s.detail.contains("app1"));
         assert!(s.detail.contains("app2"));
+        assert!(!s.detail.contains("<boot>"));
 
-        // Top at only 50%: silent (rule reads the mutually-exclusive
-        // pct_of_retained basis, so both fields must drop below the floor).
-        r.top_components.components[0].pct = 50.0;
-        r.top_components.components[0].pct_of_retained = 50.0;
+        // A second application loader that is just incidental (0.1% of the heap)
+        // next to the one real application: silent.
+        r.top_components = TopComponents {
+            components: vec![comp("app1", 900), comp("app2", 1)],
+        };
+        assert!(ComponentRetentionImbalance.eval(&r).is_none());
+
+        // Dominant among app loaders but tiny in absolute terms: silent.
+        r.top_components = TopComponents {
+            components: vec![comp("<boot>", 900), comp("app1", 90), comp("app2", 10)],
+        };
+        assert!(
+            ComponentRetentionImbalance.eval(&r).is_none(),
+            "app1 is only 9% of the whole heap"
+        );
+
+        // Balanced application loaders: silent.
+        r.top_components = TopComponents {
+            components: vec![comp("app1", 400), comp("app2", 350)],
+        };
         assert!(ComponentRetentionImbalance.eval(&r).is_none());
     }
 
