@@ -130,9 +130,9 @@ const PARSER_FLOOR: u64 = 100_000;
 /// Parser-output shallow bytes floor: fires even at low instance count if
 /// the total shallow size is large (e.g. 1000 large DOM trees).
 const PARSER_SHALLOW_FLOOR: u64 = 8 * 1024 * 1024; // 8 MB
-/// String instance count + JNI global count that together signal intern() abuse.
-const INTERNED_STRING_FLOOR: u64 = 2_000_000;
-const INTERNED_JNI_FLOOR: u64 = 1_000;
+/// `Interned String` GC roots (HPROF sub-record 0x89, the VM's intern table)
+/// above which the intern table is considered bloated.
+const INTERNED_ROOT_FLOOR: u64 = 100_000;
 /// Object-array fill ratio (bp) below which arrays are "sparse"; must have
 /// >= this many tracked arrays and wasted share >= SPARSE_ARRAY_WASTED_PCT.
 const SPARSE_ARRAY_FILL_BP: u32 = 2_000; // 20%
@@ -2593,31 +2593,29 @@ impl Rule for ParserOutputAccumulation {
     }
 }
 
-/// Interned-string bloat. Reads `overview.histogram` (String count) and
-/// `overview.gc_roots_by_type` (JNI Global count). Fires when both are elevated,
-/// suggesting `String.intern()` is called at scale on dynamically generated values,
-/// causing the intern table to grow without bound.
+/// Interned-string bloat. Reads `overview.gc_roots_by_type` for the
+/// `Interned String` root type (HPROF `ROOT_INTERNED_STRING`, one root per
+/// string-table entry) and fires when it is very large — `String.intern()` on
+/// dynamic or user-supplied values.
+///
+/// Honest limits: HotSpot does NOT write its StringTable into heap dumps (the
+/// table is weakly held and no `Interned String` roots are emitted), and interned
+/// Strings do not produce JNI Global roots either. So on HotSpot dumps this rule
+/// stays silent and `String.intern()` abuse shows up as a large `java.lang.String`
+/// population instead (Heap Composition / Duplicate Strings). It fires only for
+/// VMs whose dumps do carry the intern table as roots. An earlier version keyed
+/// on JNI Global roots, which interning never creates, so it could never fire.
 struct InternedStringBloat;
 impl Rule for InternedStringBloat {
     fn eval(&self, r: &Report) -> Option<TriageSignal> {
-        let string_count = r
-            .overview
-            .histogram
-            .iter()
-            .find(|h| h.pretty_class == "java.lang.String")
-            .map(|h| h.instances)
-            .unwrap_or(0);
-        if string_count < INTERNED_STRING_FLOOR {
-            return None;
-        }
-        let jni_global_count = r
+        let interned_roots = r
             .overview
             .gc_roots_by_type
             .iter()
-            .find(|row| row.root_type == "JNI Global")
+            .find(|row| row.root_type == "Interned String")
             .map(|row| row.count)
             .unwrap_or(0);
-        if jni_global_count < INTERNED_JNI_FLOOR {
+        if interned_roots < INTERNED_ROOT_FLOOR {
             return None;
         }
         Some(signal(
@@ -2625,9 +2623,11 @@ impl Rule for InternedStringBloat {
             TriageSeverity::Warning,
             "Interned-String Bloat",
             format!(
-                "{} live `java.lang.String` instances with {} JNI Global roots — the intern table may be growing without bound from calls to `String.intern()` on dynamic or user-supplied values. Replace with a bounded cache (e.g. Guava `Interner` or `ConcurrentHashMap`) and avoid `intern()` on strings that are not truly constants.",
-                fmt_count(string_count),
-                fmt_count(jni_global_count),
+                "{} `Interned String` GC roots — the VM's intern table is very large, which \
+                 `String.intern()` on dynamic or user-supplied values produces. Replace with a \
+                 bounded cache (e.g. Guava `Interner` or `ConcurrentHashMap`) and avoid \
+                 `intern()` on strings that are not truly constants.",
+                fmt_count(interned_roots),
             ),
             Some(("system-overview", "System Overview")),
         ))
@@ -6511,22 +6511,27 @@ mod tests {
     }
 
     #[test]
-    fn interned_string_bloat_requires_both_conditions() {
+    fn interned_string_bloat_keys_on_interned_string_roots_only() {
         let mut r = base_report();
         r.overview.histogram = vec![hist_row("java.lang.String", 3_000_000, 96_000_000)];
+        // Many Strings and JNI Global roots, but no intern-table roots: silent
+        // (interning creates neither signal; HotSpot dumps carry no such roots).
         r.overview.gc_roots_by_type = vec![crate::report::model::GcRootTypeRow {
             root_type: "JNI Global".into(),
             count: 5_000,
         }];
-        assert!(InternedStringBloat.eval(&r).is_some());
-
-        // Too few strings.
-        r.overview.histogram[0].instances = 100;
         assert!(InternedStringBloat.eval(&r).is_none());
 
-        // Enough strings but too few JNI globals.
-        r.overview.histogram[0].instances = 3_000_000;
-        r.overview.gc_roots_by_type[0].count = 5;
+        // Intern-table roots above the floor: fires.
+        r.overview.gc_roots_by_type = vec![crate::report::model::GcRootTypeRow {
+            root_type: "Interned String".into(),
+            count: INTERNED_ROOT_FLOOR,
+        }];
+        let s = InternedStringBloat.eval(&r).expect("must fire");
+        assert!(s.detail.contains("Interned String"));
+
+        // Below the floor: silent.
+        r.overview.gc_roots_by_type[0].count = INTERNED_ROOT_FLOOR - 1;
         assert!(InternedStringBloat.eval(&r).is_none());
     }
 
