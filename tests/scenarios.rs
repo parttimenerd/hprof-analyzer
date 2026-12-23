@@ -1308,8 +1308,8 @@ fn check_hash_collisions_treeified(report: &Report) {
     assert!(
         sig.detail.starts_with(
             "2,000 keys of `scenarios.GridCell` share 4 of 1,024 buckets (~500 per used \
-             bucket, 4 tree bins) in a `java.util.HashMap` held by a static field of \
-             `scenarios.HashCollisions`."
+             bucket, 4 tree bins) in a `java.util.HashMap` held by static field \
+             `scenarios.HashCollisions.CACHE`."
         ),
         "{}",
         sig.detail
