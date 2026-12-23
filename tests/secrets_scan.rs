@@ -78,3 +78,20 @@ fn many_bearer_tokens_all_found_across_batches() {
         .count();
     assert_eq!(n, 40);
 }
+
+/// Only `java.lang.String` instances are Strings: other classes with an Object field
+/// named `value` (`HashMap$Node.value`, `AtomicReference`, ...) must not be decoded
+/// from that field as if it were a backing array.
+#[test]
+fn non_string_class_with_value_field_is_not_a_string() {
+    let mut b = HeapBuilder::new();
+    let sc = string_class(&mut b);
+    make_string(&mut b, sc, "plain");
+    let holder = b.class("shop/Holder", &[("value", T_OBJECT)]);
+    let arr = b.prim_array(8, b"AKIAIOSFODNN7EXAMPLE");
+    let mut d = Vec::new();
+    obj_field(&mut d, arr);
+    b.instance(holder, &d);
+    let (_, total, _) = scan(b.build(), 1000);
+    assert_eq!(total, 1, "Holder.value must not be treated as a String");
+}

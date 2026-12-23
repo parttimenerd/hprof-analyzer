@@ -4408,11 +4408,29 @@ impl ReplCache {
         let mut off_cache: std::collections::HashMap<u64, Option<(usize, Option<usize>)>> =
             std::collections::HashMap::new();
         let id_map = &self.p1.id_map;
+        // Only `java.lang.String` itself: many other classes (`HashMap$Node`,
+        // `AtomicReference`, ...) also have an Object field named `value`, and
+        // reading it as a String backing array yields no or garbage text.
+        let string_class_ids: std::collections::HashSet<u64> = self
+            .p1
+            .class_map
+            .iter()
+            .filter(|(_, ci)| {
+                self.p1
+                    .strings
+                    .get(&ci.name_id)
+                    .is_some_and(|n| n == "java/lang/String" || n == "java.lang.String")
+            })
+            .map(|(&addr, _)| addr)
+            .collect();
 
         let source = self.source.clone();
         let open = move || source.open();
         crate::pass2::scan_all_instances(&open, id_size, |obj_addr, class_id, blob| {
             let offs = *off_cache.entry(class_id).or_insert_with(|| {
+                if !string_class_ids.contains(&class_id) {
+                    return None;
+                }
                 let value_off = match resolver.field(class_id, "value") {
                     Some((off, HprofType::Object)) => off as usize,
                     _ => return None,
