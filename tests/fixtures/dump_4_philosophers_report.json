@@ -59426,10 +59426,12 @@
           "java.lang.Object[]"
         ],
         "owner_static_class": "scala.runtime.LazyVals$",
+        "owner_static_field": "monitors",
         "path": [
           {
             "depth": 0,
             "display_class": "scala.runtime.LazyVals$",
+            "is_class_mirror": true,
             "obj_index_1based": 146448,
             "object_index": 146447,
             "retained": 2622368
@@ -90153,7 +90155,7 @@
       "detail": "Largest retainer `scala.concurrent.stm.ccstm.InTxnImpl` (a class group) holds 2.7 MB (22.9% of reachable heap) — below the 50% dominance floor, so retention is not concentrated in one object.",
       "id": "headline-retainer",
       "nav_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-      "severity": "warning",
+      "severity": "info",
       "title": "Headline Retainer"
     },
     {
@@ -90188,14 +90190,6 @@
       "id": "empty-collection-cemetery",
       "severity": "info",
       "title": "Empty-Collection Cemetery"
-    },
-    {
-      "anchor": "top-components",
-      "anchor_label": "Top Components",
-      "detail": "Component `<boot>` retains 70.9% of heap (10.1 MB) while the next largest component (`java/net/URLClassLoader`) retains only 27.9%. In a multi-module or multi-app deployment (OSGi, EE, Tomcat) this imbalance means one component dominates the heap. Investigate whether a class-loader-scoped cache, static field, or event-listener registration in `<boot>` is accumulating without a release path.",
-      "id": "component-retention-imbalance",
-      "severity": "warning",
-      "title": "Component Retention Imbalance"
     }
   ],
   "waste_breakdown": [

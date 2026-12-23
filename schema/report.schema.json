@@ -1264,7 +1264,7 @@
       "description": "Approximate duplicate-`java.lang.String` analysis. Each String value is\ndecoded, hashed to a 64-bit value, and only the hash + length + occurrence\ncount is retained — the decoded bytes are dropped immediately, so RSS stays\nbounded regardless of dump size. Hash collisions merge distinct values (an\naccepted approximation). The unit of dedup is the String INSTANCE: two\nString instances with the same decoded value count as a duplicate even\nthough they usually hold separate backing arrays. Opt-in via `--find-duplicates`.",
       "properties": {
         "approx_wasted_bytes": {
-          "description": "Approx bytes wasted by duplication: Σ over duplicated values of (count-1)*first_seen_len.",
+          "description": "Bytes wasted by duplication: Σ over duplicated values of (count-1) × the\nreal cost of one duplicate (the 24 B-ish `String` object plus its backing\narray's header, padding and payload — not just the payload).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1337,6 +1337,13 @@
         },
         "total_string_instances": {
           "description": "Total java.lang.String instances scanned.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wasted_array_bytes": {
+          "default": 0,
+          "description": "The part of `approx_wasted_bytes` that is the duplicates' backing arrays.\nThose arrays also appear in the duplicate-primitive-array analysis, so the\nwaste breakdown subtracts this from it to count them once.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -2790,6 +2797,10 @@
         },
         "display_class": {
           "type": "string"
+        },
+        "is_class_mirror": {
+          "description": "True when this object is a `java.lang.Class` mirror, whose `display_class`\nis the name of the class it represents (its statics are what it holds).",
+          "type": "boolean"
         },
         "obj_index_1based": {
           "format": "uint",
