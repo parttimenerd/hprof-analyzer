@@ -700,7 +700,7 @@ hprof-analyzer detect-secrets --no-personal-data heap.hprof
 hprof-analyzer detect-secrets --verbatim heap.hprof
 ```
 
-Values are masked by default (`sk-an****...****t-AA`; e-mails keep the first character and the domain, cards the last four digits). Pass `--verbatim` only in a secure context — the output will contain live credentials. After `redact` (lean), String contents are zeroed, so neither group reports anything from the heap.
+Values are masked by default (`sk-an****...****t-AA`; e-mails keep the first character and the domain, cards the last four digits). Pass `--verbatim` only in a secure context — the output will contain live credentials. After `redact` (lean), String contents are zeroed, so neither group reports anything from the heap; only literals in the JVM symbol table (class-file constants such as a default e-mail address in the source) remain, and `redact --complete` removes those too.
 
 Skipped betterleaks rules: low-confidence rules and `skipReport` component rules (their entropy filters and word blocklists aren't implemented here, so they flood heap dumps with false positives), and the Alibaba Cloud rules, which match any 30–64-character alphanumeric value under a field or map key named `key` or `secret` — such as Spring bean names in `ConcurrentHashMap` keys. The key/value rule above is narrower on purpose: the key must END in password / passwd / passphrase / secret / token / api key / access key / private key / credential(s), and the value must look like a credential (at least 6 characters, no placeholder, not a number or boolean).
 

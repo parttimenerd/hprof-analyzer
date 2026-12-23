@@ -476,6 +476,12 @@ impl SecretPatterns {
                     }
                 }
             }
+            // Personal data in class-file literals (e.g. a default address in the source).
+            if self.include_pii {
+                crate::pii::scan(value, &mut |category, matched| {
+                    add_finding(seen, findings, category, &matched, symbol_location.clone());
+                });
+            }
         }
     }
 }
@@ -1342,6 +1348,25 @@ mod tests {
             1,
             "duplicate across sources must be deduplicated; got {findings:?}"
         );
+    }
+
+    #[test]
+    fn symbol_table_email_literal_found_unless_pii_excluded() {
+        let sym: HashMap<u64, String> = [(1u64, "admin@corp-shop.me".to_string())].into();
+        let r =
+            SecretPatterns::new().scan_with_symbol_table(&HashMap::new(), &HashMap::new(), &sym);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert_eq!(r[0].category, "Email address");
+        assert_eq!(
+            r[0].locations,
+            [("JVM symbol table".to_string(), "STRING_IN_UTF8".to_string())]
+        );
+        let none = SecretPatterns::with_personal_data(false).scan_with_symbol_table(
+            &HashMap::new(),
+            &HashMap::new(),
+            &sym,
+        );
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[test]
