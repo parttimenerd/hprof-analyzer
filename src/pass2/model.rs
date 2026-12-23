@@ -492,7 +492,10 @@ pub struct Graph {
     /// Thread stack local. The field-name index is 0 ("no name") unless
     /// field-name capture (graph/`--ref-paths`) was on. First static owner per
     /// pointee wins. Empty when no Class static field references any object.
-    pub static_owners: std::collections::HashMap<u32, (u32, u16)>,
+    pub static_owners: std::collections::HashMap<u32, (u32, u32)>,
+    /// Static-field name strings indexed by the second member of `static_owners`
+    /// values (independent of `field_name_pool`, which needs --ref-paths).
+    pub static_field_names: Vec<String>,
     /// Sum of `capacity` fields across all live `java/nio/DirectByteBuffer`
     /// instances. 0 when no such instances are found or the field cannot be
     /// resolved. Computed unconditionally during the pass2 field-decode scan.
@@ -1562,6 +1565,7 @@ impl InboundBuilder {
                             &mut edge_overflow_fwd,
                             &mut edge_overflow_inb,
                             None, // count_out: fill mode
+                            None, // static_edges: forward fill only
                         )?;
                     }
                     tags::HEAP_DUMP_END => break,
@@ -1978,6 +1982,7 @@ impl InboundBuilder {
                         None,      // count_out: fill mode
                         &mut 0u64, // forward side unused (do_fwd = false)
                         &mut inb_overflow,
+                        None,
                     ) {
                         Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(()),
                         other => other?,
@@ -2498,6 +2503,7 @@ mod obj_graph_tests {
             fwd_field_name_idx: None,
             field_name_pool: None,
             static_owners: std::collections::HashMap::new(),
+            static_field_names: Vec::new(),
             direct_byte_buffer_capacity_sum: 0,
             direct_byte_buffer_count: 0,
             direct_byte_buffer_cap_buckets: [0; 8],

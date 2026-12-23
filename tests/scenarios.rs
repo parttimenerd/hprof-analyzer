@@ -268,16 +268,65 @@ fn check_joint_node_thread(report: &Report) {
 }
 
 // ---------------------------------------------------------------------------
-// Scenario: static_cache_owner (GAP 1 — name the static-field GC-root owner)
+// Scenario: static_owner_via_class_mirror — a class B's static points at class
+// A's `Class` mirror (like `LauncherHelper.mainClass` -> the main class), and
+// A's static holds the container. The owner must be A + its field, never B.
 // ---------------------------------------------------------------------------
 
-fn opts_with_ref_paths() -> AnalyzeOptions {
-    let mut o = AnalyzeOptions::default();
-    // Capture per-edge field names so the static-field NAME (not just the
-    // owning class) is resolved.
-    o.ref_paths = true;
-    o
+fn build_static_owner_via_class_mirror() -> Vec<u8> {
+    let mut b = HeapBuilder::new();
+    heap_builder::build_static_owner_via_class_mirror(&mut b);
+    b.build()
 }
+
+fn check_static_owner_via_class_mirror(report: &Report) {
+    for s in &report.leaks.suspects {
+        assert!(
+            !s.owner_static_class.contains("LauncherHelper"),
+            "a class mirror's referrer must not be reported as the static owner: {s:#?}"
+        );
+    }
+    let owners: Vec<_> = report
+        .leaks
+        .suspects
+        .iter()
+        .filter(|s| !s.owner_static_class.is_empty())
+        .collect();
+    assert!(
+        !owners.is_empty(),
+        "some suspect must name a static owner: {:#?}",
+        report.leaks.suspects
+    );
+    for s in owners {
+        assert!(
+            s.owner_static_class.ends_with("StaticSeenSet"),
+            "owner_static_class = {:?}",
+            s.owner_static_class
+        );
+        assert_eq!(s.owner_static_field, "SEEN_EVENT_IDS");
+    }
+    let headline = report
+        .triage
+        .iter()
+        .find(|s| s.id == "headline-retainer")
+        .expect("headline");
+    assert!(
+        !headline.detail.contains("LauncherHelper"),
+        "{}",
+        headline.detail
+    );
+    // The headline names the container held by the static field, not the class
+    // mirror that carries the static ("`HashMap` via `StaticSeenSet.SEEN_EVENT_IDS`").
+    assert!(
+        headline.detail.starts_with("`java.util.HashMap`"),
+        "headline must name the container, not the class mirror: {}",
+        headline.detail
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario: static_cache_owner (GAP 1 — name the static-field GC-root owner)
+// ---------------------------------------------------------------------------
 
 fn build_static_cache_owner() -> Vec<u8> {
     let mut b = HeapBuilder::new();
@@ -312,14 +361,11 @@ fn check_static_cache_owner(report: &Report) {
         "owner_static_class = {:?}, expected it to name com.example.LeakyService",
         s.owner_static_class,
     );
-    // The static-field NAME is best-effort: it needs per-edge field-name capture
-    // (ref_paths) AND a named static edge in the graph. When resolved it must be
-    // the real field; empty is tolerated (the owning class is the guaranteed
-    // signal). Never a wrong name.
-    assert!(
-        s.owner_static_field.is_empty() || s.owner_static_field == "CACHE",
-        "owner_static_field = {:?}, expected \"CACHE\" or empty",
-        s.owner_static_field,
+    // The static-field NAME is recorded for every static edge (independent of
+    // --ref-paths / --obj-graph), so it must be exactly the real field.
+    assert_eq!(
+        s.owner_static_field, "CACHE",
+        "owner_static_field must name the real static field"
     );
     // Issue-2: this scenario is a static-field-held, collection-shaped dominant
     // retainer — exactly the cache shape we cannot distinguish from a leak in a
@@ -1552,7 +1598,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "static_cache_owner",
-        opts: opts_with_ref_paths,
+        opts: default_opts,
         build: build_static_cache_owner,
         check: check_static_cache_owner,
     },
@@ -1585,6 +1631,12 @@ const SCENARIOS: &[Scenario] = &[
         opts: default_opts,
         build: build_costly_empty_collections,
         check: check_costly_empty_collections,
+    },
+    Scenario {
+        name: "static_owner_via_class_mirror",
+        opts: default_opts,
+        build: build_static_owner_via_class_mirror,
+        check: check_static_owner_via_class_mirror,
     },
 ];
 
@@ -1918,6 +1970,11 @@ fn scenario_costly_empty_collections() {
     run_scenario(&SCENARIOS[44]);
 }
 
+#[test]
+fn scenario_static_owner_via_class_mirror() {
+    run_scenario(&SCENARIOS[45]);
+}
+
 /// Sanity check that the table and the explicit `#[test]` fns stay in sync
 /// (every table row has a dedicated test above) — catches "added a row,
 /// forgot the #[test]" at compile-adjacent time rather than silently never
@@ -1926,7 +1983,7 @@ fn scenario_costly_empty_collections() {
 fn all_scenarios_have_a_dedicated_test() {
     assert_eq!(
         SCENARIOS.len(),
-        45,
+        46,
         "update this test when adding scenarios"
     );
 }

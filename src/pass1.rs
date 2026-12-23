@@ -82,6 +82,11 @@ pub struct Pass1 {
     /// MAT export only (`capture_hprof_offsets`): each class's static fields
     /// as (name id, HPROF basic type, raw big-endian value bits).
     pub class_statics: HashMap<u64, Vec<(u64, u8, u64)>>,
+    /// Name string id → name for every Object-typed static field of any class
+    /// (bounded by the number of distinct static field names). Pass 2 frees
+    /// `strings` before the forward fill but still needs these to name the
+    /// static field that holds a leaking container.
+    pub static_field_names: HashMap<u64, String>,
     /// String id → decoded UTF-8 (lossy) from STRING_IN_UTF8 records.
     pub strings: HashMap<u64, String>,
     /// Class-object address → per-class metadata.
@@ -192,6 +197,7 @@ impl Pass1 {
             .then(|| crate::pass2::meta::BlobFollower::empty(id_size));
         let mut follow_buf: Vec<u8> = Vec::new();
         let mut class_statics: HashMap<u64, Vec<(u64, u8, u64)>> = HashMap::new();
+        let mut static_field_names: HashMap<u64, String> = HashMap::new();
         let format = r.format.clone();
         // Header base timestamp (u8 millis-since-epoch after id_size), read by
         // HprofReader::open. This is the dump creation time (not the per-record
@@ -387,6 +393,7 @@ impl Pass1 {
                         &mut follower,
                         &mut follow_buf,
                         &mut class_statics,
+                        &mut static_field_names,
                     )
                 }
                 tags::HEAP_DUMP_END => {
@@ -623,6 +630,7 @@ impl Pass1 {
         Ok(Pass1 {
             follower,
             class_statics,
+            static_field_names,
             strings,
             class_map,
             class_serial_to_addr,
@@ -730,6 +738,7 @@ fn scan_heap_segment(
     follower: &mut Option<crate::pass2::meta::BlobFollower>,
     follow_buf: &mut Vec<u8>,
     class_statics: &mut HashMap<u64, Vec<(u64, u8, u64)>>,
+    static_field_names: &mut HashMap<u64, String>,
 ) -> io::Result<()> {
     let ids = id_size as u64;
     let seg_end = r.bytes_consumed() + remaining;
@@ -814,8 +823,15 @@ fn scan_heap_segment(
                 // MAT export: keep the static values for the .index class records.
                 let mut statics: Vec<(u64, u8, u64)> = Vec::new();
                 let statics_out = capture_hprof_offsets.then_some(&mut statics);
-                let (class_addr, consumed) =
-                    read_class_dump(r, id_size, class_map, strings, props_out, statics_out)?;
+                let (class_addr, consumed) = read_class_dump(
+                    r,
+                    id_size,
+                    class_map,
+                    strings,
+                    props_out,
+                    statics_out,
+                    static_field_names,
+                )?;
                 if let (Some(f), Some(p)) = (follower.as_mut(), props_addr) {
                     f.want_props(p);
                 }
@@ -1041,6 +1057,7 @@ fn read_class_dump(
     strings: &HashMap<u64, String>,
     mut props_out: Option<&mut Option<u64>>,
     mut statics_out: Option<&mut Vec<(u64, u8, u64)>>,
+    static_field_names: &mut HashMap<u64, String>,
 ) -> io::Result<(u64, u64)> {
     // (class_addr, consumed)
     let ids = id_size as u64;
@@ -1116,6 +1133,11 @@ fn read_class_dump(
         consumed += vs;
         if field_type == 2 {
             static_obj_count += 1;
+            if let Some(n) = strings.get(&name_id) {
+                static_field_names
+                    .entry(name_id)
+                    .or_insert_with(|| n.clone());
+            }
         } else {
             static_prim_bytes += vs as u32;
         }

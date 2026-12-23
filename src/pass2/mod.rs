@@ -1255,6 +1255,8 @@ impl Pass2 {
         // STACK_TRACE maps were just consumed by build_thread_stacks and are
         // likewise dead — free them here too so they don't linger through the
         // peak-binding dominator/retained phases.
+        // Static-field names survive for `static_owners` (see Pass1 docs).
+        let static_name_strings = std::mem::take(&mut p1.static_field_names);
         p1.class_map = std::collections::HashMap::new();
         p1.strings = std::collections::HashMap::default();
         p1.stack_frames = std::collections::HashMap::default();
@@ -1465,6 +1467,9 @@ impl Pass2 {
         // write cursor during the fill, then restored by right-shift below.
         let mut edge_overflow_fwd: u64 = 0;
         let mut edge_overflow_inb: u64 = 0;
+        // Static-field edges collected by the forward fill (see
+        // `fill_class_dump_edges`); drives `static_owners` below.
+        let mut static_edges: Vec<(u32, u32, u64)> = Vec::new();
 
         // One full record scan through `fill_heap_2b`. Used for the normal
         // fill and — only when the fill disagrees with the 2a counts — for the
@@ -1518,6 +1523,11 @@ impl Pass2 {
                             &mut edge_overflow_fwd,
                             &mut edge_overflow_inb,
                             count_out.as_deref_mut(),
+                            if $do_fwd {
+                                Some(&mut static_edges)
+                            } else {
+                                None
+                            },
                         ),
                         tags::HEAP_DUMP_END => {
                             Err(io::Error::new(HEAP_DUMP_END_KIND, "heap_dump_end"))
@@ -1654,6 +1664,7 @@ impl Pass2 {
             boxed_holder_counts.clear();
             string_holder_counts.clear();
             dup_array_holder_counts.clear();
+            static_edges.clear();
 
             let expected_sig2 = end_checksum(&fwd_offsets);
             fwd_scan!(true, holder_has_any, dup_string_collector.as_mut(), None);
@@ -1679,34 +1690,40 @@ impl Pass2 {
             }
         }
 
-        // GAP 1: while the forward CSR is live (it is freed before build_model),
-        // record static-field GC-root ownership. Each `java.lang.Class` object's
-        // forward edges are its static-field values; map each referenced object
-        // → (owning class-histogram row, field-name index) so the leak-suspect
-        // builder can name the static field holding a leaking container. Bounded
-        // by the number of static reference fields (small vs the heap). First
-        // owner per pointee wins; the field-name index is 0 unless field-name
-        // capture was on.
-        let static_owners: HashMap<u32, (u32, u16)> = {
-            let mut owners: HashMap<u32, (u32, u16)> = HashMap::new();
-            for (&class_obj_idx, &class_row) in class_obj_class_idx.iter() {
-                let co = class_obj_idx as usize;
-                if co + 1 >= fwd_offsets.len() {
+        // GAP 1: static-field GC-root ownership. `static_edges` holds exactly the
+        // Object-typed static-field values of every class (not the super-class /
+        // loader structural edges, which are not statics), in file order, with
+        // the field-name string id — recorded during the forward fill, so it
+        // works without --ref-paths. Map each referenced object →
+        // (owning class-histogram row, index into `static_field_names`) so the
+        // leak-suspect builder can name the static field holding a leaking
+        // container. First owner per pointee wins; file order makes that
+        // deterministic. Bounded by the number of static reference fields.
+        let mut static_field_names: Vec<String> = Vec::new();
+        let static_owners: HashMap<u32, (u32, u32)> = {
+            let mut owners: HashMap<u32, (u32, u32)> = HashMap::new();
+            let mut name_idx_of: HashMap<u64, u32> = HashMap::new();
+            for &(class_obj_idx, tgt, name_id) in &static_edges {
+                let Some(&class_row) = class_obj_class_idx.get(&class_obj_idx) else {
+                    continue;
+                };
+                if owners.contains_key(&tgt) {
                     continue;
                 }
-                let start = fwd_offsets[co] as usize;
-                let end = fwd_offsets[co + 1] as usize;
-                for pos in start..end {
-                    let tgt = fwd_targets.get(pos);
-                    let name_idx = fwd_field_name_idx_opt
-                        .as_ref()
-                        .and_then(|v| v.get(pos).copied())
-                        .unwrap_or(0);
-                    owners.entry(tgt).or_insert((class_row, name_idx));
-                }
+                let name_idx = *name_idx_of.entry(name_id).or_insert_with(|| {
+                    static_field_names.push(
+                        static_name_strings
+                            .get(&name_id)
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                    (static_field_names.len() - 1) as u32
+                });
+                owners.insert(tgt, (class_row, name_idx));
             }
             owners
         };
+        drop(static_edges);
 
         // Restore in_degree from compressed blob (if compressed above).
         if let Some(c) = in_degree_c {
@@ -1847,6 +1864,7 @@ impl Pass2 {
             fwd_offsets,
             fwd_targets,
             static_owners,
+            static_field_names,
             synthetic_root_count,
             system_classloader_shallow,
             idom: Vec::new(),
@@ -2449,6 +2467,7 @@ impl Pass2 {
         // `count_out[src]` using exactly the fill's edge semantics. Combine
         // with `do_fwd = do_inb = false` so nothing is written.
         mut count_out: Option<&mut Vec<u32>>,
+        mut static_edges: Option<&mut Vec<(u32, u32, u64)>>,
     ) -> io::Result<()> {
         let ids = id_size as u64;
         let mut cache = crate::id_map::IndexCache::new();
@@ -2565,6 +2584,7 @@ impl Pass2 {
                         count_out.as_deref_mut(),
                         &mut *edge_overflow_fwd,
                         &mut *edge_overflow_inb,
+                        static_edges.as_deref_mut(),
                     ) {
                         Err(e)
                             if e.kind() == ErrorKind::UnexpectedEof
@@ -2772,6 +2792,11 @@ impl Pass2 {
         // not see it — the edge would vanish silently.
         edge_overflow_fwd: &mut u64,
         edge_overflow_inb: &mut u64,
+        // Static-field edges (class-object dense idx, target dense idx, name
+        // string id), in file order. Recorded only for Object-typed STATIC
+        // fields (not the super-class / loader structural edges) and only on a
+        // forward fill. Independent of field-name capture: statics are few.
+        mut static_edges: Option<&mut Vec<(u32, u32, u64)>>,
     ) -> io::Result<u64> {
         let ids = id_size as u64;
         let mut consumed = 0u64;
@@ -2848,7 +2873,7 @@ impl Pass2 {
         let sc = r.u2()? as u64;
         consumed += 2;
         for _ in 0..sc {
-            r.skip(ids)?;
+            let name_id = r.id()?;
             consumed += ids; // name_id
             let tp = r.u1()?;
             consumed += 1;
@@ -2864,6 +2889,13 @@ impl Pass2 {
                 let ref_val = read_id_from_reader(r, id_size)?;
                 consumed += vs;
                 if let Some(src) = src_idx_opt {
+                    if do_fwd && ref_val != 0 {
+                        if let (Some(v), Some(dst)) =
+                            (static_edges.as_deref_mut(), id_map.index_of(ref_val))
+                        {
+                            v.push((src as u32, dst as u32, name_id));
+                        }
+                    }
                     add_edge_inner!(src, ref_val);
                 }
             } else {

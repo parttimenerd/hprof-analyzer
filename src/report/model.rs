@@ -542,6 +542,10 @@ pub struct PathStep {
     pub object_index: usize,
     pub display_class: String,
     pub retained: u64,
+    /// True when this object is a `java.lang.Class` mirror, whose `display_class`
+    /// is the name of the class it represents (its statics are what it holds).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_class_mirror: bool,
 }
 
 /// One hop of the dominator chain from a suspect up toward its GC

@@ -1055,6 +1055,24 @@ pub fn build_single_object_static_owner(b: &mut HeapBuilder) {
     b.root_sticky_class(holder);
 }
 
+/// Class `LauncherHelper` (sticky root) has a static pointing at the `Class`
+/// mirror of `StaticSeenSet`, whose static `SEEN_EVENT_IDS` holds a `HashMap`
+/// that holds one big array. Shape:
+///   LauncherHelper --mainClass--> [StaticSeenSet mirror] --SEEN_EVENT_IDS--> HashMap --> byte[]
+pub fn build_static_owner_via_class_mirror(b: &mut HeapBuilder) {
+    let object_class = b.class("java/lang/Object", &[]);
+    let map_class = b.class_with_super("java/util/HashMap", object_class, &[("table", T_OBJECT)]);
+    let big_array = b.prim_array(8, &vec![42u8; 200_000]);
+    let mut inst_data = Vec::new();
+    obj_field(&mut inst_data, big_array);
+    let map_id = b.instance(map_class, &inst_data);
+    let seen_set =
+        b.class_with_static_root("com/example/StaticSeenSet", "SEEN_EVENT_IDS", map_id, &[]);
+    let launcher =
+        b.class_with_static_root("sun/launcher/LauncherHelper", "mainClass", seen_set, &[]);
+    b.root_sticky_class(launcher);
+}
+
 // ---------------------------------------------------------------------------
 // Scenario 17: LinkedList accumulation — deep-retention-chain
 //              A chain of 1,200 nodes that crosses the 1,000-hop threshold.

@@ -4616,6 +4616,7 @@ pub(crate) fn build_leak_suspects(
                     object_index: cur,
                     display_class: display_of(cur),
                     retained: cur_ret,
+                    is_class_mirror: g.class_obj_class_idx.contains_key(&(cur as u32)),
                 });
                 let mut depth = 0usize;
                 loop {
@@ -4649,6 +4650,7 @@ pub(crate) fn build_leak_suspects(
                         object_index: child,
                         display_class: display_of(child),
                         retained: child_ret,
+                        is_class_mirror: g.class_obj_class_idx.contains_key(&(child as u32)),
                     });
                     cur = child;
                     cur_ret = child_ret;
@@ -4785,6 +4787,13 @@ pub(crate) fn build_leak_suspects(
                     }
                     let mut found = (String::new(), String::new());
                     for p in probes {
+                        // A class mirror's holder is whatever references the
+                        // `Class` object itself (e.g. `LauncherHelper.mainClass`),
+                        // not the class it represents; its statics are reached
+                        // through the next probe on the path.
+                        if g.class_obj_class_idx.contains_key(&p) {
+                            continue;
+                        }
                         if let Some(&(class_row, name_idx)) = g.static_owners.get(&p) {
                             let cls = if (class_row as usize) < g.class_names.len() {
                                 pretty_class_name(&g.class_names[class_row as usize])
@@ -4792,10 +4801,8 @@ pub(crate) fn build_leak_suspects(
                                 continue;
                             };
                             let field = g
-                                .field_name_pool
-                                .as_ref()
-                                .and_then(|pool| pool.get(name_idx as usize))
-                                .filter(|s| !s.is_empty())
+                                .static_field_names
+                                .get(name_idx as usize)
                                 .cloned()
                                 .unwrap_or_default();
                             found = (cls, field);
@@ -5100,7 +5107,8 @@ pub(crate) fn resolve_primary_culprits(leaks: &LeakSuspects) -> Vec<crate::repor
         // the suspect's own top-level class (depth 0) if the path is empty
         // or every deeper step fails one of the two conditions.
         let mut best = (s.pretty_class.clone(), suspect_ret);
-        for step in &s.path {
+        let mut best_i: Option<usize> = None;
+        for (i, step) in s.path.iter().enumerate() {
             if suspect_ret == 0 {
                 break;
             }
@@ -5113,11 +5121,26 @@ pub(crate) fn resolve_primary_culprits(leaks: &LeakSuspects) -> Vec<crate::repor
             }
             if !is_jdk_collection_internal(&step.display_class, &container_classes) {
                 best = (step.display_class.clone(), step.retained);
+                best_i = Some(i);
             }
             // If this step IS a JDK-internal, deliberately keep the
             // previous `best` (don't overwrite with the internal) and keep
             // walking — a later, deeper step might still be meaningful if it
             // retains enough (e.g. a Node inside a List inside a Node).
+        }
+        // A class mirror is named after the class it represents; what leaks is
+        // the container its static field holds (`HashMap` via
+        // `HashCollisions.CACHE`, not "HashCollisions"). `is_jdk_collection_internal`
+        // skipped that container above, so move to the step below the mirror.
+        let mirror_at = best_i.or(Some(0));
+        if let Some(mi) = mirror_at.filter(|&i| s.path.get(i).is_some_and(|st| st.is_class_mirror))
+        {
+            if let Some(next) = s.path.get(mi + 1).filter(|st| {
+                suspect_ret > 0
+                    && st.retained as f64 / suspect_ret as f64 * 100.0 >= CULPRIT_PATH_RETAINED_PCT
+            }) {
+                best = (next.display_class.clone(), next.retained);
+            }
         }
         CulpritRef {
             class_name: best.0,

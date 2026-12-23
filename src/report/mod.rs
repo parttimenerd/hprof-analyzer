@@ -279,6 +279,7 @@ mod tests {
             fwd_field_name_idx: None,
             field_name_pool: None,
             static_owners: std::collections::HashMap::new(),
+            static_field_names: Vec::new(),
             obj_graph_edges: None,
             type_ref_pairs: None,
             type_ref_pair_fields: None,
