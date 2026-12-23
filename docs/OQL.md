@@ -189,6 +189,7 @@ A `WITH <name> AS (<select>) [, …]` clause may precede the first `SELECT`
 
 - `*` — project the matched object itself.
 - A bare alias (`s`) — projects the object, same as `*`.
+- A reference field (`s.value`, `h.table`) yields the referenced object, shown as `Class@index`. A String's `value` is its backing `byte[]`/`char[]`, not text: use `toString(s)` for the text (a query projecting `s.value` of a String says so in its result note).
 - An attribute: `@objectId`, `@objectAddress`, `@usedHeapSize`,
   `@retainedHeapSize`¹, `@displayName`, `@length`, `@inbounds`¹, `@outbounds`¹,
   `@category`, `@superclass`, `@collectionSize`, `@fillRatio`,

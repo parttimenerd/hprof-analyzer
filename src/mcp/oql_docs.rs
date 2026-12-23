@@ -26,7 +26,7 @@ SELECT <columns> FROM <class> [alias] [WHERE <cond>]
 
 **Column expressions** can be:
 - Object attributes: `@objectAddress`, `@usedHeapSize`, `@retainedHeapSize`, `@displayName`, `@objectId`, `@length`
-- Field access: `s.value`, `m.table`, `e.key`
+- Field access: `s.value`, `m.table`, `e.key` (a reference field yields the referenced object, shown as `Class@index`; for the text of a String use `toString(s)`, not `s.value`, which is the backing `byte[]`/`char[]`)
 - Aggregate functions: `COUNT(*)`, `SUM(expr)`, `MIN(expr)`, `MAX(expr)`, `MEDIAN(expr)`, `PERCENTILE(expr, p)`
 - Functions: `classof(x)`, `toString(x)`
 - Column alias: `expr AS name`

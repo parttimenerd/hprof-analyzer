@@ -2227,6 +2227,16 @@ fn run_heap_cmd(
                     }
                 }
             }
+            if let Ok(q) = hprof_analyzer::query::parse::parse_or_report(&resolved_oql) {
+                if let (Some(h), Some(r)) = (
+                    hprof_analyzer::query::run::string_value_hint(&q),
+                    results.first_mut(),
+                ) {
+                    if r.error.is_none() {
+                        hprof_analyzer::query::run::append_note(&mut r.note, h);
+                    }
+                }
+            }
             let mut first_error: Option<String> = None;
             for r in results {
                 if first_error.is_none() {

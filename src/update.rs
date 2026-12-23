@@ -109,7 +109,7 @@ fn show_status() -> Result<(), String> {
                     println!();
                     for entry in &entries {
                         println!("  {} ({})", entry.tag, entry.published_at);
-                        for line in entry.body.lines().take(20) {
+                        for line in release_notes_lines(&entry.body).into_iter().take(20) {
                             println!("    {line}");
                         }
                         println!();
@@ -239,29 +239,64 @@ fn version_gt(tag: &str, current: &str) -> bool {
     }
 }
 
+/// The release-notes part of a GitHub release body. Release bodies start with
+/// install/quick-start boilerplate ("## Install", "Or download a prebuilt binary
+/// from the assets below.", "## Quick start") before the changelog entry
+/// (`## [x.y.z] — date`); show the entry when there is one, otherwise the body
+/// without those boilerplate sections.
+fn release_notes_lines(body: &str) -> Vec<&str> {
+    let lines: Vec<&str> = body.lines().collect();
+    if let Some(i) = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("## ["))
+    {
+        return lines[i + 1..].to_vec();
+    }
+    let mut skipping = false;
+    let mut out = Vec::new();
+    for l in lines {
+        let t = l.trim();
+        if t.starts_with('#') {
+            let h = t.trim_start_matches('#').trim().to_ascii_lowercase();
+            skipping = h == "install" || h == "quick start";
+        }
+        if !skipping
+            && !t
+                .to_ascii_lowercase()
+                .starts_with("or download a prebuilt binary")
+        {
+            out.push(l);
+        }
+    }
+    out
+}
+
+/// One-line preview of a release: the first real line of its notes (a changelog
+/// bullet, markdown emphasis stripped), or empty when there is none.
+fn release_preview(body: &str) -> String {
+    let mut in_fence = false;
+    for l in release_notes_lines(body) {
+        let l = l.trim();
+        if l.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || l.is_empty() || l.starts_with('#') || l.starts_with("---") {
+            continue;
+        }
+        if l.starts_with('`') {
+            continue;
+        }
+        return l.trim_start_matches(['-', '*', ' ']).replace("**", "");
+    }
+    String::new()
+}
+
 fn format_release_summary(r: &Result<ReleaseInfo, String>) -> String {
     match r {
         Ok(info) => {
-            // Show first non-empty content line from the body (skip headers/blanks/fences).
-            let mut in_fence = false;
-            let preview = info
-                .body
-                .lines()
-                .map(str::trim)
-                .find(|l| {
-                    if l.starts_with("```") {
-                        in_fence = !in_fence;
-                        return false;
-                    }
-                    if in_fence {
-                        return false;
-                    }
-                    !l.is_empty()
-                        && !l.starts_with('#')
-                        && !l.starts_with('`')
-                        && !l.starts_with("---")
-                })
-                .unwrap_or("");
+            let preview = release_preview(&info.body);
+            let preview = preview.as_str();
             let preview_str = if preview.is_empty() {
                 String::new()
             } else {
@@ -315,7 +350,7 @@ fn do_update(channel: Channel) -> Result<(), String> {
                 eprintln!();
                 for entry in &entries {
                     eprintln!("  {} ({})", entry.tag, entry.published_at);
-                    for line in entry.body.lines().take(20) {
+                    for line in release_notes_lines(&entry.body).into_iter().take(20) {
                         eprintln!("    {line}");
                     }
                     eprintln!();
@@ -332,9 +367,12 @@ fn do_update(channel: Channel) -> Result<(), String> {
     } else {
         // Nightly: show the release body as a brief summary.
         if let Ok(info) = fetch_release_info(channel) {
-            if !info.body.is_empty() {
+            if !release_notes_lines(&info.body)
+                .iter()
+                .all(|l| l.trim().is_empty())
+            {
                 eprintln!("Nightly build: {}", info.name);
-                for line in info.body.lines().take(10) {
+                for line in release_notes_lines(&info.body).into_iter().take(10) {
                     eprintln!("  {line}");
                 }
                 eprintln!();
@@ -628,6 +666,27 @@ mod tests {
         assert!(
             !s.contains("```"),
             "summary must not include raw code-fence tokens, got: {s}"
+        );
+    }
+
+    #[test]
+    fn release_summary_skips_install_boilerplate() {
+        let body = "## Install\n\n```sh\nbrew install x\n```\n\nOr download a prebuilt binary from the assets below.\n\n## Quick start\n\n```sh\nx heap.hprof\n```\n\n---\n\n## [0.4.0] — 2026-12-21\n\n### Added\n\n- **`--help` documents exit codes** — a section.\n";
+        assert_eq!(
+            release_preview(body),
+            "`--help` documents exit codes — a section."
+        );
+        // No changelog entry: install/quick-start sections and the boilerplate are dropped.
+        let bare = "## Install\n\nOr download a prebuilt binary from the assets below.\n";
+        assert_eq!(release_preview(bare), "");
+        assert!(
+            release_notes_lines(bare)
+                .iter()
+                .all(|l| l.trim().is_empty())
+        );
+        assert_eq!(
+            release_preview("Fixes a crash on empty dumps."),
+            "Fixes a crash on empty dumps."
         );
     }
 

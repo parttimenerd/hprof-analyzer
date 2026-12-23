@@ -3136,6 +3136,35 @@ pub fn json_result_is_effectively_empty(v: &serde_json::Value) -> bool {
     }
 }
 
+/// Hint for `SELECT s.value FROM java.lang.String s`: a String's `value` field
+/// is a reference to its backing `byte[]`/`char[]` (shown as an object
+/// reference), not text.
+pub const STRING_VALUE_HINT: &str = "`value` of a java.lang.String is a reference to its backing \
+     byte[]/char[], not the text; use toString(s) to read the String";
+
+/// [`STRING_VALUE_HINT`] when `q` projects the `value` field of a String FROM
+/// source.
+pub fn string_value_hint(q: &Query) -> Option<&'static str> {
+    let spec = q.from.class_spec()?;
+    if spec.is_regex || spec.class_name != "java.lang.String" {
+        return None;
+    }
+    let select = serde_json::to_string(&q.select).ok()?;
+    let alias = q.alias.as_deref().unwrap_or("");
+    let plain = select.contains("\"Field\":\"value\"");
+    let dotted = !alias.is_empty() && select.contains(&format!("\"Field\":\"{alias}.value\""));
+    (plain || dotted).then_some(STRING_VALUE_HINT)
+}
+
+/// Append `extra` to an optional result note (`; `-separated).
+pub fn append_note(note: &mut Option<String>, extra: &str) {
+    *note = Some(match note.take() {
+        Some(n) if n.contains(extra) => n,
+        Some(n) => format!("{n}; {extra}"),
+        None => extra.to_string(),
+    });
+}
+
 /// Whether `q` applies `INSTANCEOF` to a (non-Object) class.
 pub fn has_instanceof_target(q: &Query) -> bool {
     !instanceof_targets(q).is_empty()

@@ -98,6 +98,7 @@ pub fn run_query_json(
     let default_name = crate::query::viz::default_view_name(&q);
     // Kept for the INSTANCEOF-on-an-interface warning below (`q` moves into the run).
     let instanceof_q = crate::query::run::has_instanceof_target(&q).then(|| q.clone());
+    let value_hint = crate::query::run::string_value_hint(&q);
 
     // When the full analysis pipeline is available (!reachable_only) and the
     // query needs cross-phase data (retained sizes, dominators, edges, gc-roots,
@@ -226,6 +227,9 @@ pub fn run_query_json(
                 result.note = crate::query::run::interface_instanceof_note(&c.p1, iq);
             }
         }
+    }
+    if let (Some(h), None) = (value_hint, &result.error) {
+        crate::query::run::append_note(&mut result.note, h);
     }
     // Fold a malformed-directive warning into the note (mirrors run_one).
     if let Some(w) = warning {

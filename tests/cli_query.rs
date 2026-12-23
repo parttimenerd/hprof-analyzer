@@ -9388,3 +9388,22 @@ fn heap_query_missing_class_is_an_error() {
     );
     assert!(ok, "{stderr}");
 }
+
+/// `SELECT s.value FROM java.lang.String s` yields a byte[] reference, not
+/// text; the result note points to toString(s).
+#[test]
+fn string_value_projection_has_a_hint() {
+    let Some(hprof) = philosophers() else { return };
+    let (json, ok, _) = heap_query_json(&hprof, "SELECT s.value FROM java.lang.String s LIMIT 1");
+    assert!(ok);
+    assert!(
+        json["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("toString(s)"),
+        "{json}"
+    );
+    let (json, _, _) =
+        heap_query_json(&hprof, "SELECT toString(s) FROM java.lang.String s LIMIT 1");
+    assert!(json["note"].is_null(), "{json}");
+}

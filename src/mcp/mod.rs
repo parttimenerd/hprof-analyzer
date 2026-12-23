@@ -2014,6 +2014,13 @@ fn run_query_on_dump(
     };
 
     let mut out = serialize_query_results(results);
+    if out.get("error").is_none() {
+        if let Some(h) = query::run::string_value_hint(&flat_plans[0].0) {
+            let mut note = out.get("note").and_then(|n| n.as_str()).map(String::from);
+            query::run::append_note(&mut note, h);
+            out["note"] = note.into();
+        }
+    }
     if crate::query::run::json_result_is_effectively_empty(&out) && out.get("error").is_none() {
         match empty_result_diagnostic(dump_path, &flat_plans[0].0)? {
             Some(EmptyResultDiag::MissingClass(missing)) => {

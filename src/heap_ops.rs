@@ -731,6 +731,17 @@ pub fn run_oql(
         .collect();
 
     let mut out_json = serde_json::json!(out);
+    if let Ok(q) = crate::query::parse::parse_or_report(&resolved) {
+        if let Some(h) = crate::query::run::string_value_hint(&q) {
+            if let Some(first) = out_json.as_array_mut().and_then(|a| a.get_mut(0)) {
+                if first.get("error").is_none() {
+                    let mut note = first.get("note").and_then(|n| n.as_str()).map(String::from);
+                    crate::query::run::append_note(&mut note, h);
+                    first["note"] = note.into();
+                }
+            }
+        }
+    }
     if let Some(first) = out_json.as_array_mut().and_then(|a| a.get_mut(0)) {
         let is_empty_ok = crate::query::run::json_result_is_effectively_empty(first)
             && first.get("error").is_none();
