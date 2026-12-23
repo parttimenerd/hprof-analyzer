@@ -4948,6 +4948,18 @@ pub(crate) fn build_leak_suspects(
                 cur = idom as usize;
                 depth += 1;
             }
+            // Edge names are only captured with --ref-paths. Without them, an
+            // anonymous inner class (`Outer$1`) directly below its enclosing
+            // `Outer` on the path can only be reaching it through the synthetic
+            // outer-instance field `this$0` (the double-brace-initialization
+            // trap: the small `$1` set keeps the whole enclosing object alive).
+            for i in 0..chain.len().saturating_sub(1) {
+                if chain[i].field_edge.is_none()
+                    && is_anonymous_inner_of(&chain[i + 1].display_class, &chain[i].display_class)
+                {
+                    chain[i].field_edge = Some("this$0".to_string());
+                }
+            }
             out[k].root_path = Some(chain);
         }
     }
@@ -5096,6 +5108,16 @@ fn is_prim_array_desc_display(display_class: &str) -> bool {
         display_class,
         "byte[]" | "char[]" | "int[]" | "long[]" | "short[]" | "float[]" | "double[]" | "boolean[]"
     )
+}
+
+/// True when `inner` is an anonymous class (`Outer$1`, `Outer$1Local`) declared
+/// in `outer`: its instances hold the enclosing instance in the synthetic
+/// field `this$0`.
+pub(crate) fn is_anonymous_inner_of(inner: &str, outer: &str) -> bool {
+    inner
+        .strip_prefix(outer)
+        .and_then(|rest| rest.strip_prefix('$'))
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Resolve `Report.primary_culprits` from the already-computed
@@ -7118,5 +7140,32 @@ mod resource_and_root_type_tests {
             preferred_root_type(heap::ROOT_STICKY_CLASS, heap::ROOT_JAVA_FRAME),
             heap::ROOT_JAVA_FRAME
         );
+    }
+}
+
+#[cfg(test)]
+mod anonymous_inner_tests {
+    use super::is_anonymous_inner_of;
+
+    #[test]
+    fn anonymous_inner_classes_reach_their_outer_through_this0() {
+        assert!(is_anonymous_inner_of(
+            "com.x.UserProfile$1",
+            "com.x.UserProfile"
+        ));
+        assert!(is_anonymous_inner_of(
+            "com.x.UserProfile$1Local",
+            "com.x.UserProfile"
+        ));
+        // Named nested classes and unrelated classes: no claim.
+        assert!(!is_anonymous_inner_of(
+            "com.x.UserProfile$Builder",
+            "com.x.UserProfile"
+        ));
+        assert!(!is_anonymous_inner_of("com.x.Other$1", "com.x.UserProfile"));
+        assert!(!is_anonymous_inner_of(
+            "com.x.UserProfile",
+            "com.x.UserProfile"
+        ));
     }
 }

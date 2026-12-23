@@ -4357,19 +4357,22 @@ pub(crate) fn render_root_path(path: &[RootPathStep], out: &mut String) {
 /// the rendered output scannable; a tail note is added when rows are omitted.
 fn render_dom_tree_plain(root: &DomTreeNode, out: &mut String) {
     out.push_str("**Dominator subtree:**\n\n");
-    render_dom_node(root, 0, out);
+    render_dom_node(root, 0, false, out);
     out.push('\n');
 }
 
 const DOM_TREE_MAX_DEPTH: usize = 5;
 const DOM_TREE_MAX_BREADTH: usize = 5;
 
-fn render_dom_node(node: &DomTreeNode, depth: usize, out: &mut String) {
+/// `via_this0`: this node is the enclosing instance of its anonymous parent
+/// (`Outer$1` -> `Outer`), reached through the synthetic `this$0` field.
+fn render_dom_node(node: &DomTreeNode, depth: usize, via_this0: bool, out: &mut String) {
     let indent = "  ".repeat(depth);
     out.push_str(&format!(
-        "{}- `{}` (shallow {}, retained {})\n",
+        "{}- `{}`{} (shallow {}, retained {})\n",
         indent,
         node.display_class,
+        if via_this0 { " via `this$0`" } else { "" },
         format_bytes(node.shallow),
         format_bytes(node.retained),
     ));
@@ -4412,10 +4415,18 @@ fn render_dom_node(node: &DomTreeNode, depth: usize, out: &mut String) {
             ));
             // Recurse into the children of the first representative.
             for grandchild in &child.children {
-                render_dom_node(grandchild, depth + 2, out);
+                let via = crate::report::build::is_anonymous_inner_of(
+                    &child.display_class,
+                    &grandchild.display_class,
+                );
+                render_dom_node(grandchild, depth + 2, via, out);
             }
         } else {
-            render_dom_node(child, depth + 1, out);
+            let via = crate::report::build::is_anonymous_inner_of(
+                &node.display_class,
+                &child.display_class,
+            );
+            render_dom_node(child, depth + 1, via, out);
         }
         i += count;
         shown += 1;
@@ -5802,5 +5813,35 @@ mod thread_and_triage_render_tests {
         let mut out = String::new();
         render_oom_triage(&r, &mut out);
         assert!(out.contains("1 more signal</summary>"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod this0_render_tests {
+    use super::*;
+
+    fn node(class: &str, children: Vec<DomTreeNode>) -> DomTreeNode {
+        DomTreeNode {
+            obj_index_1based: 1,
+            object_index: 0,
+            display_class: class.into(),
+            shallow: 24,
+            retained: 100,
+            children,
+        }
+    }
+
+    #[test]
+    fn dominator_subtree_marks_the_outer_instance_of_an_anonymous_class() {
+        let tree = node(
+            "java.util.HashMap$Node",
+            vec![node("UserProfile$1", vec![node("UserProfile", vec![])])],
+        );
+        let mut out = String::new();
+        render_dom_tree_plain(&tree, &mut out);
+        assert!(out.contains("- `UserProfile` via `this$0` ("), "{out}");
+        // The anonymous class itself, and unrelated children, carry no marker.
+        assert!(out.contains("- `UserProfile$1` ("), "{out}");
+        assert!(!out.contains("`UserProfile$1` via"), "{out}");
     }
 }
