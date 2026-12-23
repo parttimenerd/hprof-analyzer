@@ -136,13 +136,13 @@ static EXTRA_PATTERN_SPECS: &[(&str, &str)] = &[
     // Credit card numbers (space or dash separated)
     ("Credit card number",              r"[0-9]{4}[- ][0-9]{4}[- ][0-9]{4}[- ][0-9]{4}"),
     // Spring-style property values: password=, Password:, etc.
-    ("Password property value",         r"[Pp]assword[= :]+[^\s\x00-\x1f]{6,}"),
+    ("Password property value",         r"[Pp]assword[ \t]*[=:][ \t]*[^\s\x00-\x1f]{6,}"),
     // Generic secret= / secret: property values
-    ("Secret property value",           r"[Ss]ecret[= :]+[^\s\x00-\x1f]{6,}"),
+    ("Secret property value",           r"[Ss]ecret[ \t]*[=:][ \t]*[^\s\x00-\x1f]{6,}"),
     // Generic token= / token: / api_token= etc.
-    ("Token property value",            r"(?:[Aa]pi[_-]?)?[Tt]oken[= :]+[A-Za-z0-9._\-]{8,}"),
+    ("Token property value",            r"(?:[Aa]pi[_-]?)?[Tt]oken[ \t]*[=:][ \t]*[A-Za-z0-9._\-]{8,}"),
     // Generic api_key= / apiKey= etc.
-    ("API key property value",          r"(?:[Aa]pi[_.-]?)?\b[Kk]ey[= :]+[A-Za-z0-9._\-]{8,}"),
+    ("API key property value",          r"(?:[Aa]pi[_.-]?)?\b[Kk]ey[ \t]*[=:][ \t]*[A-Za-z0-9._\-]{8,}"),
     // High-entropy hex secrets (32–64 hex chars, post-filtered by Shannon entropy).
     // Longer strings are usually bitsets/bitmaps, not secrets.
     ("High-entropy hex secret",         r"[0-9a-f]{32,64}"),
@@ -926,6 +926,23 @@ mod tests {
             "{r:?}"
         );
         assert_eq!(vals.len(), 2, "placeholder must not match: {r:?}");
+    }
+
+    #[test]
+    fn plain_english_after_key_or_token_is_not_a_property_value() {
+        // JDK TLS/crypto strings: a space is not an assignment.
+        let r = scan(&[
+            "key compromise",
+            "key wrapping",
+            "key unwrapping",
+            "token validation",
+            "password expired",
+            "secret handshake",
+        ]);
+        assert!(r.is_empty(), "prose flagged: {r:?}");
+        let r = scan(&["api.key=Zk39dLmQ81xPq", "token: abcdef123456"]);
+        assert!(has_category(&r, "API key property value"), "{r:?}");
+        assert!(has_category(&r, "Token property value"), "{r:?}");
     }
 
     // ── API keys ─────────────────────────────────────────────────────────────
