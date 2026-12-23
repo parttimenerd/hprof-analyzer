@@ -135,6 +135,9 @@ const SPARSE_ARRAY_MIN_TRACKED: u64 = 10_000;
 const SPARSE_ARRAY_WASTED_PCT: f64 = 5.0;
 /// Big-drop node drop_bytes as share of total shallow heap.
 const BIG_DROP_PCT: f64 = 5.0;
+/// Below this share of its parent's retained heap, a big-drop node's largest
+/// child is not "dominant" and is not named as the next drill-down step.
+const BIG_DROP_DOMINANT_CHILD_PCT: f64 = 25.0;
 /// Big-drop absolute floor (bytes).
 const BIG_DROP_FLOOR: u64 = 64 * 1024 * 1024;
 /// Object header overhead share above which the fixed-per-object rule fires.
@@ -2659,10 +2662,24 @@ impl Rule for BigDropConcentration {
             && row.largest_child_class != row.display_class
         {
             let child_pct = pct_of(row.largest_child_retained, row.retained);
-            format!(
-                " Its largest child in the dominator tree is `{}` ({:.0}% of its retained heap).",
-                row.largest_child_class, child_pct
-            )
+            if child_pct >= BIG_DROP_DOMINANT_CHILD_PCT || row.child_count <= 1 {
+                format!(
+                    " Its largest child in the dominator tree is `{}` ({:.0}% of its retained heap).",
+                    row.largest_child_class, child_pct
+                )
+            } else {
+                // No dominant child: naming the largest one ("`Product` (0% of its
+                // retained heap)") reads as a contradiction. Say what it is: the
+                // memory is spread over many children.
+                format!(
+                    " It holds {} children in the dominator tree, none of them large \
+                     (the largest, a `{}`, retains {}): the memory is spread over many \
+                     small objects, so look at what those children have in common.",
+                    fmt_count(row.child_count),
+                    row.largest_child_class,
+                    format_bytes(row.largest_child_retained),
+                )
+            }
         } else {
             String::new()
         };
