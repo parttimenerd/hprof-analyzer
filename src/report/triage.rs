@@ -75,6 +75,11 @@ const CHAR_SLACK_MIN_ARRAYS: u64 = 1000;
 const BOXED_FLOOR_INSTANCES: u64 = 5_000_000;
 /// …or boxed-primitive shallow as a share of the heap.
 const BOXED_PCT: f64 = 5.0;
+/// Boxed wrappers' share of the heap above which the signal is a Warning:
+/// at that point they are a top consumer, not background noise.
+const BOXED_WARN_HEAP_PCT: f64 = 15.0;
+/// Absolute floor for that escalation.
+const BOXED_WARN_FLOOR: u64 = 8 * 1024 * 1024;
 /// A single collection with at least this many elements is called "unbounded".
 const UNBOUNDED_COLL_ELEMENTS: u64 = 1_000_000;
 /// …or one collection retaining at least this share of the heap.
@@ -145,6 +150,13 @@ const HEADER_OVERHEAD_PCT: f64 = 20.0;
 /// Headers are mandatory JVM overhead; below this absolute size the share is
 /// not worth a warning (it fired for 10.9 MB on a 50 MB dump).
 const HEADER_OVERHEAD_MIN_BYTES: u64 = 1 << 30;
+/// A header share this high is anomalous at any heap size: typical heaps sit
+/// at 20–30% (average object ~40–60 B); at >= 45% the average object is under
+/// ~27 B, i.e. the heap is dominated by tiny objects whose header is most of
+/// their size. Fires with the smaller floor below.
+const HEADER_OVERHEAD_ANOMALOUS_PCT: f64 = 45.0;
+/// Absolute floor for the anomalous-share branch.
+const HEADER_OVERHEAD_ANOMALOUS_MIN_BYTES: u64 = 16 * 1024 * 1024;
 /// Hash-map collision ratio (load-factor proxy in bp) above which hotspot fires.
 /// Bucket upper_ratio_bp > COLLISION_HIGH_BP means the map is very dense.
 const COLLISION_HIGH_BP: u32 = 9_000; // > 90% load → chain collisions likely
@@ -1826,14 +1838,21 @@ impl Rule for BoxedPrimitiveBloat {
         if instances < BOXED_FLOOR_INSTANCES && pct_of(shallow, total) < BOXED_PCT {
             return None;
         }
+        let heap_pct = pct_of(shallow, total);
+        let costly = shallow >= BOXED_WARN_FLOOR && heap_pct >= BOXED_WARN_HEAP_PCT;
         Some(signal(
             "boxed-primitive-bloat",
-            TriageSeverity::Info,
+            if costly {
+                TriageSeverity::Warning
+            } else {
+                TriageSeverity::Info
+            },
             "Boxed-Primitive Bloat",
             format!(
-                "{} boxed-primitive objects ({} shallow, led by `{}`) — consider primitive-specialized collections (e.g. Eclipse Collections, Koloboke).",
+                "{} boxed-primitive objects ({} shallow, {:.1}% of the heap, led by `{}`) — consider primitive arrays or primitive-specialized collections (e.g. Eclipse Collections, Koloboke).",
                 fmt_count(instances),
                 format_bytes(shallow),
+                heap_pct,
                 worst_class,
             ),
             Some(("boxed-numbers", "Boxed Numbers")),
@@ -2744,7 +2763,10 @@ impl Rule for FixedPerObjectOverhead {
         };
         let overhead = r.overview.total_objects.saturating_mul(header_bytes);
         let pct = overhead as f64 / total as f64 * 100.0;
-        if pct < HEADER_OVERHEAD_PCT || overhead < HEADER_OVERHEAD_MIN_BYTES {
+        let large = pct >= HEADER_OVERHEAD_PCT && overhead >= HEADER_OVERHEAD_MIN_BYTES;
+        let anomalous =
+            pct >= HEADER_OVERHEAD_ANOMALOUS_PCT && overhead >= HEADER_OVERHEAD_ANOMALOUS_MIN_BYTES;
+        if !large && !anomalous {
             return None;
         }
         Some(signal(
@@ -6369,6 +6391,49 @@ mod tests {
         // Few objects → overhead low.
         r.overview.total_objects = 10;
         assert!(FixedPerObjectOverhead.eval(&r).is_none());
+    }
+
+    #[test]
+    fn fixed_per_object_overhead_fires_on_anomalous_share_of_small_heap() {
+        // The talk's tiny-objects demo: ~2.2M objects, 62% of a 42 MB heap is
+        // headers. Far below the 1 GiB floor, but no normal heap looks like this.
+        let mut r = base_report();
+        r.overview.identifier_size_bits = 64;
+        r.overview.compressed_oops = Some(true); // 12 B headers
+        r.overview.total_objects = 2_200_000;
+        r.overview.total_shallow = 42 * 1024 * 1024;
+        assert!(FixedPerObjectOverhead.eval(&r).is_some());
+
+        // A normal small heap (30% headers) stays silent.
+        r.overview.total_objects = 1_100_000;
+        assert!(FixedPerObjectOverhead.eval(&r).is_none());
+    }
+
+    #[test]
+    fn boxed_primitive_bloat_escalates_when_costly() {
+        let mut r = base_report();
+        r.overview.total_shallow = 100 * 1024 * 1024;
+        r.overview.histogram = vec![HistRow {
+            pretty_class: "java.lang.Integer".into(),
+            instances: 2_000_000,
+            shallow: 32 * 1024 * 1024, // 32% of the heap
+            retained: 32 * 1024 * 1024,
+            max_instance_shallow: 16,
+            incoming_ref_count: 0,
+            loader_id: 0,
+            loader_label: None,
+            superclass: None,
+            root_path: None,
+            category: String::new(),
+        }];
+        let s = BoxedPrimitiveBloat.eval(&r).expect("32% boxed must fire");
+        assert_eq!(s.severity, TriageSeverity::Warning);
+        assert!(s.detail.contains("% of the heap"));
+
+        // 6% of the heap: fires (above BOXED_PCT) but stays Info.
+        r.overview.histogram[0].shallow = 6 * 1024 * 1024;
+        let s = BoxedPrimitiveBloat.eval(&r).expect("6% boxed fires");
+        assert_eq!(s.severity, TriageSeverity::Info);
     }
 
     #[test]
