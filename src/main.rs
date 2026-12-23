@@ -699,6 +699,11 @@ enum HeapCmd {
         /// counts, sizes, dominator tree, and triage are preserved.
         #[arg(long)]
         redact: bool,
+        /// Also run the duplicate-String / duplicate-primitive-array analysis
+        /// (adds a few extra heap-file scans). A cached report computed without
+        /// it is discarded and the dump re-analyzed.
+        #[arg(long)]
+        find_duplicates: bool,
     },
     /// Print a class histogram sorted by retained size.
     Histogram {
@@ -832,6 +837,11 @@ enum HeapCmd {
         /// Also build the reference graph (needed for @inbounds/@outbounds).
         #[arg(long)]
         with_graph: bool,
+        /// Also run the duplicate-String / duplicate-primitive-array analysis
+        /// (adds a few extra heap-file scans). A cached report computed without
+        /// it is discarded and the dump re-analyzed.
+        #[arg(long)]
+        find_duplicates: bool,
     },
     /// Show cache entries and sizes for a dump (or all dumps in a directory).
     CacheList {
@@ -1949,9 +1959,19 @@ fn run_heap_cmd(
     // Build lib_opts via the hprof_analyzer public API so its type matches what
     // analyze_with_cache expects (hprof_analyzer::AnalyzeOptions, not opts::AnalyzeOptions —
     // same code, different crate-path in a split lib+bin setup).
-    let lib_opts = hprof_analyzer::AnalyzeOptions::default()
+    let mut lib_opts = hprof_analyzer::AnalyzeOptions::default()
         .with_category_specs(&category)
         .with_category_config(category_config);
+    lib_opts.find_duplicates = matches!(
+        &cmd,
+        HeapCmd::Report {
+            find_duplicates: true,
+            ..
+        } | HeapCmd::Load {
+            find_duplicates: true,
+            ..
+        }
+    );
 
     // Helper: load a session with progress on stderr.
     let load =
@@ -1976,12 +1996,34 @@ fn run_heap_cmd(
                 );
             }
             let show_progress = std::io::stderr().is_terminal();
-            let result = analyze_with_cache(path, &lib_opts, mode, |stage| {
-                if show_progress {
-                    eprint!("\r\x1b[K[hprof] {stage}...");
-                }
-            })
-            .map_err(|e| anyhow::anyhow!("{}", friendly_dump_error(dump, &e)))?;
+            // The cache is keyed by the dump only, not by analysis options: a
+            // report cached WITHOUT the duplicate analysis would silently serve
+            // "no duplicates" for --find-duplicates. Detect that and re-analyze.
+            let was_cached = lib_opts.find_duplicates
+                && hprof_analyzer::cache::CacheDir::for_dump(path)
+                    .map(|c| c.is_valid(mode))
+                    .unwrap_or(false);
+            let analyze = || {
+                analyze_with_cache(path, &lib_opts, mode, |stage| {
+                    if show_progress {
+                        eprint!("\r\x1b[K[hprof] {stage}...");
+                    }
+                })
+                .map_err(|e| anyhow::anyhow!("{}", friendly_dump_error(dump, &e)))
+            };
+            let mut result = analyze()?;
+            if was_cached
+                && result.report.overview.duplicate_strings.is_none()
+                && result.report.overview.duplicate_prim_arrays.is_none()
+            {
+                eprintln!(
+                    "note: the cached report for {dump} was computed without --find-duplicates; \
+                     discarding it and re-analyzing (a dump with no Strings or primitive arrays \
+                     is re-analyzed on every --find-duplicates run)."
+                );
+                result.cache.clear()?;
+                result = analyze()?;
+            }
             if show_progress {
                 eprint!("\r\x1b[K");
             }
@@ -2076,6 +2118,7 @@ fn run_heap_cmd(
             section,
             json,
             redact,
+            find_duplicates: _,
         } => {
             let sess = load(&dump, CacheMode::Full)?;
             truncation_gate(&sess, &dump)?;
@@ -2765,7 +2808,11 @@ fn run_heap_cmd(
                 }
             }
         }
-        HeapCmd::Load { dump, with_graph } => {
+        HeapCmd::Load {
+            dump,
+            with_graph,
+            find_duplicates: _,
+        } => {
             let mode = if with_graph {
                 CacheMode::Graph
             } else {

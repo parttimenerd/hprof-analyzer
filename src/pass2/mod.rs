@@ -1085,6 +1085,21 @@ impl Pass2 {
         } else {
             None
         };
+        if let Some(col) = dup_string_collector.as_mut() {
+            // `class_map` is still alive here; cost a duplicate by its real size.
+            let shell = if string_class_id != 0 {
+                instance_shallow_size(
+                    string_class_id,
+                    &p1.class_map,
+                    ptr_size,
+                    ref_size,
+                    &mut HashMap::new(),
+                ) as u64
+            } else {
+                align_up(ptr_size + ref_size + 8, 8) as u64
+            };
+            col.set_sizing(shell, ptr_size, ref_size);
+        }
         // Extract string_addrs from the collector before the 2b fill so we can
         // pass &string_addrs to fill_heap_2b without conflicting with the &mut
         // collector borrow. On the non-dup path an empty set is used (zero cost).

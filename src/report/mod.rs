@@ -511,6 +511,7 @@ mod tests {
             duplicated_values: 7,
             total_string_instances: 100,
             approx_wasted_bytes: 4096,
+            wasted_array_bytes: 1024,
             top_duplicated: vec![
                 crate::pass2::DupStringSample {
                     text: "hello|world".to_string(),

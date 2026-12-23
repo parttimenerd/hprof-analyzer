@@ -3055,7 +3055,10 @@ struct DuplicatePrimArrays;
 impl Rule for DuplicatePrimArrays {
     fn eval(&self, r: &Report) -> Option<TriageSignal> {
         let dpa = r.overview.duplicate_prim_arrays.as_ref()?;
-        let wasted = dpa.total_wasted_bytes;
+        // String-backing byte[]/char[] duplicates are already costed (with their
+        // String shells) under Duplicate Strings; count them once.
+        let string_part = string_backing_waste(r);
+        let wasted = dpa.total_wasted_bytes.saturating_sub(string_part);
         if wasted == 0 {
             return None;
         }
@@ -3063,16 +3066,25 @@ impl Rule for DuplicatePrimArrays {
         if wasted < DUP_PRIM_ARRAYS_FLOOR && pct_of(wasted, total) < DUP_PRIM_ARRAYS_PCT {
             return None;
         }
+        let note = if string_part > 0 {
+            format!(
+                " (excluding {} of duplicate String backing arrays, counted under Duplicate Strings)",
+                format_bytes(string_part)
+            )
+        } else {
+            String::new()
+        };
         Some(signal(
             "dup-prim-arrays",
             TriageSeverity::Warning,
             "Duplicate Primitive Arrays",
             format!(
-                "{} ({:.1}% of heap) wasted by content-identical primitive arrays — \
+                "{} ({:.1}% of heap) wasted by content-identical primitive arrays{} — \
                  multiple copies of the same byte[]/int[]/etc. payload could be \
                  deduplicated or replaced with a shared constant.",
                 format_bytes(wasted),
                 pct_of(wasted, total),
+                note,
             ),
             Some(("duplicate-prim-arrays", "Duplicate Primitive Arrays")),
         ))
@@ -3087,9 +3099,19 @@ impl Rule for DuplicatePrimArrays {
             .overview
             .duplicate_prim_arrays
             .as_ref()?
-            .total_wasted_bytes;
+            .total_wasted_bytes
+            .saturating_sub(string_backing_waste(r));
         (b > 0).then_some(b)
     }
+}
+
+/// Bytes of duplicate String backing arrays, already included in the Duplicate
+/// Strings figure. 0 when the string analysis did not run.
+fn string_backing_waste(r: &Report) -> u64 {
+    r.overview
+        .duplicate_strings
+        .as_ref()
+        .map_or(0, |d| d.wasted_array_bytes)
 }
 
 /// Deep retention chain. Reads `dominator_analysis.longest_chain_depth`.

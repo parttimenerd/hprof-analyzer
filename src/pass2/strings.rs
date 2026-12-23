@@ -23,8 +23,8 @@ use super::{
 pub(crate) struct DupStringPassB {
     /// arr_addr → coder (first-seen per backing array).
     pub(crate) arr_coder: HashMap<u64, u8>,
-    /// arr_addr → (value_hash, decoded_len) — populated by `on_prim_array`.
-    pub(crate) arr_hash: HashMap<u64, (u64, u32)>,
+    /// arr_addr → (value_hash, decoded_len, array_bytes) — populated by `on_prim_array`.
+    pub(crate) arr_hash: HashMap<u64, (u64, u32, u32)>,
     /// #15 char[]/byte[] waste counters.
     arrays_examined: u64,
     wasteful_arrays: u64,
@@ -37,9 +37,22 @@ pub(crate) struct DupStringPassB {
     /// Every java.lang.String instance address (for Pass D holder counting).
     pub(crate) string_addrs: std::collections::HashSet<u64>,
     pub(crate) total_string_instances: u64,
+    /// Shallow size of one `java.lang.String` instance and the object-header /
+    /// reference sizes, to cost a duplicate as its whole footprint (String
+    /// shell + backing array header, padding and payload), not just payload.
+    string_shell: u64,
+    ptr_size: usize,
+    ref_size: usize,
 }
 
 impl DupStringPassB {
+    /// Set the sizes used to cost one duplicate String (see field docs).
+    pub(crate) fn set_sizing(&mut self, string_shell: u64, ptr_size: usize, ref_size: usize) {
+        self.string_shell = string_shell;
+        self.ptr_size = ptr_size;
+        self.ref_size = ref_size;
+    }
+
     /// Process one PRIM_ARRAY_DUMP seen during the 2b fill.  Only acts when
     /// `addr` is in `arr_coder`; otherwise returns immediately (no work).
     pub(crate) fn on_prim_array(&mut self, addr: u64, bytes: &[u8]) {
@@ -61,7 +74,7 @@ impl DupStringPassB {
         decoded.hash(&mut h);
         let hv = h.finish();
         let len = decoded.len() as u32;
-        self.arr_hash.insert(addr, (hv, len));
+        self.arr_hash.insert(addr, (hv, len, bytes.len() as u32));
 
         // #15 waste bookkeeping (bounded top-K).
         // F-02: compare in backing-element units (not UTF-8 bytes) so Latin1
@@ -107,6 +120,9 @@ impl DupStringPassB {
             per_instance,
             string_addrs: _,
             total_string_instances,
+            string_shell,
+            ptr_size,
+            ref_size,
         } = self;
 
         let id_size = p1.id_size;
@@ -145,13 +161,13 @@ impl DupStringPassB {
         };
 
         // ── Fold: count per instance by its array's value hash ────────────────
-        let mut dup_map: HashMap<u64, (u32, u32)> = HashMap::new();
+        let mut dup_map: HashMap<u64, (u32, u32, u32)> = HashMap::new();
         let mut hash_arr: HashMap<u64, u64> = HashMap::new();
         for (arr_addr, _coder) in &per_instance {
-            let Some(&(hv, len)) = arr_hash.get(arr_addr) else {
+            let Some(&(hv, len, arr_bytes)) = arr_hash.get(arr_addr) else {
                 continue;
             };
-            let e = dup_map.entry(hv).or_insert((0, len));
+            let e = dup_map.entry(hv).or_insert((0, len, arr_bytes));
             e.0 = e.0.saturating_add(1);
             hash_arr.entry(hv).or_insert(*arr_addr);
         }
@@ -162,15 +178,24 @@ impl DupStringPassB {
         let distinct_values = dup_map.len() as u64;
         let mut duplicated_values: u64 = 0;
         let mut approx_wasted_bytes: u64 = 0;
+        let mut wasted_array_bytes: u64 = 0;
+        // One duplicate's backing array: header + padding + payload (the
+        // coder is already folded into `arr_bytes`: 1 B/char Latin1, 2 B UTF16).
+        let array_cost = |arr_bytes: u32| -> u64 {
+            crate::pass2::sizing::prim_array_shallow(arr_bytes as u64, 1, ptr_size, ref_size) as u64
+        };
         let mut len_buckets: std::collections::BTreeMap<u32, u64> =
             std::collections::BTreeMap::new();
         let mut lengths: Vec<u32> = Vec::with_capacity(dup_map.len());
         let mut len_total: u64 = 0;
-        for &(count, len) in dup_map.values() {
+        for &(count, len, arr_bytes) in dup_map.values() {
             if count > 1 {
                 duplicated_values += 1;
+                let dups = (count as u64).saturating_sub(1);
                 approx_wasted_bytes = approx_wasted_bytes
-                    .saturating_add((count as u64).saturating_sub(1).saturating_mul(len as u64));
+                    .saturating_add(dups.saturating_mul(string_shell + array_cost(arr_bytes)));
+                wasted_array_bytes =
+                    wasted_array_bytes.saturating_add(dups.saturating_mul(array_cost(arr_bytes)));
             }
             let upper = len.checked_next_power_of_two().unwrap_or(u32::MAX).max(1);
             *len_buckets.entry(upper).or_insert(0) += 1;
@@ -194,28 +219,28 @@ impl DupStringPassB {
         };
 
         // ── Select top-N winners ──────────────────────────────────────────────
-        let mut ranked: Vec<(u64, u32, u32)> = dup_map
+        let mut ranked: Vec<(u64, u32, u32, u32)> = dup_map
             .iter()
-            .filter(|(_, (count, _))| *count > 1)
-            .map(|(&hv, &(count, len))| (hv, count, len))
+            .filter(|(_, (count, _, _))| *count > 1)
+            .map(|(&hv, &(count, len, ab))| (hv, count, len, ab))
             .collect();
         ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         ranked.truncate(TOP_STRINGS_N);
 
-        let mut ranked_by_len: Vec<(u64, u32, u32)> = dup_map
+        let mut ranked_by_len: Vec<(u64, u32, u32, u32)> = dup_map
             .iter()
-            .map(|(&hv, &(count, len))| (hv, count, len))
+            .map(|(&hv, &(count, len, ab))| (hv, count, len, ab))
             .collect();
         ranked_by_len.sort_unstable_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
         ranked_by_len.truncate(TOP_STRINGS_BY_LEN);
 
         let mut winner_arr_meta: HashMap<u64, (u64, u32, u32)> = HashMap::new();
-        for &(hv, count, len) in &ranked {
+        for &(hv, count, len, _) in &ranked {
             if let Some(&arr_addr) = hash_arr.get(&hv) {
                 winner_arr_meta.insert(arr_addr, (hv, count, len));
             }
         }
-        for &(hv, count, len) in &ranked_by_len {
+        for &(hv, count, len, _) in &ranked_by_len {
             if let Some(&arr_addr) = hash_arr.get(&hv) {
                 winner_arr_meta.insert(arr_addr, (hv, count, len));
             }
@@ -241,20 +266,24 @@ impl DupStringPassB {
 
         let top_duplicated: Vec<DupStringSample> = ranked
             .iter()
-            .map(|&(hv, count, len)| DupStringSample {
+            .map(|&(hv, count, len, arr_bytes)| DupStringSample {
                 text: hash_text.get(&hv).cloned().unwrap_or_default(),
                 count: count as u64,
                 len,
-                wasted_bytes: (count as u64).saturating_sub(1).saturating_mul(len as u64),
+                wasted_bytes: (count as u64)
+                    .saturating_sub(1)
+                    .saturating_mul(string_shell + array_cost(arr_bytes)),
             })
             .collect();
         let top_by_length: Vec<DupStringSample> = ranked_by_len
             .iter()
-            .map(|&(hv, count, len)| DupStringSample {
+            .map(|&(hv, count, len, arr_bytes)| DupStringSample {
                 text: hash_text.get(&hv).cloned().unwrap_or_default(),
                 count: count as u64,
                 len,
-                wasted_bytes: (count as u64).saturating_sub(1).saturating_mul(len as u64),
+                wasted_bytes: (count as u64)
+                    .saturating_sub(1)
+                    .saturating_mul(string_shell + array_cost(arr_bytes)),
             })
             .collect();
         drop(hash_text);
@@ -264,6 +293,7 @@ impl DupStringPassB {
             duplicated_values,
             total_string_instances,
             approx_wasted_bytes,
+            wasted_array_bytes,
             top_duplicated,
             length_histogram,
             length_stats,
@@ -308,6 +338,9 @@ pub(crate) fn prepare_dup_strings(captured: Vec<(u64, u64, u8)>) -> Option<DupSt
         per_instance,
         string_addrs,
         total_string_instances,
+        string_shell: 0,
+        ptr_size: 8,
+        ref_size: 4,
     })
 }
 

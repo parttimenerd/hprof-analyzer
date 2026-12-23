@@ -1049,9 +1049,25 @@ fn build_waste_summary(report: &Report) -> Option<WasteSummary> {
         Some(SectionId::Collections.slug()),
     );
 
+    // Duplicate Strings cost the String objects AND their backing arrays; the
+    // primitive-array analysis sees those same arrays again, so they are taken
+    // out of it and counted once, here.
+    let dup_strings = report.overview.duplicate_strings.as_ref();
+    if let Some(ds) = dup_strings {
+        push(
+            "Duplicate Strings",
+            ds.approx_wasted_bytes,
+            Some("duplicate-strings"),
+        );
+    }
     if let Some(dpa) = report.overview.duplicate_prim_arrays.as_ref() {
         // Rendered as a `###` subsection of System Overview, no dedicated anchor.
-        push("Duplicate Primitive Arrays", dpa.total_wasted_bytes, None);
+        push(
+            "Duplicate Primitive Arrays",
+            dpa.total_wasted_bytes
+                .saturating_sub(dup_strings.map_or(0, |ds| ds.wasted_array_bytes)),
+            None,
+        );
     }
 
     if sources.is_empty() {

@@ -123,8 +123,15 @@ pub struct DupStrings {
     pub duplicated_values: u64,
     /// Total java.lang.String instances scanned.
     pub total_string_instances: u64,
-    /// Approx bytes wasted by duplication: Σ over duplicated values of (count-1)*first_seen_len.
+    /// Bytes wasted by duplication: Σ over duplicated values of (count-1) × the
+    /// real cost of one duplicate (the 24 B-ish `String` object plus its backing
+    /// array's header, padding and payload — not just the payload).
     pub approx_wasted_bytes: u64,
+    /// The part of `approx_wasted_bytes` that is the duplicates' backing arrays.
+    /// Those arrays also appear in the duplicate-primitive-array analysis, so the
+    /// waste breakdown subtracts this from it to count them once.
+    #[serde(default)]
+    pub wasted_array_bytes: u64,
     /// Top-N most-duplicated String values with exact (truncated) text, sorted by
     /// occurrence count desc then text asc. Only values with count > 1.
     #[serde(default)]
