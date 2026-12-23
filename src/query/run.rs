@@ -4267,6 +4267,10 @@ pub struct ReplCache {
 /// String dense index → `(owner_class, field_label)` referrers.
 pub type StringReferrers = std::collections::HashMap<u32, Vec<(String, String)>>;
 
+/// Decodes the Strings with the given dense indices (map keys outside the batch).
+pub type KeyResolver<'a> =
+    dyn FnMut(&[u32]) -> std::io::Result<std::collections::HashMap<u32, String>> + 'a;
+
 /// Coverage numbers of `ReplCache::scan_strings_in_batches`.
 #[derive(Debug, Clone, Copy)]
 pub struct StringScanStats {
@@ -4560,10 +4564,7 @@ impl ReplCache {
         &self,
         string_dense_idxs: &std::collections::HashSet<u32>,
         string_values: &std::collections::HashMap<u32, String>,
-        key_resolver: &mut dyn FnMut(
-            &[u32],
-        )
-            -> std::io::Result<std::collections::HashMap<u32, String>>,
+        key_resolver: &mut KeyResolver,
     ) -> std::io::Result<std::collections::HashMap<u32, Vec<(String, String)>>> {
         use crate::pass2::Record;
         use crate::types::HprofType;
