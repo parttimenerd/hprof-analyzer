@@ -271,6 +271,44 @@ fn mcp_http_port_requires_dump() {
     );
 }
 
+/// BUG: invalid OQL came back as HTTP 500 `"internal error: OQL: ..."` with a
+/// rendered ariadne snippet (box-drawing characters). It is a client error: 400
+/// with a structured body (message, line, column).
+#[test]
+fn mcp_http_invalid_oql_is_a_clean_400() {
+    let Some(hprof) = philosophers() else { return };
+    let (child, port) = start_mcp_http(&hprof);
+    let (status, body) = curl_post(port, "/query", "SELECT\n  FROM WHERE");
+    let (pstatus, pbody) = curl_post(port, "/query", "SELECT FROM java.lang.String GROUP BY");
+    let (plan_status, _) = curl_post(
+        port,
+        "/query",
+        "SELECT COUNT(*) AS n, @displayName AS c FROM java.lang.Thread GROUP BY n",
+    );
+    kill(child);
+    assert_eq!(status, 400, "expected 400, got {status}: {body}");
+    let v: serde_json::Value = serde_json::from_str(&body).expect("JSON error body");
+    assert_eq!(v["ok"], false, "{body}");
+    let err = &v["error"];
+    assert_eq!(err["kind"], "parse", "{body}");
+    let msg = err["message"].as_str().unwrap_or_default();
+    assert!(!msg.is_empty(), "{body}");
+    assert!(
+        !body.contains("internal error")
+            && !body.contains('\u{2500}')
+            && !body.contains('\u{256d}')
+            && !body.contains("\u{1b}"),
+        "no terminal rendering in the JSON: {body}"
+    );
+    assert!(
+        err["line"].as_u64().is_some() && err["column"].as_u64().is_some(),
+        "parse errors carry line/column: {body}"
+    );
+    assert_eq!(pstatus, 400, "{pbody}");
+    // A plan-time error (GROUP BY on an aggregate alias) is also a 4xx.
+    assert_eq!(plan_status, 400);
+}
+
 /// BUG: `LIMIT 0` reported `truncated: true`.
 #[test]
 fn mcp_http_limit_zero_is_not_truncated() {

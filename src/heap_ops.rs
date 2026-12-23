@@ -26,6 +26,10 @@ pub enum HeapOpsError {
     CacheMissing(String),
     /// Unexpected internal error (serialization failure, I/O, ...).
     Internal(String),
+    /// The OQL text did not parse or plan: a client error carrying a clean,
+    /// machine-readable body (`kind`, `message`, `line`/`column`, `hint`,
+    /// `errors`) with no terminal/box-drawing rendering.
+    BadQuery(serde_json::Value),
 }
 
 impl std::fmt::Display for HeapOpsError {
@@ -34,6 +38,13 @@ impl std::fmt::Display for HeapOpsError {
             Self::BadParam(s) => write!(f, "bad parameter: {s}"),
             Self::CacheMissing(s) => write!(f, "cache missing: {s}"),
             Self::Internal(s) => write!(f, "internal error: {s}"),
+            Self::BadQuery(v) => write!(
+                f,
+                "{}",
+                v.get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("invalid query")
+            ),
         }
     }
 }
@@ -681,8 +692,17 @@ pub fn run_oql(
         .to_str()
         .ok_or_else(|| HeapOpsError::Internal("non-UTF8 dump path".into()))?;
 
-    let results = crate::run_oql_query(dump_str, &resolved, !all, opts)
-        .map_err(|e| HeapOpsError::Internal(format!("OQL: {e}")))?;
+    // Parse + plan up front so a malformed query is a clean client error (4xx,
+    // structured body) instead of an "internal error" wrapping a rendered
+    // terminal diagnostic.
+    parse_and_plan(sess, &resolved)?;
+    let results = crate::run_oql_query(dump_str, &resolved, !all, opts).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::InvalidInput {
+            HeapOpsError::BadQuery(serde_json::json!({ "kind": "plan", "message": e.to_string() }))
+        } else {
+            HeapOpsError::Internal(format!("OQL: {e}"))
+        }
+    })?;
 
     // Serialize in the standard columns/rows shape.
     let out: Vec<serde_json::Value> = results
@@ -765,10 +785,47 @@ pub fn explain(sess: &CachedSession, oql: &str) -> Result<serde_json::Value, Hea
     let parse_ctx = crate::query::parse::ParseContext {
         class_names: &sess.class_names,
     };
-    let query = crate::query::parse::parse_or_report_with_context(&resolved, &parse_ctx)
-        .map_err(HeapOpsError::BadParam)?;
+    let query = crate::query::parse::parse_diagnostics(oql, &parse_ctx).map_err(|diags| {
+        let hint_of = |d: &crate::query::parse::ParseDiagnostic| {
+            [d.help.as_deref(), d.note.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let errors: Vec<serde_json::Value> = diags
+            .iter()
+            .map(|d| {
+                let mut e = serde_json::json!({ "message": d.message });
+                if let (Some(l), Some(c)) = (d.line, d.column) {
+                    e["line"] = l.into();
+                    e["column"] = c.into();
+                }
+                let h = hint_of(d);
+                if !h.is_empty() {
+                    e["hint"] = h.into();
+                }
+                e
+            })
+            .collect();
+        let mut body = serde_json::json!({
+            "kind": "parse",
+            "message": diags.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("; "),
+            "errors": errors,
+        });
+        if let Some(first) = errors.first() {
+            for k in ["line", "column", "hint"] {
+                if let Some(v) = first.get(k) {
+                    body[k] = v.clone();
+                }
+            }
+        }
+        HeapOpsError::BadQuery(body)
+    })?;
     let plan = crate::query::plan::plan_query(&query, crate::opts::DEFAULT_QUERY_PATH_DEPTH)
-        .map_err(|e| HeapOpsError::BadParam(e.to_string()))?;
+        .map_err(|e| {
+            HeapOpsError::BadQuery(serde_json::json!({ "kind": "plan", "message": e.0 }))
+        })?;
     let plan = crate::query::optimize::optimize(
         plan,
         &query,
@@ -780,6 +837,16 @@ pub fn explain(sess: &CachedSession, oql: &str) -> Result<serde_json::Value, Hea
 /// Browse the dominator tree.  Omit `index` to start at the virtual GC root.
 pub fn browse(
     sess: &CachedSession,
+    let (_query, plan) = parse_and_plan(sess, &resolved)?;
+    Ok(serde_json::json!({ "ok": true, "plan": plan.explain() }))
+}
+
+/// Parse, plan and optimize `oql`, mapping failures to [`HeapOpsError::BadQuery`]
+/// with plain-text messages and 1-based line/column positions.
+fn parse_and_plan(
+    sess: &CachedSession,
+    oql: &str,
+) -> Result<(crate::query::ast::Query, crate::query::plan::QueryPlan), HeapOpsError> {
     index: Option<u64>,
     depth: u8,
     width: usize,

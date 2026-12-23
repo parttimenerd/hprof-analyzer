@@ -73,6 +73,11 @@ fn not_found(path: &str) -> JsonResponse {
 fn ops_err(e: HeapOpsError) -> JsonResponse {
     match &e {
         HeapOpsError::BadParam(_) => json_err(400, &e.to_string()),
+        HeapOpsError::BadQuery(body) => (
+            400,
+            serde_json::json!({ "ok": false, "error": body }).to_string(),
+            "application/json",
+        ),
         HeapOpsError::CacheMissing(_) => json_err(500, &e.to_string()),
         HeapOpsError::Internal(_) => json_err(500, &e.to_string()),
     }

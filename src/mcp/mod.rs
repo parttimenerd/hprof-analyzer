@@ -1827,6 +1827,7 @@ fn ops_to_mcp(e: crate::heap_ops::HeapOpsError) -> McpError {
     use crate::heap_ops::HeapOpsError;
     match e {
         HeapOpsError::BadParam(s) => McpError::invalid_params(s, None),
+        e @ HeapOpsError::BadQuery(_) => McpError::invalid_params(e.to_string(), None),
         // H2: graph.bin cache misses mean the dump was not loaded with with_graph=true
         // (or the graph.bin was written by an older build). Surface an actionable message.
         HeapOpsError::CacheMissing(s) if s.contains("graph.bin") => McpError::invalid_params(

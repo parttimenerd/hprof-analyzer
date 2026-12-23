@@ -810,3 +810,23 @@ fn server_oql_limit_zero_is_not_truncated() {
     assert_eq!(v["result"]["truncated"], false, "LIMIT 0: {body}");
     assert_eq!(v["result"]["row_count"], 0, "{body}");
 }
+
+/// A query error is a 4xx with a structured JSON error, never a 5xx and never
+/// a terminal rendering in `message`.
+#[test]
+fn server_oql_error_is_clean_json() {
+    let Some(hprof) = philosophers() else { return };
+    let (mut child, port) = start_server(&hprof);
+    let (status, body) = curl_post(port, "/", "SELECT FROM WHERE");
+    child.kill().ok();
+    child.wait().ok();
+    assert_eq!(status, 400, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).expect("JSON body");
+    assert_eq!(v["ok"], false);
+    let msg = v["error"]["message"].as_str().unwrap_or_default();
+    assert!(!msg.is_empty(), "{body}");
+    assert!(
+        !msg.contains("internal error") && !msg.contains('\u{2500}') && !msg.contains('\u{256d}'),
+        "message must be plain text: {msg}"
+    );
+}

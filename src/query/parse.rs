@@ -3666,6 +3666,44 @@ pub fn parse_or_report(src: &str) -> Result<Query, String> {
 /// `ctx` provides optional database context used to personalise error messages
 /// with actual class names.  Pass [`ParseContext::empty()`] when unavailable.
 pub fn parse_or_report_with_context(src: &str, ctx: &ParseContext<'_>) -> Result<Query, String> {
+    parse_diagnostics(src, ctx).map_err(|diags| {
+        diags
+            .iter()
+            .map(|d| d.rendered.clone().unwrap_or_else(|| d.message.clone()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// One structured parse diagnostic. `rendered` is the ariadne caret rendering
+/// (CLI/REPL display); `message`/`note`/`help` and the 1-based `line`/`column`
+/// are plain text for machine consumers (HTTP JSON). Errors without a source
+/// span (blank query, tokenizer, WITH structure) have no position.
+#[derive(Debug, Clone)]
+pub struct ParseDiagnostic {
+    pub message: String,
+    pub note: Option<String>,
+    pub help: Option<String>,
+    /// Byte offsets into the (possibly rewritten) query text.
+    pub span: Option<(usize, usize)>,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    /// Ariadne-rendered diagnostic (contains box-drawing characters).
+    pub rendered: Option<String>,
+}
+
+/// Parse `src`, returning structured diagnostics on failure. This is the single
+/// implementation behind [`parse_or_report_with_context`].
+pub fn parse_diagnostics(src: &str, ctx: &ParseContext<'_>) -> Result<Query, Vec<ParseDiagnostic>> {
+    let plain = |message: String| ParseDiagnostic {
+        message,
+        note: None,
+        help: None,
+        span: None,
+        line: None,
+        column: None,
+        rendered: None,
+    };
     // Blank-query fast-path, with context-aware example class if available.
     if src.trim().is_empty() {
         let msg = if !ctx.class_names.is_empty() {
@@ -3674,7 +3712,7 @@ pub fn parse_or_report_with_context(src: &str, ctx: &ParseContext<'_>) -> Result
         } else {
             "empty query — supply OQL, e.g. `SELECT * FROM java.lang.String`".to_string()
         };
-        return Err(msg);
+        return Err(vec![plain(msg)]);
     }
 
     let rewritten = rewrite_string_dot_method(src);
@@ -3682,19 +3720,19 @@ pub fn parse_or_report_with_context(src: &str, ctx: &ParseContext<'_>) -> Result
     // Tokenizer errors have no chumsky span to underline; surface the message.
     let toks = match tokenize_spanned(src) {
         Ok(t) => t,
-        Err(e) => return Err(format!("tokenize error: {e}")),
+        Err(e) => return Err(vec![plain(format!("tokenize error: {e}"))]),
     };
     // WITH (CTE) queries: structural WITH errors and CTE-body errors come
     // back as plain messages from parse_tokens — skip the caret renderer.
     if starts_with_with(&toks) {
-        return parse_tokens(&toks, src, ctx);
+        return parse_tokens(&toks, src, ctx).map_err(|m| vec![plain(m)]);
     }
     let eoi: SimpleSpan = (src.len()..src.len()).into();
     let stream = Stream::from_iter(toks).map(eoi, |(t, s): (Token, SimpleSpan)| (t, s));
     match parser().parse(stream).into_result() {
         Ok(q) => Ok(q),
         Err(errs) => {
-            let mut buf: Vec<String> = Vec::new();
+            let mut diags: Vec<ParseDiagnostic> = Vec::new();
             for e in &errs {
                 let span = *e.span();
                 let detail = build_error_detail(src, e, ctx);
@@ -3723,9 +3761,21 @@ pub fn parse_or_report_with_context(src: &str, ctx: &ParseContext<'_>) -> Result
                     .finish()
                     .write(("query", Source::from(src)), &mut out)
                     .ok();
-                buf.push(String::from_utf8_lossy(&out).into_owned());
+                let start = span.start.min(span.end).min(src.len());
+                let before = &src.get(..start).unwrap_or(src);
+                let line = before.matches('\n').count() + 1;
+                let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+                diags.push(ParseDiagnostic {
+                    message: detail.message.clone(),
+                    note: detail.note.clone(),
+                    help: detail.help.clone(),
+                    span: Some((span.start.min(span.end), span.start.max(span.end))),
+                    line: Some(line),
+                    column: Some(column),
+                    rendered: Some(String::from_utf8_lossy(&out).into_owned()),
+                });
             }
-            Err(buf.join("\n"))
+            Err(diags)
         }
     }
 }
@@ -7799,7 +7849,6 @@ mod tests {
             lhs
         );
     }
-}
 
     #[test]
     fn group_by_select_alias_resolves_to_the_select_expression() {
@@ -7815,3 +7864,23 @@ mod tests {
         .unwrap();
         assert_eq!(q.group_by, by_expr.group_by, "alias must be rewritten");
     }
+
+    #[test]
+    fn parse_diagnostics_carry_plain_text_and_position() {
+        let ctx = ParseContext::empty();
+        let diags = parse_diagnostics("SELECT *\nFROM java.lang.String WHERE )", &ctx).unwrap_err();
+        let d = &diags[0];
+        assert!(!d.message.is_empty());
+        assert_eq!(d.line, Some(2), "error is on the second line: {d:?}");
+        assert!(d.column.is_some());
+        assert!(
+            !d.message.contains('\u{2500}') && !d.message.contains('\u{1b}'),
+            "message must be plain text: {}",
+            d.message
+        );
+        assert!(d.rendered.is_some());
+        // The CLI rendering is unchanged: still the ariadne text.
+        let rendered = parse_or_report("SELECT *\nFROM java.lang.String WHERE )").unwrap_err();
+        assert!(rendered.contains("query"), "{rendered}");
+    }
+}
