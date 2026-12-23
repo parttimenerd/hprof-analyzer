@@ -33,6 +33,34 @@ pub struct SecretFinding {
     pub locations: Vec<(String, String)>,
 }
 
+/// Which kind of sensitive data a finding is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindingGroup {
+    /// Passwords, API keys, tokens, connection strings, private keys.
+    Credentials,
+    /// E-mail addresses, IBANs, payment-card numbers (see `crate::pii`).
+    PersonalData,
+}
+
+impl FindingGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            FindingGroup::Credentials => "Credentials",
+            FindingGroup::PersonalData => "Personal data",
+        }
+    }
+}
+
+impl SecretFinding {
+    pub fn group(&self) -> FindingGroup {
+        if crate::pii::is_pii_category(&self.category) {
+            FindingGroup::PersonalData
+        } else {
+            FindingGroup::Credentials
+        }
+    }
+}
+
 /// A compiled pattern set. Build once, reuse across scans.
 pub struct SecretPatterns {
     /// Standalone patterns: value matched in full regardless of field name.
@@ -42,6 +70,8 @@ pub struct SecretPatterns {
     /// Unanchored `name=value` credential assignments found anywhere inside a
     /// (possibly multi-line) string: `-Ddb.password=...`, `.properties`/YAML text.
     assignment_re: regex::Regex,
+    /// Also run the personal-data rules (e-mail, IBAN, payment cards).
+    include_pii: bool,
 }
 
 /// Accumulates findings across several `scan_batch` calls so the heap can be
@@ -131,11 +161,19 @@ impl Default for SecretPatterns {
 }
 
 impl SecretPatterns {
-    /// Compile all patterns. Panics only if a built-in pattern is malformed (a bug).
+    /// Compile all patterns, personal-data rules included.
+    /// Panics only if a built-in pattern is malformed (a bug).
     pub fn new() -> Self {
+        Self::with_personal_data(true)
+    }
+
+    /// Like `new`, but `include_pii = false` leaves out the personal-data group
+    /// (e-mail, IBAN, payment cards) so only credentials are reported.
+    pub fn with_personal_data(include_pii: bool) -> Self {
         let standalone = PATTERN_SPECS
             .iter()
             .chain(EXTRA_PATTERN_SPECS.iter())
+            .filter(|&&(category, _)| include_pii || !crate::pii::is_pii_category(category))
             .filter_map(|&(category, pat)| {
                 let anchored = format!("^(?:{pat})$");
                 // Some betterleaks patterns compile to very large automata; skip those
@@ -178,6 +216,7 @@ impl SecretPatterns {
             standalone,
             context,
             assignment_re,
+            include_pii,
         }
     }
 
@@ -358,6 +397,14 @@ impl SecretPatterns {
                         vec![(owner.clone(), label.clone())],
                     );
                 }
+            }
+
+            // Personal data: e-mail addresses, IBANs, unseparated card numbers. The
+            // referrer attribution (`Customer.email`) is kept as the location.
+            if self.include_pii {
+                crate::pii::scan(value, &mut |category, matched| {
+                    add_finding(seen, findings, category, &matched, locations.clone());
+                });
             }
 
             // `name=value` credential assignments embedded in larger text: JVM args
@@ -665,7 +712,7 @@ fn base64_char(c: u8) -> Option<u8> {
 
 /// I-07: Luhn algorithm check for credit card numbers.
 /// Strips spaces/dashes, then validates using the Luhn checksum.
-fn luhn_check(s: &str) -> bool {
+pub(crate) fn luhn_check(s: &str) -> bool {
     let digits: Vec<u8> = s
         .bytes()
         .filter(|b| b.is_ascii_digit())
@@ -943,8 +990,48 @@ mod tests {
 
     #[test]
     fn credit_card_no_separator() {
-        let r = scan(&["4111111111111111"]);
-        assert!(r.is_empty(), "unseparated digits should not match");
+        // Valid Luhn + known issuer prefix (Visa/Mastercard/Amex), unseparated: found.
+        for card in ["4111111111111111", "5555555555554444", "378282246310005"] {
+            let r = scan(&[card]);
+            assert!(
+                r.iter().any(|f| f.category == "Payment card number"),
+                "{card} must be reported: {r:?}"
+            );
+        }
+        // Random 16-digit numbers, non-Luhn, and ids inside longer digit runs are not.
+        for s in [
+            "1234567890123456",
+            "4111111111111112",
+            "99994111111111111111",
+            "order-4111111111111111",
+        ] {
+            let r = scan(&[s]);
+            assert!(
+                !r.iter().any(|f| f.category == "Payment card number"),
+                "{s:?} must not be reported: {r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn personal_data_can_be_excluded_and_is_grouped() {
+        let map: HashMap<u32, String> = [
+            (0u32, "jane.doe@example.com".to_string()),
+            (1, "4111-1111-1111-1111".to_string()),
+        ]
+        .into();
+        let attribution: HashMap<u32, Vec<(String, String)>> = [(
+            0u32,
+            vec![("shop.Customer".to_string(), "email".to_string())],
+        )]
+        .into();
+        let all = SecretPatterns::new().scan(&map, &attribution);
+        let email = all.iter().find(|f| f.category == "Email address").unwrap();
+        assert_eq!(email.group(), FindingGroup::PersonalData);
+        assert_eq!(email.locations, [("shop.Customer".into(), "email".into())]);
+        assert!(all.iter().any(|f| f.category == "Credit card number"));
+        let creds = SecretPatterns::with_personal_data(false).scan(&map, &attribution);
+        assert!(creds.is_empty(), "PII must be excluded: {creds:?}");
     }
 
     #[test]

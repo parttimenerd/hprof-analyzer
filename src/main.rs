@@ -590,11 +590,19 @@ enum Cmd {
         input: String,
     },
     /// Scan a heap dump for secrets: API keys, tokens, passwords, and other
-    /// credentials left in JVM memory. Patterns sourced from betterleaks
+    /// credentials left in JVM memory, plus personal data (e-mail addresses,
+    /// IBANs, payment-card numbers). Credential patterns sourced from betterleaks
     /// (https://github.com/betterleaks/betterleaks, MIT License).
     ///
-    /// Default output is human-readable grouped by category.
-    /// Use --format tsv for machine-readable: CATEGORY\tCLASS.FIELD,...\tVALUE
+    /// Findings are reported in two groups: Credentials (API keys, tokens,
+    /// passwords, connection strings) and Personal data (e-mail addresses,
+    /// IBANs, payment-card numbers; checksum-validated). Where a value is held
+    /// by an object, the holder is shown (e.g. Customer.email). Use
+    /// --no-personal-data to report credentials only.
+    ///
+    /// Default output is human-readable, grouped by group and category.
+    /// Use --format tsv for machine-readable: CATEGORY\tCLASS.FIELD,...\tVALUE\tGROUP
+    /// or --format json for one JSON document with per-category counts.
     ///
     /// Values are masked by default; use --verbatim to print them in plain text.
     DetectSecrets {
@@ -607,9 +615,12 @@ enum Cmd {
         /// Print secret values verbatim instead of masking them.
         #[arg(long)]
         verbatim: bool,
-        /// Output format: human-readable (default) or tab-separated values.
+        /// Output format: human-readable (default), tab-separated values, or JSON.
         #[arg(long, value_enum, default_value_t = SecretsFormat::Human)]
         format: SecretsFormat,
+        /// Do not report the personal-data group (e-mail addresses, IBANs, payment cards).
+        #[arg(long)]
+        no_personal_data: bool,
     },
 }
 
@@ -1088,8 +1099,10 @@ enum SecretsFormat {
     /// Grouped, human-readable output with category headers and location hints.
     #[default]
     Human,
-    /// Tab-separated: CATEGORY\tLOCATIONS\tVALUE — one finding per line.
+    /// Tab-separated: CATEGORY\tLOCATIONS\tVALUE\tGROUP — one finding per line.
     Tsv,
+    /// One JSON document: per-category counts and every finding with its group.
+    Json,
 }
 
 impl From<FormatArg> for OutputFormat {
@@ -1262,7 +1275,13 @@ fn run_check_redacted(input: &str) {
 /// text and referrer attribution held in memory at once).
 const SECRETS_BATCH_STRINGS: usize = 4_000_000;
 
-fn run_detect_secrets(input: &str, progress: ProgressWhen, verbatim: bool, format: SecretsFormat) {
+fn run_detect_secrets(
+    input: &str,
+    progress: ProgressWhen,
+    verbatim: bool,
+    format: SecretsFormat,
+    personal_data: bool,
+) {
     use hprof_analyzer::query::run::ReplCache;
     use hprof_analyzer::secrets::SecretPatterns;
     use hprof_analyzer::source::HprofSource;
@@ -1289,7 +1308,7 @@ fn run_detect_secrets(input: &str, progress: ProgressWhen, verbatim: bool, forma
 
     // Scan EVERY String, in bounded batches (never truncated, never one decoded
     // copy of the whole heap): the secrets pass must not silently skip Strings.
-    let patterns = SecretPatterns::new();
+    let patterns = SecretPatterns::with_personal_data(personal_data);
     let mut state = hprof_analyzer::secrets::ScanState::new();
     let stats = {
         let mut progress = |stage: &str| {
@@ -1332,91 +1351,148 @@ fn run_detect_secrets(input: &str, progress: ProgressWhen, verbatim: bool, forma
         match format {
             SecretsFormat::Human => println!("No secrets found."),
             SecretsFormat::Tsv => eprintln!("No secrets found."),
+            SecretsFormat::Json => println!("{{\"counts\": {{}}, \"findings\": []}}"),
         }
         return;
     }
 
-    // Group by category preserving first-seen order.
-    let mut categories: Vec<&str> = Vec::new();
-    let mut by_category: std::collections::HashMap<
-        &str,
-        Vec<&hprof_analyzer::secrets::SecretFinding>,
-    > = std::collections::HashMap::new();
-    for f in &findings {
-        let cat = f.category.as_str();
-        by_category
-            .entry(cat)
-            .or_insert_with(|| {
-                categories.push(cat);
-                Vec::new()
-            })
-            .push(f);
-    }
+    use hprof_analyzer::secrets::{FindingGroup, SecretFinding};
+    let display = |f: &SecretFinding| -> String {
+        if verbatim {
+            f.value.clone()
+        } else {
+            mask_finding(f)
+        }
+    };
+    let locs_of = |f: &SecretFinding, sep: &str| -> String {
+        f.locations
+            .iter()
+            .map(|(c, field)| format!("{c}.{field}"))
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    let group_id = |g: FindingGroup| match g {
+        FindingGroup::Credentials => "credentials",
+        FindingGroup::PersonalData => "personal-data",
+    };
 
     match format {
         SecretsFormat::Tsv => {
+            // CATEGORY, LOCATIONS, VALUE, GROUP (credentials | personal-data)
             for f in &findings {
-                let display_value = if verbatim {
-                    f.value.clone()
-                } else {
-                    mask_secret(&f.value)
-                };
                 let locs = if f.locations.is_empty() {
                     "-".to_owned()
                 } else {
-                    f.locations
-                        .iter()
-                        .map(|(c, field)| format!("{c}.{field}"))
-                        .collect::<Vec<_>>()
-                        .join(",")
+                    locs_of(f, ",")
                 };
                 // SEC-07: escape control chars so tabs/newlines don't break TSV structure.
                 let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
                 println!(
-                    "{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}",
                     clean(&f.category),
                     clean(&locs),
-                    clean(&display_value)
+                    clean(&display(f)),
+                    group_id(f.group())
                 );
             }
         }
-        SecretsFormat::Human => {
-            let n_cats = categories.len();
+        SecretsFormat::Json => {
+            let rows: Vec<serde_json::Value> = findings
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "group": group_id(f.group()),
+                        "category": f.category,
+                        "value": display(f),
+                        "locations": f.locations.iter()
+                            .map(|(c, field)| format!("{c}.{field}"))
+                            .collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            let mut counts = serde_json::Map::new();
+            for f in &findings {
+                let e = counts
+                    .entry(f.category.clone())
+                    .or_insert(serde_json::json!(0));
+                *e = serde_json::json!(e.as_u64().unwrap_or(0) + 1);
+            }
+            let out = serde_json::json!({ "counts": counts, "findings": rows });
             println!(
-                "Found {} secret(s) in {} categor{}:",
-                findings.len(),
-                n_cats,
-                if n_cats == 1 { "y" } else { "ies" }
+                "{}",
+                serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".into())
             );
-            for cat in &categories {
-                let items = &by_category[cat];
+        }
+        SecretsFormat::Human => {
+            println!("Found {} finding(s):", findings.len());
+            for group in [FindingGroup::Credentials, FindingGroup::PersonalData] {
+                let in_group: Vec<&SecretFinding> =
+                    findings.iter().filter(|f| f.group() == group).collect();
+                if in_group.is_empty() {
+                    continue;
+                }
+                // Categories in first-seen order.
+                let mut categories: Vec<&str> = Vec::new();
+                for f in &in_group {
+                    if !categories.contains(&f.category.as_str()) {
+                        categories.push(f.category.as_str());
+                    }
+                }
                 println!();
                 println!(
-                    "  {cat} ({} value{})",
-                    items.len(),
-                    if items.len() == 1 { "" } else { "s" }
+                    "== {} ({} finding{}, {} categor{}) ==",
+                    group.label(),
+                    in_group.len(),
+                    if in_group.len() == 1 { "" } else { "s" },
+                    categories.len(),
+                    if categories.len() == 1 { "y" } else { "ies" }
                 );
-                for f in items.iter() {
-                    let display_value = if verbatim {
-                        f.value.clone()
-                    } else {
-                        mask_secret(&f.value)
-                    };
-                    if f.locations.is_empty() {
-                        println!("    {display_value}");
-                    } else {
-                        let locs = f
-                            .locations
-                            .iter()
-                            .map(|(c, field)| format!("{c}.{field}"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        println!("    {display_value}  [{locs}]");
+                for cat in &categories {
+                    let items: Vec<&&SecretFinding> =
+                        in_group.iter().filter(|f| f.category == *cat).collect();
+                    println!();
+                    println!(
+                        "  {cat} ({} value{})",
+                        items.len(),
+                        if items.len() == 1 { "" } else { "s" }
+                    );
+                    for f in items {
+                        let shown = display(f);
+                        if f.locations.is_empty() {
+                            println!("    {shown}");
+                        } else {
+                            println!("    {shown}  [{}]", locs_of(f, ", "));
+                        }
                     }
                 }
             }
             println!();
         }
+    }
+}
+
+/// Mask a finding for display: personal data keeps just enough to recognise
+/// it (e-mail: first character + domain; card: last four digits).
+fn mask_finding(f: &hprof_analyzer::secrets::SecretFinding) -> String {
+    use hprof_analyzer::pii;
+    match f.category.as_str() {
+        pii::EMAIL => match f.value.split_once('@') {
+            Some((local, domain)) => {
+                let first: String = local.chars().take(1).collect();
+                format!("{first}***@{domain}")
+            }
+            None => mask_secret(&f.value),
+        },
+        pii::CARD | pii::CARD_SEPARATED => {
+            let digits: Vec<char> = f.value.chars().filter(|c| c.is_ascii_digit()).collect();
+            let n = digits.len();
+            if n < 8 {
+                return "*".repeat(f.value.chars().count());
+            }
+            let last4: String = digits[n - 4..].iter().collect();
+            format!("{}{last4}", "*".repeat(n - 4))
+        }
+        _ => mask_secret(&f.value),
     }
 }
 
@@ -1953,8 +2029,9 @@ fn main() {
             progress,
             verbatim,
             format,
+            no_personal_data,
         }) => {
-            run_detect_secrets(&input, progress, verbatim, format);
+            run_detect_secrets(&input, progress, verbatim, format, !no_personal_data);
         }
     }
 }

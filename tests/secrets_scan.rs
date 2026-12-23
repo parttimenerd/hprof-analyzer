@@ -163,3 +163,58 @@ fn non_string_class_with_value_field_is_not_a_string() {
     let (_, total, _) = scan(b.build(), 1000);
     assert_eq!(total, 1, "Holder.value must not be treated as a String");
 }
+
+/// Personal data held by an object is reported in its own group with the holder
+/// (`shop.Customer.email`) as location; a valid IBAN / Luhn card / e-mail match,
+/// look-alikes (wrong checksum, `git@host`) do not.
+#[test]
+fn personal_data_is_grouped_and_attributed_to_the_holder() {
+    use hprof_analyzer::secrets::FindingGroup;
+    let mut b = HeapBuilder::new();
+    let sc = string_class(&mut b);
+    let cust = b.class(
+        "shop/Customer",
+        &[
+            ("email", T_OBJECT),
+            ("iban", T_OBJECT),
+            ("card", T_OBJECT),
+            ("note", T_OBJECT),
+        ],
+    );
+    let email = make_string(&mut b, sc, "anna.muster7@example.com");
+    let iban = make_string(&mut b, sc, "CH9300762011623852957");
+    let card = make_string(&mut b, sc, "4000001234567899");
+    let note = make_string(&mut b, sc, "git@github.com:org/repo.git");
+    let mut d = Vec::new();
+    for id in [email, iban, card, note] {
+        obj_field(&mut d, id);
+    }
+    b.instance(cust, &d);
+    // Wrong checksum / non-Luhn twins held by a second customer.
+    let bad_iban = make_string(&mut b, sc, "CH9300762011623852958");
+    let bad_card = make_string(&mut b, sc, "4000001234567898");
+    let mut d = Vec::new();
+    for id in [0, bad_iban, bad_card, 0] {
+        obj_field(&mut d, id);
+    }
+    b.instance(cust, &d);
+    let (findings, _, _) = scan(b.build(), 1000);
+    let pii: Vec<&SecretFinding> = findings
+        .iter()
+        .filter(|f| f.group() == FindingGroup::PersonalData)
+        .collect();
+    let want = [
+        ("Email address", "anna.muster7@example.com", "email"),
+        ("IBAN", "CH9300762011623852957", "iban"),
+        ("Payment card number", "4000001234567899", "card"),
+    ];
+    for (cat, value, field) in want {
+        let f = pii
+            .iter()
+            .find(|f| f.value == value)
+            .unwrap_or_else(|| panic!("{cat} {value} missing: {findings:?}"));
+        assert_eq!(f.category, cat);
+        assert_eq!(f.locations, [("shop.Customer".to_string(), field.to_string())]);
+    }
+    assert_eq!(pii.len(), 3, "look-alikes must not be reported: {pii:?}");
+}

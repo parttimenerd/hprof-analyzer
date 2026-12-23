@@ -40,6 +40,7 @@ pub mod pass1;
 pub use pass1::Pass1;
 #[doc(hidden)]
 pub mod pass2;
+pub mod pii;
 #[doc(hidden)]
 pub mod progress;
 pub mod query;

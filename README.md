@@ -678,24 +678,33 @@ Detection keys on the **payload prefix** `hprof-analyzer:redacted:v1:` (constant
 
 ## Secret detection
 
-Heap dumps contain everything the JVM held in memory at the time of capture: database passwords, API keys, session tokens, bearer tokens, connection strings. The `detect-secrets` subcommand scans all `String` values and JVM symbol table strings against [betterleaks](https://github.com/betterleaks/betterleaks) v1.10.1 patterns (about 415 of its 467 rules, MIT License) plus heap-dump-specific extras (JDBC URLs, JWT tokens, Spring Security encoded passwords, and more).
+Heap dumps contain everything the JVM held in memory at the time of capture: database passwords, API keys, session tokens, bearer tokens, connection strings, and the personal data of whoever used the service. The `detect-secrets` subcommand scans **every** `String` value (in bounded batches of 4 million, so memory stays flat on huge dumps) and the JVM symbol table strings, and reports two groups:
+
+- **Credentials** — [betterleaks](https://github.com/betterleaks/betterleaks) v1.10.1 patterns (about 415 of its 467 rules, MIT License) plus heap-dump-specific extras (JDBC URLs, JWT tokens, Spring Security encoded passwords, ...), `name=value` password assignments in system properties, environment variables, `-D` arguments and config text (`-Ddb.password=...`, `spring.datasource.password=...`), and any value held under a map key or field named like a password / secret / token / API key (placeholders such as `${...}`, `changeme` or `****` are ignored).
+- **Personal data** — e-mail addresses, IBANs (ISO 13616 country length + mod-97 checksum, with or without spaces) and payment-card numbers (Luhn plus a known issuer prefix, with or without separators). Precision over recall: `@Override`, `git@github.com`, `icon@2x.png`, non-checksummed IBAN look-alikes and digits inside longer numbers are not reported. There is deliberately no "person name" rule. Where an object holds the value, the holder is shown (e.g. `shop.Customer.email`). Pass `--no-personal-data` to report credentials only.
 
 ```sh
-# Human-readable output grouped by category (default)
+# Human-readable output: one section per group, then per category (default)
 hprof-analyzer detect-secrets heap.hprof
 
-# Machine-readable TSV: CATEGORY<tab>CLASS.FIELD,...<tab>VALUE
+# Machine-readable TSV: CATEGORY<tab>CLASS.FIELD,...<tab>VALUE<tab>GROUP (credentials | personal-data)
 hprof-analyzer detect-secrets --format tsv heap.hprof
+
+# One JSON document: per-category counts plus every finding with its group
+hprof-analyzer detect-secrets --format json heap.hprof
+
+# Credentials only
+hprof-analyzer detect-secrets --no-personal-data heap.hprof
 
 # Print actual secret values instead of masking them
 hprof-analyzer detect-secrets --verbatim heap.hprof
 ```
 
-Values are masked by default (`sk-an****...****t-AA`). Pass `--verbatim` only in a secure context — the output will contain live credentials.
+Values are masked by default (`sk-an****...****t-AA`; e-mails keep the first character and the domain, cards the last four digits). Pass `--verbatim` only in a secure context — the output will contain live credentials. After `redact` (lean), String contents are zeroed, so neither group reports anything from the heap.
 
-Skipped betterleaks rules: low-confidence rules and `skipReport` component rules (their entropy filters and word blocklists aren't implemented here, so they flood heap dumps with false positives), and the Alibaba Cloud rules, which match any 30–64-character alphanumeric value under a field or map key named `key` or `secret` — such as Spring bean names in `ConcurrentHashMap` keys.
+Skipped betterleaks rules: low-confidence rules and `skipReport` component rules (their entropy filters and word blocklists aren't implemented here, so they flood heap dumps with false positives), and the Alibaba Cloud rules, which match any 30–64-character alphanumeric value under a field or map key named `key` or `secret` — such as Spring bean names in `ConcurrentHashMap` keys. The key/value rule above is narrower on purpose: the key must END in password / passwd / passphrase / secret / token / api key / access key / private key / credential(s), and the value must look like a credential (at least 6 characters, no placeholder, not a number or boolean).
 
-Attribution is included where possible: for each finding, the class and field name that held the string is shown (e.g. `com.example.Config.apiKey`), including `Map` entries where the key string names the credential (`Map["password"] → "s3cr3t"`). Symbol table findings are attributed as `JVM symbol table / STRING_IN_UTF8`.
+Attribution is included where possible: for each finding, the class and field name that held the string is shown (e.g. `com.example.Config.apiKey`), including `Map` entries where the key string names the credential (`Map["password"] → "s3cr3t"`, also for `System.getenv()` whose keys and values are wrapped in `ProcessEnvironment` objects). Symbol table findings are attributed as `JVM symbol table / STRING_IN_UTF8`.
 
 **[Try it in the browser →](https://parttimenerd.github.io/hprof-analyzer/find-leaks/)** — runs entirely in WebAssembly, nothing is uploaded.
 
@@ -860,7 +869,7 @@ Named subcommands:
   compare         Compare reports (MAT export vs ours, or two of ours across time)
   check-redacted  Check whether a dump was already redacted (exit 0 = redacted, 1 = not)
   completions     Generate a shell completion script
-  detect-secrets  Scan a dump for API keys, tokens, passwords and other credentials
+  detect-secrets  Scan a dump for credentials (keys, tokens, passwords) and personal data (e-mail, IBAN, cards)
   heap            Cached interactive analysis: query, browse, inspect, export-db (see above)
   mat             Generate Eclipse MAT index cache files
   mcp             Start the MCP server for AI assistant integration (Claude, Cline, etc.)
