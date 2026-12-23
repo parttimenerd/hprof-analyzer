@@ -1440,6 +1440,79 @@ pub struct MapCollisionRatio {
     pub buckets: Vec<FillRatioBucket>,
 }
 
+/// Treeified hash bins — direct evidence of real hash collisions. A
+/// `HashMap`/`ConcurrentHashMap` bin becomes a red-black tree of `TreeNode`s
+/// only once 8 or more entries share one bucket (and the table has ≥ 64
+/// slots), which a sound `hashCode()` practically never produces. Unlike
+/// [`MapCollisionRatio`] (table occupancy) this measures colliding keys.
+/// Computed in the always-on field-decode scan. Additive.
+#[derive(
+    Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct TreeifiedBins {
+    /// `HashMap$TreeNode` + `ConcurrentHashMap$TreeNode` instances.
+    #[serde(default)]
+    pub tree_nodes: u64,
+    /// Summed shallow bytes of those TreeNodes.
+    #[serde(default)]
+    pub tree_node_shallow: u64,
+    /// Shallow bytes of one plain `HashMap$Node` in this dump (0 = none seen),
+    /// for the TreeNode-vs-Node cost delta.
+    #[serde(default)]
+    pub plain_node_shallow: u64,
+    /// Most common key classes referenced by `TreeNode.key`, count desc.
+    #[serde(default)]
+    pub key_classes: Vec<TreeKeyClass>,
+    /// Number of hash tables holding at least one tree bin.
+    #[serde(default)]
+    pub maps_with_tree_bins: u64,
+    /// The largest of those maps (by entries), at most 5.
+    #[serde(default)]
+    pub maps: Vec<TreeifiedMap>,
+}
+
+/// One key class of the treeified entries. Additive.
+#[derive(
+    Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct TreeKeyClass {
+    pub class: String,
+    /// TreeNodes whose key is an instance of this class.
+    pub count: u64,
+}
+
+/// One hash map holding tree bins. Additive.
+#[derive(
+    Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct TreeifiedMap {
+    /// Class of the owning map (empty when the table's owner is unknown).
+    pub map_class: String,
+    /// 0-based dense object index of the map, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_index: Option<u64>,
+    /// Entries in the map (its size), 0 when unknown.
+    pub entries: u64,
+    /// Non-null table slots (buckets in use).
+    pub buckets_used: u64,
+    /// Table length (bucket count).
+    pub table_length: u64,
+    /// Buckets whose head is a tree bin.
+    pub tree_bins: u64,
+    /// What holds the map: the class owning the static field when
+    /// `holder_static` (field name in `holder_static_field`), else the first
+    /// instance field `Class#field` seen pointing at it. `None` when unresolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+    /// `holder` is a static field (a GC-root-level owner).
+    #[serde(default)]
+    pub holder_static: bool,
+    /// Name of that static field; empty when not captured (needs per-edge
+    /// field names, e.g. `--ref-paths`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub holder_static_field: String,
+}
+
 /// One group of primitive arrays that all hold a single repeated value.
 /// Additive.
 #[derive(
@@ -1531,6 +1604,8 @@ pub struct CollectionsAnalysis {
     pub array_fill_ratio: ArrayFillRatio,
     #[serde(default)]
     pub map_collision_ratio: MapCollisionRatio,
+    #[serde(default)]
+    pub treeified_bins: TreeifiedBins,
     #[serde(default)]
     pub constant_primitive_arrays: ConstantPrimitiveArrays,
     #[serde(default)]

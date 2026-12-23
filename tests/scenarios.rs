@@ -1276,6 +1276,64 @@ fn check_costly_empty_collections(report: &Report) {
     assert!(report.collections.collections_by_size.empty_shallow > 0);
 }
 
+// ---------------------------------------------------------------------------
+// Scenario 46/47: real hash collisions (treeified bins) vs a healthy map
+// ---------------------------------------------------------------------------
+
+fn build_hash_collisions_treeified() -> Vec<u8> {
+    let mut b = HeapBuilder::new();
+    // 2,000 GridCell keys in 4 of 1,024 buckets: 500 per bin, all treeified.
+    heap_builder::build_hash_collision_map(&mut b, 2_000, 4, 1_024, true);
+    b.build()
+}
+
+fn check_hash_collisions_treeified(report: &Report) {
+    assert_signal_fires(report, "hash-collision-treeified");
+    let t = &report.collections.treeified_bins;
+    assert_eq!(t.tree_nodes, 2_000);
+    assert_eq!(t.key_classes[0].class, "scenarios.GridCell");
+    assert_eq!(t.key_classes[0].count, 2_000);
+    let m = &t.maps[0];
+    assert_eq!(m.map_class, "java.util.HashMap");
+    assert_eq!(
+        (m.entries, m.buckets_used, m.table_length, m.tree_bins),
+        (2_000, 4, 1_024, 4)
+    );
+    assert!(m.holder_static, "holder must be the static field: {m:?}");
+    let sig = report
+        .triage
+        .iter()
+        .find(|s| s.id == "hash-collision-treeified")
+        .unwrap();
+    assert!(
+        sig.detail.starts_with(
+            "2,000 keys of `scenarios.GridCell` share 4 of 1,024 buckets (~500 per used \
+             bucket, 4 tree bins) in a `java.util.HashMap` held by a static field of \
+             `scenarios.HashCollisions`."
+        ),
+        "{}",
+        sig.detail
+    );
+    assert!(
+        sig.detail.contains("Fix `scenarios.GridCell.hashCode()`"),
+        "{}",
+        sig.detail
+    );
+}
+
+fn build_hash_map_plain_nodes() -> Vec<u8> {
+    let mut b = HeapBuilder::new();
+    // Same map shape, but plain HashMap$Node chains: no tree bins.
+    heap_builder::build_hash_collision_map(&mut b, 2_000, 1_000, 1_024, false);
+    b.build()
+}
+
+fn check_hash_map_plain_nodes(report: &Report) {
+    assert_signal_silent(report, "hash-collision-treeified");
+    assert_eq!(report.collections.treeified_bins.tree_nodes, 0);
+    assert!(report.collections.treeified_bins.maps.is_empty());
+}
+
 fn default_opts() -> AnalyzeOptions {
     AnalyzeOptions::default()
 }
@@ -1638,6 +1696,18 @@ const SCENARIOS: &[Scenario] = &[
         build: build_static_owner_via_class_mirror,
         check: check_static_owner_via_class_mirror,
     },
+    Scenario {
+        name: "hash_collisions_treeified",
+        opts: default_opts,
+        build: build_hash_collisions_treeified,
+        check: check_hash_collisions_treeified,
+    },
+    Scenario {
+        name: "hash_map_plain_nodes",
+        opts: default_opts,
+        build: build_hash_map_plain_nodes,
+        check: check_hash_map_plain_nodes,
+    },
 ];
 
 #[test]
@@ -1975,6 +2045,16 @@ fn scenario_static_owner_via_class_mirror() {
     run_scenario(&SCENARIOS[45]);
 }
 
+#[test]
+fn scenario_hash_collisions_treeified() {
+    run_scenario(&SCENARIOS[46]);
+}
+
+#[test]
+fn scenario_hash_map_plain_nodes() {
+    run_scenario(&SCENARIOS[47]);
+}
+
 /// Sanity check that the table and the explicit `#[test]` fns stay in sync
 /// (every table row has a dedicated test above) — catches "added a row,
 /// forgot the #[test]" at compile-adjacent time rather than silently never
@@ -1983,7 +2063,7 @@ fn scenario_static_owner_via_class_mirror() {
 fn all_scenarios_have_a_dedicated_test() {
     assert_eq!(
         SCENARIOS.len(),
-        46,
+        48,
         "update this test when adding scenarios"
     );
 }

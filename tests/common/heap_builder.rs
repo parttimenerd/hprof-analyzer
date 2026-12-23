@@ -1619,3 +1619,82 @@ pub fn build_costly_empty_collections(b: &mut HeapBuilder, products: usize) {
     let catalog = b.obj_array(product_class, &ids);
     b.class_with_static_root("scenarios/Catalog", "PRODUCTS", catalog, &[]);
 }
+
+// ---------------------------------------------------------------------------
+// Hash collisions: a HashMap whose colliding bins are treeified
+// ---------------------------------------------------------------------------
+
+/// Build a `java.util.HashMap` held by static `scenarios/HashCollisions.CACHE`
+/// with `keys` entries keyed by `scenarios/GridCell`, spread over `bins` of
+/// its `table_len` buckets. With `treeified`, every entry is a
+/// `HashMap$TreeNode` (as the JDK stores a bin of ≥ 8 colliding keys) and the
+/// table slot holds the bin's root; otherwise plain `HashMap$Node` chains.
+///
+/// Class chain mirrors the JDK: `TreeNode → LinkedHashMap$Entry → HashMap$Node`
+/// (instance data is written subclass fields first, as in HPROF).
+pub fn build_hash_collision_map(
+    b: &mut HeapBuilder,
+    keys: usize,
+    bins: usize,
+    table_len: usize,
+    treeified: bool,
+) {
+    let key_class = b.class("scenarios/GridCell", &[("x", T_INT), ("y", T_INT)]);
+    let node_class = b.class(
+        "java/util/HashMap$Node",
+        &[
+            ("hash", T_INT),
+            ("key", T_OBJECT),
+            ("value", T_OBJECT),
+            ("next", T_OBJECT),
+        ],
+    );
+    let entry_class = b.class_with_super(
+        "java/util/LinkedHashMap$Entry",
+        node_class,
+        &[("before", T_OBJECT), ("after", T_OBJECT)],
+    );
+    let tree_class = b.class_with_super(
+        "java/util/HashMap$TreeNode",
+        entry_class,
+        &[
+            ("parent", T_OBJECT),
+            ("left", T_OBJECT),
+            ("right", T_OBJECT),
+            ("prev", T_OBJECT),
+        ],
+    );
+    let table_class = b.class("[Ljava/util/HashMap$Node;", &[]);
+    let mut heads = vec![0u64; table_len];
+    for i in 0..keys {
+        let mut kd = Vec::new();
+        int_field(&mut kd, i as i32);
+        int_field(&mut kd, i as i32);
+        let key = b.instance(key_class, &kd);
+        let bin = i % bins;
+        let slot = bin * (table_len / bins);
+        let prev_head = heads[slot];
+        let mut d = Vec::new();
+        if treeified {
+            // TreeNode's own fields: hang the old root off `left`.
+            obj_field(&mut d, 0); // parent (null: this node becomes the root)
+            obj_field(&mut d, prev_head); // left
+            obj_field(&mut d, 0); // right
+            obj_field(&mut d, 0); // prev
+            obj_field(&mut d, 0); // LinkedHashMap$Entry.before
+            obj_field(&mut d, 0); // LinkedHashMap$Entry.after
+        }
+        int_field(&mut d, bin as i32); // hash
+        obj_field(&mut d, key); // key
+        obj_field(&mut d, 0); // value
+        obj_field(&mut d, if treeified { 0 } else { prev_head }); // next
+        heads[slot] = b.instance(if treeified { tree_class } else { node_class }, &d);
+    }
+    let table = b.obj_array(table_class, &heads);
+    let map_class = b.class("java/util/HashMap", &[("size", T_INT), ("table", T_OBJECT)]);
+    let mut data = Vec::new();
+    int_field(&mut data, keys as i32);
+    obj_field(&mut data, table);
+    let map = b.instance(map_class, &data);
+    b.class_with_static_root("scenarios/HashCollisions", "CACHE", map, &[]);
+}

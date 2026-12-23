@@ -887,6 +887,8 @@ pub(crate) struct FieldDecodeState {
     coll_size_acc: SizeHistAcc,
     coll_fill: FillAcc,
     map_collision: FillAcc,
+    /// Treeified hash bins (real collisions); see [`super::treeified`].
+    treeified: super::treeified::TreeifiedAcc,
     coll_total: u64,
     map_total: u64,
     kind_stats: [(u64, u64, u64, u64); 6],
@@ -1039,6 +1041,7 @@ impl FieldDecodeState {
             coll_size_acc: SizeHistAcc::default(),
             coll_fill: FillAcc::default(),
             map_collision: FillAcc::default(),
+            treeified: Default::default(),
             coll_total: 0,
             map_total: 0,
             kind_stats: [(0, 0, 0, 0); 6],
@@ -1116,6 +1119,16 @@ impl FieldDecodeState {
         let obj_ref_width = self.obj_ref_width;
         let class_map = &p1.class_map;
         let strings = &p1.strings;
+
+        self.treeified.on_instance(
+            addr,
+            class_id,
+            blob,
+            p1,
+            shallow,
+            &mut self.ic,
+            obj_ref_width,
+        );
 
         // Lazily resolve DirctByteBuffer class address and capacity offset once.
         if !self.dbb_resolved {
@@ -1880,6 +1893,15 @@ impl FieldDecodeState {
         if count == 0 {
             return;
         }
+        self.treeified.on_obj_array(
+            addr,
+            array_class_id,
+            count,
+            elem_ref_bytes,
+            p1,
+            &mut self.ic,
+            self.obj_ref_width,
+        );
         let is_counter_cells = *self
             .counter_cell_class_cache
             .entry(array_class_id)
@@ -2309,6 +2331,24 @@ impl FieldDecodeState {
                 })
                 .collect(),
         };
+        let treeified_bins = {
+            let wanted = &self.wanted_arrays;
+            let sizes = &self.coll_sizes;
+            std::mem::take(&mut self.treeified).finish(
+                p1,
+                |arr| {
+                    wanted.get(&arr).filter(|w| w.is_map).map(|w| {
+                        let entries = (w.coll_idx != u32::MAX)
+                            .then(|| crate::pass2::coll_size_of(sizes, w.coll_idx))
+                            .flatten()
+                            .map(u64::from)
+                            .unwrap_or(w.size);
+                        (w.coll_idx, w.coll_class.clone(), entries, w.coll_addr)
+                    })
+                },
+                |map_addr| owner_by_addr.get(&map_addr).cloned(),
+            )
+        };
         let collections = CollectionsAnalysis {
             collection_fill_ratio: CollectionFillRatio {
                 tracked: coll_fill_tracked,
@@ -2325,6 +2365,7 @@ impl FieldDecodeState {
                 total: self.map_total,
                 buckets: self.map_collision.into_buckets(),
             },
+            treeified_bins,
             constant_primitive_arrays: assemble_const_arrays(
                 self.const_groups,
                 self.const_owner_samples,

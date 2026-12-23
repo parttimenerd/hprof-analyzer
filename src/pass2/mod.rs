@@ -32,6 +32,7 @@ mod model;
 mod scan;
 pub(crate) mod sizing;
 mod strings;
+mod treeified;
 
 pub(crate) use crate::collections::{CollDesc, CollKind, builtin_coll_descs};
 pub(crate) use boxed::build_boxed_holders_from_counts;

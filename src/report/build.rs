@@ -888,7 +888,7 @@ pub fn build_model(
         alloc_sites,
         arrays_by_size: g.arrays_by_size.clone(),
         dominator_analysis,
-        collections: g.collections.clone(),
+        collections: with_treeified_static_holders(g.collections.clone(), g),
         references,
         collection_attribution,
         fields_by_size,
@@ -7141,6 +7141,39 @@ mod resource_and_root_type_tests {
             heap::ROOT_JAVA_FRAME
         );
     }
+}
+
+/// Name the static field holding each treeified map (`Owner.field`), which the
+/// field-decode scan cannot see (it only records instance-field owners).
+/// `g.static_owners` is the same pointee → (class row, field-name idx) map the
+/// leak-suspect builder uses.
+fn with_treeified_static_holders(
+    mut c: crate::report::CollectionsAnalysis,
+    g: &Graph,
+) -> crate::report::CollectionsAnalysis {
+    for m in &mut c.treeified_bins.maps {
+        let Some(idx) = m.object_index.and_then(|i| u32::try_from(i).ok()) else {
+            continue;
+        };
+        let Some(&(class_row, name_idx)) = g.static_owners.get(&idx) else {
+            continue;
+        };
+        let Some(cls) = g.class_names.get(class_row as usize) else {
+            continue;
+        };
+        let cls = pretty_class_name(cls);
+        // Same source as the leak suspects' `owner_static_field`: pass 1 keeps
+        // the static field names (the forward-graph name pool is empty unless
+        // --ref-paths is on).
+        let field = g
+            .static_field_names
+            .get(name_idx as usize)
+            .filter(|f| !f.is_empty());
+        m.holder = Some(cls);
+        m.holder_static = true;
+        m.holder_static_field = field.cloned().unwrap_or_default();
+    }
+    c
 }
 
 #[cfg(test)]

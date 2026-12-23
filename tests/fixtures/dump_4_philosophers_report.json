@@ -1413,6 +1413,14 @@
           "shallow": 31472
         }
       ]
+    },
+    "treeified_bins": {
+      "key_classes": [],
+      "maps": [],
+      "maps_with_tree_bins": 0,
+      "plain_node_shallow": 32,
+      "tree_node_shallow": 0,
+      "tree_nodes": 0
     }
   },
   "dominator_analysis": {

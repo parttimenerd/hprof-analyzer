@@ -803,6 +803,17 @@
             "top_by_class": [],
             "top_individual": []
           }
+        },
+        "treeified_bins": {
+          "$ref": "#/$defs/TreeifiedBins",
+          "default": {
+            "key_classes": [],
+            "maps": [],
+            "maps_with_tree_bins": 0,
+            "plain_node_shallow": 0,
+            "tree_node_shallow": 0,
+            "tree_nodes": 0
+          }
         }
       },
       "type": "object"
@@ -4763,6 +4774,141 @@
       ],
       "type": "object"
     },
+    "TreeKeyClass": {
+      "description": "One key class of the treeified entries. Additive.",
+      "properties": {
+        "class": {
+          "type": "string"
+        },
+        "count": {
+          "description": "TreeNodes whose key is an instance of this class.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "class",
+        "count"
+      ],
+      "type": "object"
+    },
+    "TreeifiedBins": {
+      "description": "Treeified hash bins — direct evidence of real hash collisions. A\n`HashMap`/`ConcurrentHashMap` bin becomes a red-black tree of `TreeNode`s\nonly once 8 or more entries share one bucket (and the table has ≥ 64\nslots), which a sound `hashCode()` practically never produces. Unlike\n[`MapCollisionRatio`] (table occupancy) this measures colliding keys.\nComputed in the always-on field-decode scan. Additive.",
+      "properties": {
+        "key_classes": {
+          "default": [],
+          "description": "Most common key classes referenced by `TreeNode.key`, count desc.",
+          "items": {
+            "$ref": "#/$defs/TreeKeyClass"
+          },
+          "type": "array"
+        },
+        "maps": {
+          "default": [],
+          "description": "The largest of those maps (by entries), at most 5.",
+          "items": {
+            "$ref": "#/$defs/TreeifiedMap"
+          },
+          "type": "array"
+        },
+        "maps_with_tree_bins": {
+          "default": 0,
+          "description": "Number of hash tables holding at least one tree bin.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plain_node_shallow": {
+          "default": 0,
+          "description": "Shallow bytes of one plain `HashMap$Node` in this dump (0 = none seen),\nfor the TreeNode-vs-Node cost delta.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tree_node_shallow": {
+          "default": 0,
+          "description": "Summed shallow bytes of those TreeNodes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tree_nodes": {
+          "default": 0,
+          "description": "`HashMap$TreeNode` + `ConcurrentHashMap$TreeNode` instances.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "TreeifiedMap": {
+      "description": "One hash map holding tree bins. Additive.",
+      "properties": {
+        "buckets_used": {
+          "description": "Non-null table slots (buckets in use).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "entries": {
+          "description": "Entries in the map (its size), 0 when unknown.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "holder": {
+          "description": "What holds the map: the class owning the static field when\n`holder_static` (field name in `holder_static_field`), else the first\ninstance field `Class#field` seen pointing at it. `None` when unresolved.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "holder_static": {
+          "default": false,
+          "description": "`holder` is a static field (a GC-root-level owner).",
+          "type": "boolean"
+        },
+        "holder_static_field": {
+          "description": "Name of that static field; empty when not captured (needs per-edge\nfield names, e.g. `--ref-paths`).",
+          "type": "string"
+        },
+        "map_class": {
+          "description": "Class of the owning map (empty when the table's owner is unknown).",
+          "type": "string"
+        },
+        "object_index": {
+          "description": "0-based dense object index of the map, when known.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "table_length": {
+          "description": "Table length (bucket count).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tree_bins": {
+          "description": "Buckets whose head is a tree bin.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "map_class",
+        "entries",
+        "buckets_used",
+        "table_length",
+        "tree_bins"
+      ],
+      "type": "object"
+    },
     "TriageSeverity": {
       "description": "Severity of a fired OOM-triage signal. Currently carried for future HTML\nstyling (colour per severity); rule order, not severity, drives ordering.",
       "enum": [
@@ -5222,6 +5368,14 @@
         "top_prim_arrays": {
           "top_by_class": [],
           "top_individual": []
+        },
+        "treeified_bins": {
+          "key_classes": [],
+          "maps": [],
+          "maps_with_tree_bins": 0,
+          "plain_node_shallow": 0,
+          "tree_node_shallow": 0,
+          "tree_nodes": 0
         }
       },
       "description": "Field-decode collection & array analysis (fill ratios, size histogram,\nmap collisions, constant primitive arrays). Always-on; additive,\ndefaults to empty for round-trip with older JSON."

@@ -164,6 +164,12 @@ const COLLISION_HIGH_BP: u32 = 9_000; // > 90% load → chain collisions likely
 const COLLISION_MIN_TRACKED: u64 = 100;
 /// Minimum share of tracked maps that must be over-full (it fired at "0.0%").
 const COLLISION_MIN_PCT: f64 = 5.0;
+/// Minimum `TreeNode` count for `hash-collision-treeified`. Each tree bin holds
+/// ≥ 8 colliding entries, so a few stray bins can occur by chance; a thousand
+/// treeified entries is a systematic hashing problem.
+const TREEIFIED_NODE_FLOOR: u64 = 1_000;
+/// Share of TreeNode keys one class must hold to be named as THE key class.
+const TREEIFIED_KEY_CLASS_PCT: f64 = 50.0;
 /// Empty-collection share above which the cemetery rule fires.
 const EMPTY_COLL_SHARE_PCT: f64 = 60.0;
 /// Absolute empty-collection count floor.
@@ -417,6 +423,7 @@ fn rules() -> Vec<Box<dyn Rule>> {
         Box::new(BigDropConcentration),
         Box::new(FixedPerObjectOverhead),
         Box::new(HashCollisionHotspot),
+        Box::new(TreeifiedHashBins),
         Box::new(EmptyCollectionCemetery),
         Box::new(OversizedPrimArray),
         Box::new(DuplicatePrimArrays),
@@ -2903,10 +2910,12 @@ impl Rule for FixedPerObjectOverhead {
     }
 }
 
-/// Hash-map collision hotspot. Reads `collections.map_collision_ratio`. Always-on
-/// (the collision ratio is computed in the always-on field-decode pass). Fires
-/// when a significant fraction of tracked maps are over-full (load > 90%), which
-/// causes O(n) key-lookup chains and inflates retained memory.
+/// Hash-map bucket occupancy. Reads `collections.map_collision_ratio`, which is
+/// non-null buckets / table length — how FULL the tables are, NOT how many keys
+/// collide (a table whose keys all share one hash code has one occupied bucket
+/// and a tiny ratio). Real collisions are detected by [`TreeifiedHashBins`].
+/// With the default load factor (resize at 0.75) occupancy stays well below
+/// 90%, so this fires for a raised load factor. Id kept for compatibility.
 struct HashCollisionHotspot;
 impl Rule for HashCollisionHotspot {
     fn eval(&self, r: &Report) -> Option<TriageSignal> {
@@ -2932,14 +2941,158 @@ impl Rule for HashCollisionHotspot {
             TriageSeverity::Warning,
             "Hash-Map Collision Hotspot",
             format!(
-                "{} of {} tracked maps ({:.1}%) have a load factor > {}% — \
-                 over-packed hash tables cause long collision chains and degrade \
-                 lookup performance. Increase initial capacity or lower the load factor \
-                 (pass `initialCapacity` and `loadFactor` to the constructor, default is 0.75).",
+                "{} of {} tracked maps ({:.1}%) have more than {}% of their bucket slots \
+                 occupied (non-null buckets / table length) — densely packed tables, \
+                 typically from a load factor raised above the default 0.75, make \
+                 collisions likelier and lookups slower. This measures table fullness, \
+                 not colliding keys (see `hash-collision-treeified` for those). Lower the \
+                 load factor or raise the initial capacity (`initialCapacity` / \
+                 `loadFactor` constructor arguments).",
                 fmt_count(hot),
                 fmt_count(mcr.tracked),
                 pct,
                 COLLISION_HIGH_BP / 100,
+            ),
+            Some(("collections", "Collections")),
+        ))
+    }
+}
+
+/// Real hash collisions: treeified bins. Reads `collections.treeified_bins`
+/// (always-on field-decode scan). A `HashMap`/`ConcurrentHashMap` bin turns
+/// into a red-black tree of `TreeNode`s only once ≥ 8 entries share one bucket
+/// (table ≥ 64 slots), which a sound `hashCode()` practically never produces —
+/// so many TreeNodes are direct evidence of colliding keys, whatever the
+/// table occupancy says. Names the dominant key class (from `TreeNode.key`)
+/// and the largest affected map with its holder and bucket usage.
+struct TreeifiedHashBins;
+
+/// JDK/platform class whose `hashCode()` the application cannot change.
+fn is_jdk_class(c: &str) -> bool {
+    ["java.", "javax.", "jdk.", "sun.", "com.sun."]
+        .iter()
+        .any(|p| c.starts_with(p))
+}
+
+impl Rule for TreeifiedHashBins {
+    fn eval(&self, r: &Report) -> Option<TriageSignal> {
+        let t = &r.collections.treeified_bins;
+        if t.tree_nodes < TREEIFIED_NODE_FLOOR {
+            return None;
+        }
+        let key = t
+            .key_classes
+            .first()
+            .filter(|k| pct_of(k.count, t.tree_nodes) >= TREEIFIED_KEY_CLASS_PCT);
+        let map = t
+            .maps
+            .first()
+            .filter(|m| m.entries > 0 && m.buckets_used > 0);
+        let lead = match map {
+            Some(m) => {
+                let keys = match key {
+                    Some(k) => format!(" of `{}`", k.class),
+                    None => String::new(),
+                };
+                let map_class = if m.map_class.is_empty() {
+                    "hash map".to_string()
+                } else {
+                    format!("`{}`", m.map_class)
+                };
+                let holder = match (&m.holder, m.holder_static) {
+                    (Some(h), true) if !m.holder_static_field.is_empty() => {
+                        format!(" held by static field `{h}.{}`", m.holder_static_field)
+                    }
+                    (Some(h), true) => format!(" held by a static field of `{h}`"),
+                    (Some(h), false) => format!(" held by `{h}`"),
+                    (None, _) => String::new(),
+                };
+                format!(
+                    "{} keys{} share {} of {} buckets (~{} per used bucket, {} tree bin{}) in \
+                     a {}{}",
+                    fmt_count(m.entries),
+                    keys,
+                    fmt_count(m.buckets_used),
+                    fmt_count(m.table_length),
+                    fmt_count(m.entries / m.buckets_used),
+                    fmt_count(m.tree_bins),
+                    if m.tree_bins == 1 { "" } else { "s" },
+                    map_class,
+                    holder,
+                )
+            }
+            None => match key {
+                Some(k) => format!("Keys of `{}` collide heavily", k.class),
+                None => "Hash-map keys collide heavily".to_string(),
+            },
+        };
+        let others = if t.maps_with_tree_bins > 1 {
+            format!(
+                " ({} maps have tree bins)",
+                fmt_count(t.maps_with_tree_bins)
+            )
+        } else {
+            String::new()
+        };
+        let extra = if t.plain_node_shallow > 0 {
+            let plain = t.tree_nodes.saturating_mul(t.plain_node_shallow);
+            format!(
+                ", {} more than plain {} B `HashMap$Node`s",
+                format_bytes(t.tree_node_shallow.saturating_sub(plain)),
+                t.plain_node_shallow,
+            )
+        } else {
+            String::new()
+        };
+        let key_share = match key {
+            // The lead already names the key class.
+            Some(_) if map.is_some() => String::new(),
+            Some(k) => format!(
+                "; {:.0}% of their keys are `{}`",
+                pct_of(k.count, t.tree_nodes),
+                k.class
+            ),
+            None => match t.key_classes.first() {
+                Some(k) => format!(
+                    "; most common key class `{}` ({:.0}%)",
+                    k.class,
+                    pct_of(k.count, t.tree_nodes)
+                ),
+                None => String::new(),
+            },
+        };
+        let fix = match key {
+            Some(k) if is_jdk_class(&k.class) => format!(
+                "`{}` hash codes are fixed by the JDK, so the key values are crafted or \
+                 highly regular (e.g. HashDoS input, strings built from `Aa`/`BB` blocks): \
+                 bound or validate untrusted keys, or wrap them in a key type whose \
+                 `hashCode()` spreads them.",
+                k.class
+            ),
+            Some(k) => format!(
+                "Fix `{}.hashCode()` so distinct keys get distinct, well-spread hash codes \
+                 (XOR or sums of fields collide; a large prime multiplier such as \
+                 `x * 100_003 + y` does not).",
+                k.class
+            ),
+            None => "Fix the key class's `hashCode()` so distinct keys get distinct, \
+                     well-spread hash codes (XOR or sums of fields collide; a large prime \
+                     multiplier such as `x * 100_003 + y` does not)."
+                .to_string(),
+        };
+        Some(signal(
+            "hash-collision-treeified",
+            TriageSeverity::Warning,
+            "Hash Collisions (Treeified Bins)",
+            format!(
+                "{lead}{others}. {} entries sit in treeified bins (`TreeNode`, {}{}){} — a \
+                 bin only becomes a tree when 8 or more keys land in one bucket, so these \
+                 keys' hash codes collide. {fix} Colliding lookups search the bin's tree: \
+                 O(log n) for `Comparable` keys, a scan of the whole bin otherwise.",
+                fmt_count(t.tree_nodes),
+                format_bytes(t.tree_node_shallow),
+                extra,
+                key_share,
             ),
             Some(("collections", "Collections")),
         ))
@@ -6729,6 +6882,145 @@ mod tests {
         // Too few tracked maps.
         r.collections.map_collision_ratio.tracked = 5;
         assert!(HashCollisionHotspot.eval(&r).is_none());
+    }
+
+    fn treeified_report(tree_nodes: u64) -> Report {
+        use crate::report::model::{TreeKeyClass, TreeifiedBins, TreeifiedMap};
+        let mut r = base_report();
+        r.collections.treeified_bins = TreeifiedBins {
+            tree_nodes,
+            tree_node_shallow: tree_nodes * 56,
+            plain_node_shallow: 32,
+            key_classes: vec![TreeKeyClass {
+                class: "demo.GridCell".into(),
+                count: tree_nodes,
+            }],
+            maps_with_tree_bins: 1,
+            maps: vec![TreeifiedMap {
+                map_class: "java.util.HashMap".into(),
+                object_index: Some(7),
+                entries: 250_000,
+                buckets_used: 512,
+                table_length: 524_288,
+                tree_bins: 512,
+                holder: Some("demo.HashCollisions".into()),
+                holder_static: true,
+                holder_static_field: "CACHE".into(),
+            }],
+        };
+        r
+    }
+
+    #[test]
+    fn treeified_hash_bins_name_key_class_map_and_holder() {
+        let r = treeified_report(250_000);
+        let s = TreeifiedHashBins
+            .eval(&r)
+            .expect("250k TreeNodes must fire");
+        assert_eq!(s.id, "hash-collision-treeified");
+        assert_eq!(s.severity, TriageSeverity::Warning);
+        assert!(
+            s.detail.starts_with(
+                "250,000 keys of `demo.GridCell` share 512 of 524,288 buckets \
+                 (~488 per used bucket, 512 tree bins) in a `java.util.HashMap` held by \
+                 static field `demo.HashCollisions.CACHE`."
+            ),
+            "{}",
+            s.detail
+        );
+        // Cost delta comes from the dump's node sizes: 250k × (56 − 32) B.
+        assert!(
+            s.detail.contains(&format_bytes(250_000 * 24)),
+            "{}",
+            s.detail
+        );
+        assert!(
+            s.detail.contains("Fix `demo.GridCell.hashCode()`"),
+            "{}",
+            s.detail
+        );
+    }
+
+    #[test]
+    fn treeified_hash_bins_threshold_and_ambiguous_key_class() {
+        // At the floor: fires; one below: silent.
+        assert!(
+            TreeifiedHashBins
+                .eval(&treeified_report(TREEIFIED_NODE_FLOOR))
+                .is_some()
+        );
+        assert!(
+            TreeifiedHashBins
+                .eval(&treeified_report(TREEIFIED_NODE_FLOOR - 1))
+                .is_none()
+        );
+        // No class holds half the keys: no class is blamed in the lead or fix.
+        let mut r = treeified_report(10_000);
+        r.collections.treeified_bins.key_classes[0].count = 4_000;
+        let s = TreeifiedHashBins.eval(&r).unwrap();
+        assert!(s.detail.starts_with("250,000 keys share"), "{}", s.detail);
+        assert!(
+            s.detail
+                .contains("most common key class `demo.GridCell` (40%)"),
+            "{}",
+            s.detail
+        );
+        assert!(s.detail.contains("Fix the key class's `hashCode()`"));
+        // A JDK key class: don't tell the user to fix `String.hashCode()`.
+        let mut r2 = treeified_report(131_072);
+        r2.collections.treeified_bins.key_classes[0].class = "java.lang.String".into();
+        r2.collections.treeified_bins.maps[0].tree_bins = 1;
+        r2.collections.treeified_bins.maps[0]
+            .holder_static_field
+            .clear();
+        let s2 = TreeifiedHashBins.eval(&r2).unwrap();
+        assert!(
+            !s2.detail.contains("Fix `java.lang.String"),
+            "{}",
+            s2.detail
+        );
+        assert!(
+            s2.detail.contains("hash codes are fixed by the JDK"),
+            "{}",
+            s2.detail
+        );
+        assert!(s2.detail.contains("1 tree bin)"), "{}", s2.detail);
+        assert!(
+            s2.detail
+                .contains("held by a static field of `demo.HashCollisions`"),
+            "{}",
+            s2.detail
+        );
+        // No map joined and no plain-node size: still a sensible sentence.
+        r.collections.treeified_bins.maps.clear();
+        r.collections.treeified_bins.plain_node_shallow = 0;
+        let s = TreeifiedHashBins.eval(&r).unwrap();
+        assert!(
+            s.detail.starts_with("Hash-map keys collide heavily."),
+            "{}",
+            s.detail
+        );
+        assert!(!s.detail.contains("more than plain"), "{}", s.detail);
+    }
+
+    #[test]
+    fn hash_collision_hotspot_no_longer_claims_collisions() {
+        let mut r = base_report();
+        r.collections.map_collision_ratio = crate::report::model::MapCollisionRatio {
+            tracked: 500,
+            total: 0,
+            buckets: vec![crate::report::model::FillRatioBucket {
+                lower_ratio_bp: 9_000,
+                upper_ratio_bp: 10_000,
+                objects: 400,
+                shallow: 0,
+                wasted: 0,
+            }],
+        };
+        let s = HashCollisionHotspot.eval(&r).unwrap();
+        assert_eq!(s.id, "hash-collision-hotspot");
+        assert!(s.detail.contains("bucket slots occupied"), "{}", s.detail);
+        assert!(!s.detail.contains("collision chains"), "{}", s.detail);
     }
 
     #[test]
