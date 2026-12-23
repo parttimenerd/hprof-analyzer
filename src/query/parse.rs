@@ -2206,6 +2206,15 @@ fn rewrite_same_select_alias_exprs(q: &mut Query) {
             }
         }
     }
+    // BUG: `SELECT s.coder AS c, COUNT(*) ... GROUP BY c` used to leave `c` as a
+    // plain field lookup (always null), silently collapsing every row into one
+    // group. A GROUP BY name that is a SELECT alias now means that column's
+    // expression (SQL/MySQL/MAT behaviour: the alias takes precedence over a
+    // same-named field). Aliases of aggregates stay unresolved here and are
+    // rejected by the planner.
+    for e in &mut q.group_by {
+        rewrite_alias_refs_in_expr(e, &alias_exprs);
+    }
 }
 
 fn select_item_as_alias_expr(item: &SelectItem) -> Option<Expr> {
@@ -7791,3 +7800,18 @@ mod tests {
         );
     }
 }
+
+    #[test]
+    fn group_by_select_alias_resolves_to_the_select_expression() {
+        let q = parse(
+            "SELECT s.coder AS c, @usedHeapSize AS sz, COUNT(*) AS n \
+             FROM java.lang.String s GROUP BY c, sz",
+        )
+        .unwrap();
+        let by_expr = parse(
+            "SELECT s.coder AS c, @usedHeapSize AS sz, COUNT(*) AS n \
+             FROM java.lang.String s GROUP BY s.coder, @usedHeapSize",
+        )
+        .unwrap();
+        assert_eq!(q.group_by, by_expr.group_by, "alias must be rewritten");
+    }

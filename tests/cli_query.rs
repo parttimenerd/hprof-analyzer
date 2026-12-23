@@ -9185,3 +9185,101 @@ fn bug_sum_of_empty_returns_zero_not_null() {
     );
     t.assert_single_cell("null");
 }
+
+// ---------------------------------------------------------------------------
+// Regression tests for the OQL/CLI bug batch (GROUP BY alias, INSTANCEOF on
+// interfaces, LIMIT truncation, `heap query` on a missing class, String value
+// hint). All use the committed philosophers fixture.
+// ---------------------------------------------------------------------------
+
+/// `heap query --json` result of `oql` (stdout JSON, exit status, stderr).
+fn heap_query_json(hprof: &str, oql: &str) -> (serde_json::Value, bool, String) {
+    heap_query_json_args(hprof, &[], oql)
+}
+
+fn heap_query_json_args(
+    hprof: &str,
+    extra: &[&str],
+    oql: &str,
+) -> (serde_json::Value, bool, String) {
+    let out = Command::new(BIN)
+        .args(["heap", "query", hprof, "--oql", oql, "--json"])
+        .args(extra)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let json = serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
+    (
+        json,
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// BUG: `GROUP BY <select alias>` grouped by the (nonexistent) field named like
+/// the alias, so every row got the key null: `SELECT s.coder AS c, COUNT(*) ...
+/// GROUP BY c` returned the single row `null, <all strings>`.
+#[test]
+fn group_by_select_alias_matches_group_by_expression() {
+    let Some(hprof) = philosophers() else { return };
+    let by_expr = query_table(
+        &hprof,
+        "SELECT s.coder AS c, COUNT(*) AS n FROM java.lang.String s GROUP BY s.coder ORDER BY n DESC",
+    );
+    let by_alias = query_table(
+        &hprof,
+        "SELECT s.coder AS c, COUNT(*) AS n FROM java.lang.String s GROUP BY c ORDER BY n DESC",
+    );
+    assert!(
+        by_expr.len() >= 2,
+        "fixture must have both coders: {by_expr:?}"
+    );
+    assert_eq!(
+        by_alias.rows, by_expr.rows,
+        "GROUP BY alias must equal GROUP BY expr"
+    );
+    assert!(
+        by_alias.column("c").iter().all(|c| *c != "null"),
+        "alias must not group by null: {by_alias:?}"
+    );
+
+    // Attribute aliases too.
+    let t = query_table(
+        &hprof,
+        "SELECT @displayName AS cn, COUNT(*) AS n FROM INSTANCEOF java.lang.Thread GROUP BY cn",
+    );
+    assert!(
+        t.column("cn").iter().all(|c| *c != "null"),
+        "@displayName alias grouped by null: {t:?}"
+    );
+    let u = query_table(
+        &hprof,
+        "SELECT @usedHeapSize AS sz, COUNT(*) AS n FROM java.lang.String GROUP BY sz",
+    );
+    assert!(
+        !u.is_empty() && u.column("sz").iter().all(|c| *c != "null"),
+        "{u:?}"
+    );
+}
+
+/// Grouping by the alias of an aggregate is an error, not a silent null group.
+#[test]
+fn group_by_aggregate_alias_is_an_error() {
+    let Some(hprof) = philosophers() else { return };
+    let out = Command::new(BIN)
+        .args([
+            "heap",
+            "query",
+            &hprof,
+            "--oql",
+            "SELECT COUNT(*) AS n, @displayName AS cn FROM java.lang.Thread GROUP BY n, cn",
+        ])
+        .output()
+        .unwrap();
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{e}");
+    assert!(
+        e.contains("aggregate"),
+        "expected an aggregate-alias error, got: {e}"
+    );
+}

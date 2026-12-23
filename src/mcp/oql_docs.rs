@@ -91,7 +91,7 @@ GROUP BY classof(x)
 ORDER BY bytes DESC LIMIT 30
 ```
 
-`GROUP BY` requires every non-aggregate column to be in the group key.
+`GROUP BY` requires every non-aggregate column to be in the group key. A GROUP BY key may be a SELECT alias (`SELECT @displayName AS cn, COUNT(*) FROM ... GROUP BY cn`); when an alias has the same name as a field, the alias wins (SQL/MAT behaviour). Grouping by an aggregate's alias is an error.
 Aggregates without `GROUP BY` reduce the entire result to one row.
 
 ## Subqueries

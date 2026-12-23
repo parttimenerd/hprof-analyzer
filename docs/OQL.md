@@ -320,6 +320,10 @@ HAVING COUNT(*) > 100
 ORDER BY n DESC
 ```
 
+A GROUP BY key may also be a SELECT alias: `SELECT @displayName AS cn, COUNT(*) FROM
+INSTANCEOF java.lang.Object GROUP BY cn`. If an alias has the same name as a field, the alias
+wins (as in SQL/MAT). Grouping by the alias of an aggregate is an error.
+
 `toString(s)` can appear as a GROUP BY key to find duplicate String values:
 
 ```sql

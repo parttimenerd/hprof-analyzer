@@ -1383,6 +1383,27 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
 
     // Validate: every non-aggregate SELECT item must appear in GROUP BY.
     if has_group_by {
+        // GROUP BY <alias> where the alias names an aggregate/window column is
+        // meaningless (and would otherwise read a nonexistent field => null key).
+        for ge in &q.group_by {
+            if let Expr::Attr(Attr::Field(name)) = ge {
+                for (i, item) in q.select.iter().enumerate() {
+                    let is_alias = q
+                        .select_aliases
+                        .get(i)
+                        .and_then(|a| a.as_deref())
+                        .is_some_and(|a| a == name);
+                    if is_alias
+                        && (item_is_aggregate(item) || matches!(item, SelectItem::Window { .. }))
+                    {
+                        return Err(QueryError(format!(
+                            "GROUP BY `{name}` refers to an aggregate SELECT column; \
+                             GROUP BY keys must be non-aggregate expressions"
+                        )));
+                    }
+                }
+            }
+        }
         for (i, item) in q.select.iter().enumerate() {
             if item_is_aggregate(item) {
                 continue;
@@ -5552,6 +5573,32 @@ mod tests {
             Phase::P1,
             "WHERE @root must force finalize_at != P1 so gc_root_tags are populated"
         );
+    }
+
+    #[test]
+    fn group_by_select_alias_plans_on_the_aliased_expression() {
+        let q = parse("SELECT @displayName AS cn, COUNT(*) AS n FROM java.lang.Thread GROUP BY cn")
+            .unwrap();
+        let plan = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP).unwrap();
+        assert!(
+            matches!(
+                plan.group_by_exprs.first(),
+                Some(crate::query::ast::Expr::Attr(
+                    crate::query::ast::Attr::DisplayName
+                ))
+            ),
+            "GROUP BY cn must group on @displayName, got {:?}",
+            plan.group_by_exprs
+        );
+    }
+
+    #[test]
+    fn group_by_aggregate_alias_is_rejected() {
+        let q =
+            parse("SELECT @displayName AS cn, COUNT(*) AS n FROM java.lang.Thread GROUP BY n, cn")
+                .unwrap();
+        let err = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP).unwrap_err();
+        assert!(err.0.contains("aggregate"), "{}", err.0);
     }
 
     #[test]
