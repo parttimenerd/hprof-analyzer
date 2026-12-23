@@ -578,6 +578,32 @@ fn consolidate(r: &Report, mut signals: Vec<TriageSignal>) -> Vec<TriageSignal> 
             }
         }
     }
+    // The static-field anchor names `Owner.field`; the headline's own ", held by
+    // static field `Owner.field`" clause then only repeats it.
+    let anchored: Vec<(Option<String>, String)> = signals
+        .iter()
+        .filter(|x| x.id == "static-field-anchor")
+        .map(|x| (x.nav_class.clone(), x.detail.clone()))
+        .collect();
+    if !anchored.is_empty() {
+        const CLAUSE: &str = ", held by static field `";
+        for sig in signals.iter_mut().filter(|x| x.id == "headline-retainer") {
+            let Some(start) = sig.detail.find(CLAUSE) else {
+                continue;
+            };
+            let name_start = start + CLAUSE.len();
+            let Some(len) = sig.detail[name_start..].find('`') else {
+                continue;
+            };
+            let name = sig.detail[name_start..name_start + len].to_string();
+            let repeated = anchored.iter().any(|(nav, detail)| {
+                nav == &sig.nav_class && detail.contains(&format!("`{name}`"))
+            });
+            if repeated {
+                sig.detail.replace_range(start..name_start + len + 1, "");
+            }
+        }
+    }
     // The headline culprit IS a thread (resolution found no single dominant
     // child below it): "a Thread retains N%" names a GC root, not code. Add
     // the thread's name and its largest stack locals with their frames.
@@ -2286,9 +2312,22 @@ impl Rule for StaticFieldAnchor {
         let is_sticky = s.root_type_label == "Sticky Class"
             || terminal_step.and_then(|step| step.root_type_label.as_deref())
                 == Some("Sticky Class");
-        if !is_sticky {
+        // HotSpot only emits `Sticky Class` roots for boot/system-dictionary
+        // classes, so an application class's static field never shows up as one.
+        // A resolved static owner (`owner_static_class`) is the equivalent
+        // evidence for those.
+        let has_static_owner = !s.owner_static_class.is_empty();
+        if !is_sticky && !has_static_owner {
             return None;
         }
+        // Name what the headline names: when the resolved culprit is this
+        // suspect's container (a `HashMap` below a thread or class mirror), say
+        // `HashMap`, not the thread/class the suspect object happens to be.
+        let subject = r
+            .primary_culprits
+            .first()
+            .filter(|c| c.suspect_index == 0)
+            .map_or(s.pretty_class.as_str(), |c| c.class_name.as_str());
         let total = r.leaks.total_shallow;
         let pct = pct_of(s.retained, total);
         if pct < STATIC_ANCHOR_PCT {
@@ -2298,26 +2337,47 @@ impl Rule for StaticFieldAnchor {
         // a HashMap/ArrayList held by a static field on a class), include the
         // holder class name so users know exactly where to look. Skip when the
         // holder IS the suspect (class holds itself via its own static field).
-        let holder_suffix = terminal_step
-            .filter(|step| {
-                step.root_type_label.as_deref() == Some("Sticky Class")
-                    && step.display_class != s.pretty_class
-            })
-            .map(|step| format!(" on `{}`", step.display_class))
-            .unwrap_or_default();
+        let (anchor, root_note) = if has_static_owner {
+            let field = if s.owner_static_field.is_empty() {
+                format!("in `{}`", s.owner_static_class)
+            } else {
+                format!("`{}.{}`", s.owner_static_class, s.owner_static_field)
+            };
+            (
+                format!("static field {field}"),
+                if is_sticky {
+                    " (`Sticky Class` root)"
+                } else {
+                    ""
+                },
+            )
+        } else {
+            let holder_suffix = terminal_step
+                .filter(|step| {
+                    step.root_type_label.as_deref() == Some("Sticky Class")
+                        && step.display_class != s.pretty_class
+                })
+                .map(|step| format!(" on `{}`", step.display_class))
+                .unwrap_or_default();
+            (
+                format!("a static field{holder_suffix}"),
+                " (`Sticky Class` root)",
+            )
+        };
         Some(signal_cls(
             "static-field-anchor",
             TriageSeverity::Warning,
             "Static-Field Anchor",
             format!(
-                "`{}` is anchored via a static field{} (`Sticky Class` root) and retains {} ({:.1}% of heap) — the object lives for the class-loader lifetime; add eviction, null out the field after use, or replace with a `WeakReference` if the data should be reclaimable.",
-                s.pretty_class,
-                holder_suffix,
+                "`{}` is anchored via {}{} and retains {} ({:.1}% of heap) — the object lives for the class-loader lifetime; add eviction, null out the field after use, or replace with a `WeakReference` if the data should be reclaimable.",
+                subject,
+                anchor,
+                root_note,
                 format_bytes(s.retained),
                 pct,
             ),
             Some(("leak-suspects", "Leak Suspects")),
-            &s.pretty_class,
+            subject,
         ))
     }
 }
@@ -6177,6 +6237,99 @@ mod tests {
         r.leaks.suspects[0].root_type_label = "Sticky Class".into();
         r.leaks.suspects[0].retained = 100; // 0.01%
         assert!(StaticFieldAnchor.eval(&r).is_none());
+    }
+
+    #[test]
+    fn static_field_anchor_fires_on_resolved_static_owner_without_sticky_root() {
+        // Application statics never produce a `Sticky Class` root; the resolved
+        // static owner is the evidence instead.
+        let mut r = base_report();
+        r.leaks.total_shallow = 1_000_000;
+        r.leaks.suspects = vec![Suspect {
+            pretty_class: "java.util.HashSet".into(),
+            is_single: true,
+            instance_count: 1,
+            retained: 400_000,
+            owner_static_class: "com.example.StaticSeenSet".into(),
+            owner_static_field: "SEEN_EVENT_IDS".into(),
+            ..Default::default()
+        }];
+        let s = StaticFieldAnchor
+            .eval(&r)
+            .expect("resolved static owner must fire");
+        assert!(
+            s.detail
+                .contains("`com.example.StaticSeenSet.SEEN_EVENT_IDS`"),
+            "{}",
+            s.detail
+        );
+        assert!(!s.detail.contains("Sticky Class"), "{}", s.detail);
+
+        // The anchor names what the headline names: the resolved culprit
+        // (the container below the suspect), not the suspect object itself.
+        r.primary_culprits = vec![CulpritRef {
+            class_name: "java.util.HashMap".into(),
+            suspect_index: 0,
+            retained_pct: 40.0,
+            retained: 400_000,
+            ..Default::default()
+        }];
+        let s = StaticFieldAnchor.eval(&r).unwrap();
+        assert!(
+            s.detail.starts_with("`java.util.HashMap` is anchored"),
+            "{}",
+            s.detail
+        );
+        r.primary_culprits.clear();
+
+        // Below the retained-share threshold: silent.
+        r.leaks.suspects[0].retained = 100;
+        assert!(StaticFieldAnchor.eval(&r).is_none());
+
+        // No owner and no sticky root: silent.
+        r.leaks.suspects[0].retained = 400_000;
+        r.leaks.suspects[0].owner_static_class.clear();
+        assert!(StaticFieldAnchor.eval(&r).is_none());
+    }
+
+    #[test]
+    fn consolidate_drops_headline_static_field_clause_repeated_by_anchor() {
+        let mut r = base_report();
+        r.primary_culprits = vec![CulpritRef {
+            class_name: "java.util.HashSet".into(),
+            suspect_index: 0,
+            retained_pct: 90.0,
+            retained: 900,
+            ..Default::default()
+        }];
+        r.leaks.suspects = vec![Suspect {
+            is_single: true,
+            pretty_class: "java.util.HashSet".into(),
+            retained: 900,
+            ..Default::default()
+        }];
+        let mk = |id: &str, detail: &str| {
+            let mut x = signal(id, TriageSeverity::Warning, id, detail.to_string(), None);
+            x.nav_class = Some("java.util.HashSet".into());
+            x
+        };
+        let out = consolidate(
+            &r,
+            vec![
+                mk(
+                    "headline-retainer",
+                    "`java.util.HashSet` (a single object) retains 900 B (90.0% of reachable heap), held by static field `a.B.F`.",
+                ),
+                mk(
+                    "static-field-anchor",
+                    "`java.util.HashSet` is anchored via static field `a.B.F` and retains 900 B",
+                ),
+            ],
+        );
+        let h = out.iter().find(|s| s.id == "headline-retainer").unwrap();
+        assert!(!h.detail.contains("held by static field"), "{}", h.detail);
+        assert!(h.detail.ends_with("reachable heap)."), "{}", h.detail);
+        assert!(out.iter().any(|s| s.id == "static-field-anchor"));
     }
 
     #[test]
