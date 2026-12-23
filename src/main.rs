@@ -1273,7 +1273,16 @@ fn run_check_redacted(input: &str) {
 
 /// Strings decoded and scanned per batch by `detect-secrets` (bounds the decoded
 /// text and referrer attribution held in memory at once).
-const SECRETS_BATCH_STRINGS: usize = 4_000_000;
+const SECRETS_BATCH_STRINGS: usize = 250_000;
+
+/// Batch size, overridable with `HPROF_SECRETS_BATCH_STRINGS` (for tuning/tests).
+fn secrets_batch_strings() -> usize {
+    std::env::var("HPROF_SECRETS_BATCH_STRINGS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n: &usize| n > 0)
+        .unwrap_or(SECRETS_BATCH_STRINGS)
+}
 
 fn run_detect_secrets(
     input: &str,
@@ -1317,7 +1326,7 @@ fn run_detect_secrets(
             }
         };
         let r = cache.scan_strings_in_batches(
-            SECRETS_BATCH_STRINGS,
+            secrets_batch_strings(),
             &mut progress,
             &mut |values, attribution| patterns.scan_batch(values, attribution, &mut state),
         );
@@ -1335,12 +1344,6 @@ fn run_detect_secrets(
             stats.decoded,
             stats.total,
             stats.total - stats.decoded
-        );
-    }
-    if stats.batches > 1 {
-        eprintln!(
-            "note: {} Strings scanned in {} batches; map-key labels only resolve within a batch",
-            stats.total, stats.batches
         );
     }
     let findings = patterns.finish_with_symbol_table(state, &cache.p1.strings);

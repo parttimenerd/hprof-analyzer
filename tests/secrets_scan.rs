@@ -81,32 +81,36 @@ fn many_bearer_tokens_all_found_across_batches() {
 
 #[test]
 fn properties_style_map_password_is_found_with_key_label() {
-    let mut b = HeapBuilder::new();
-    let sc = string_class(&mut b);
-    let node = b.class(
-        "java/util/Hashtable$Entry",
-        &[("key", T_OBJECT), ("value", T_OBJECT)],
-    );
-    let k = make_string(&mut b, sc, "db.password");
-    let v = make_string(&mut b, sc, "s3cr3t-Pa55");
-    let k2 = make_string(&mut b, sc, "db.pool.size");
-    let v2 = make_string(&mut b, sc, "changeme-not-a-secret");
-    for (k, v) in [(k, v), (k2, v2)] {
-        let mut d = Vec::new();
-        obj_field(&mut d, k);
-        obj_field(&mut d, v);
-        b.instance(node, &d);
+    // Batch size 1 puts every key and value String in a different batch: the key
+    // text must still be resolved for the label.
+    for batch in [1000, 1] {
+        let mut b = HeapBuilder::new();
+        let sc = string_class(&mut b);
+        let node = b.class(
+            "java/util/Hashtable$Entry",
+            &[("key", T_OBJECT), ("value", T_OBJECT)],
+        );
+        let k = make_string(&mut b, sc, "db.password");
+        let v = make_string(&mut b, sc, "s3cr3t-Pa55");
+        let k2 = make_string(&mut b, sc, "db.pool.size");
+        let v2 = make_string(&mut b, sc, "changeme-not-a-secret");
+        for (k, v) in [(k, v), (k2, v2)] {
+            let mut d = Vec::new();
+            obj_field(&mut d, k);
+            obj_field(&mut d, v);
+            b.instance(node, &d);
+        }
+        let (findings, _, _) = scan(b.build(), batch);
+        let hit = findings
+            .iter()
+            .find(|f| f.value == "s3cr3t-Pa55")
+            .unwrap_or_else(|| panic!("batch {batch}: db.password value missed: {findings:?}"));
+        assert_eq!(hit.locations[0].1, "db.password", "batch {batch}");
+        assert!(
+            !findings.iter().any(|f| f.value == "changeme-not-a-secret"),
+            "non-credential key must not flag: {findings:?}"
+        );
     }
-    let (findings, _, _) = scan(b.build(), 1000);
-    let hit = findings
-        .iter()
-        .find(|f| f.value == "s3cr3t-Pa55")
-        .unwrap_or_else(|| panic!("db.password value missed: {findings:?}"));
-    assert_eq!(hit.locations[0].1, "db.password");
-    assert!(
-        !findings.iter().any(|f| f.value == "changeme-not-a-secret"),
-        "non-credential key must not flag: {findings:?}"
-    );
 }
 
 /// `System.getenv()` keys/values are `ProcessEnvironment$Variable`/`$Value`

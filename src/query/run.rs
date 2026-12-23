@@ -4481,9 +4481,9 @@ impl ReplCache {
     /// before the next batch. With a single batch (the common case) this costs
     /// the same as the old unbounded path.
     ///
-    /// Map-key labels resolve only against keys in the same batch, so on
-    /// multi-batch dumps a value whose key String landed in another batch gets
-    /// the generic label `value`.
+    /// A map value's label is its key String's text even when that key landed in
+    /// another batch: such keys are decoded on demand (one extra array scan per
+    /// batch that needs it).
     pub fn scan_strings_in_batches(
         &self,
         batch_size: usize,
@@ -4492,12 +4492,15 @@ impl ReplCache {
     ) -> std::io::Result<StringScanStats> {
         let batch_size = batch_size.max(1);
         progress("collecting Strings");
-        let mut refs: Vec<(u64, u32, u8)> = Vec::new();
+        // (dense_idx, backing array, coder), sorted by dense index so a key String
+        // outside the current batch can be found by binary search.
+        let mut refs: Vec<(u32, u64, u8)> = Vec::new();
         self.scan_string_instances(|dense_idx, backing| {
             if let Some((arr_addr, coder)) = backing {
-                refs.push((arr_addr, dense_idx, coder));
+                refs.push((dense_idx, arr_addr, coder));
             }
         })?;
+        refs.sort_unstable_by_key(|r| r.0);
         let total = refs.len();
         let batches = total.div_ceil(batch_size);
         let mut decoded = 0usize;
@@ -4509,7 +4512,7 @@ impl ReplCache {
                 progress("decoding Strings");
             }
             let mut capture = crate::query::stringvals::StringCapture::new(usize::MAX);
-            for &(arr_addr, dense_idx, coder) in chunk {
+            for &(dense_idx, arr_addr, coder) in chunk {
                 capture.insert(dense_idx, arr_addr, coder);
             }
             let source = self.source.clone();
@@ -4517,7 +4520,19 @@ impl ReplCache {
             decoded += values.len();
             progress("scanning referrers");
             let idxs: std::collections::HashSet<u32> = values.keys().copied().collect();
-            let attribution = self.build_string_referrers(&idxs, &values)?;
+            // Map keys that live in another batch: decode just those Strings.
+            let mut resolve_keys =
+                |ids: &[u32]| -> std::io::Result<std::collections::HashMap<u32, String>> {
+                    let mut cap = crate::query::stringvals::StringCapture::new(usize::MAX);
+                    for id in ids {
+                        if let Ok(i) = refs.binary_search_by_key(id, |r| r.0) {
+                            cap.insert(refs[i].0, refs[i].1, refs[i].2);
+                        }
+                    }
+                    let source = self.source.clone();
+                    cap.decode_all(move || source.open(), id_size)
+                };
+            let attribution = self.build_string_referrers(&idxs, &values, &mut resolve_keys)?;
             on_batch(&values, &attribution);
         }
         Ok(StringScanStats {
@@ -4545,6 +4560,10 @@ impl ReplCache {
         &self,
         string_dense_idxs: &std::collections::HashSet<u32>,
         string_values: &std::collections::HashMap<u32, String>,
+        key_resolver: &mut dyn FnMut(
+            &[u32],
+        )
+            -> std::io::Result<std::collections::HashMap<u32, String>>,
     ) -> std::io::Result<std::collections::HashMap<u32, Vec<(String, String)>>> {
         use crate::pass2::Record;
         use crate::types::HprofType;
@@ -4668,6 +4687,7 @@ impl ReplCache {
         // `value` when the key is not a captured String); the String key itself is
         // attributed as `key`.
         let emit_entry = |result: &mut std::collections::HashMap<u32, Vec<(String, String)>>,
+                          pending: &mut Vec<(u32, String, u32)>,
                           container: &str,
                           key_addr: Option<u64>,
                           val_addr: Option<u64>| {
@@ -4675,12 +4695,21 @@ impl ReplCache {
                 if let Some((val_didx, _)) = addr_to_string(va) {
                     let label = key_addr
                         .and_then(addr_to_string)
-                        .map(|(_, kt)| kt.to_owned())
-                        .unwrap_or_else(|| "value".to_owned());
-                    result
-                        .entry(val_didx)
-                        .or_default()
-                        .push((container.to_owned(), label));
+                        .map(|(_, kt)| kt.to_owned());
+                    match label {
+                        Some(label) => result
+                            .entry(val_didx)
+                            .or_default()
+                            .push((container.to_owned(), label)),
+                        // Key outside this batch (or not a String): resolve after the scan.
+                        None => match key_addr.and_then(|a| id_map.index_of(a)) {
+                            Some(kd) => pending.push((val_didx, container.to_owned(), kd as u32)),
+                            None => result
+                                .entry(val_didx)
+                                .or_default()
+                                .push((container.to_owned(), "value".to_owned())),
+                        },
+                    }
                 }
             }
             if let Some(ka) = key_addr {
@@ -4720,6 +4749,8 @@ impl ReplCache {
         };
         let mut wrapper_str: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
         let mut deferred: Vec<(String, Option<u64>, Option<u64>)> = Vec::new();
+        // (value dense idx, container, key dense idx) whose key text is not in this batch.
+        let mut pending: Vec<(u32, String, u32)> = Vec::new();
 
         let source = self.source.clone();
         let open = move || source.open();
@@ -4778,7 +4809,7 @@ impl ReplCache {
                             deferred.push((container, key_addr, val_addr));
                             return;
                         }
-                        emit_entry(&mut result, &container, key_addr, val_addr);
+                        emit_entry(&mut result, &mut pending, &container, key_addr, val_addr);
                         return;
                     }
 
@@ -4838,7 +4869,27 @@ impl ReplCache {
 
         for (container, key_addr, val_addr) in deferred {
             let unwrap = |a: Option<u64>| a.map(|a| wrapper_str.get(&a).copied().unwrap_or(a));
-            emit_entry(&mut result, &container, unwrap(key_addr), unwrap(val_addr));
+            emit_entry(
+                &mut result,
+                &mut pending,
+                &container,
+                unwrap(key_addr),
+                unwrap(val_addr),
+            );
+        }
+
+        if !pending.is_empty() {
+            let mut ids: Vec<u32> = pending.iter().map(|p| p.2).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            let texts = key_resolver(&ids)?;
+            for (val_didx, container, key_didx) in pending {
+                let label = texts
+                    .get(&key_didx)
+                    .cloned()
+                    .unwrap_or_else(|| "value".to_owned());
+                result.entry(val_didx).or_default().push((container, label));
+            }
         }
 
         Ok(result)
