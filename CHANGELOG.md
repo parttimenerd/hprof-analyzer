@@ -18,6 +18,7 @@ All notable changes to hprof-analyzer are documented here.
 - **Thread locals listed once** — an object rooted in several stack frames appeared once per frame in a thread's local objects (and in the Markdown/HTML thread tables as "×2"), and the duplicates crowded distinct locals out of the per-thread cap of 20.
 - **Big Drop no longer names a non-dominant child** — instead of "its largest child is `Product` (0% of its retained heap)", a node that fans out into many small children is described as such.
 - **Diffuse headline retainer is no longer a warning** — "Largest retainer … is below the 50% dominance floor, so retention is not concentrated" was reported as a warning (and the biggest-objects fallback likewise), so every healthy heap opened with a warning-level headline (e.g. `threadlocal-pool-fixed`, `jcmd-dump`). Both are now info; a dominant culprit is still critical, a static-held cache is still a warning.
+- **Shutdown Hook Accumulation counts hook threads, not hook-named classes** — the rule summed every histogram class whose name contains `ShutdownHook` (application hook classes and their lambdas counted the same hooks again) and compared all `Thread` instances against the floor, live JVM threads included. It now counts `Thread` instances beyond the live (thread-dump) threads: `shutdown-hooks` reports "14,554 unstarted `java.lang.Thread` instances (… 4 live)".
 
 
 ## [0.4.0] — 2026-12-21

@@ -4694,11 +4694,11 @@ impl Rule for ExecutorSelfSubmitDeadlock {
 }
 
 /// Shutdown-hook accumulation. Reads `overview.histogram` for
-/// `java.lang.Thread` instances. Fires when the live `Thread` count is
-/// abnormally high AND threads do NOT appear to come from an ongoing load test
-/// (i.e. the thread-swarm rule is not also firing). Separately, if
-/// `ApplicationShutdownHooks` appears in the histogram with a large count,
-/// that is a direct signal.
+/// `java.lang.Thread` instances. Fires when `ApplicationShutdownHooks` is
+/// present and the number of `Thread` instances beyond the live (thread-dump)
+/// threads is abnormally high: those are constructed-but-never-started hook
+/// threads. Matching class names containing "ShutdownHook" was dropped: it
+/// counted application hook classes and their lambdas on top of the threads.
 ///
 /// Leak10 pattern: `Runtime.addShutdownHook(new Thread(...))` called per
 /// request — each call creates a new Thread stored in
@@ -4708,30 +4708,6 @@ struct ShutdownHookAccumulation;
 const SHUTDOWN_HOOK_FLOOR: u64 = 200;
 impl Rule for ShutdownHookAccumulation {
     fn eval(&self, r: &Report) -> Option<TriageSignal> {
-        // Direct signal: the ApplicationShutdownHooks class (or its inner Thread map)
-        // shows up in the histogram with many instances.
-        let hook_instances: u64 = r
-            .overview
-            .histogram
-            .iter()
-            .filter(|h| {
-                h.pretty_class.contains("ApplicationShutdownHooks")
-                    || h.pretty_class.contains("ShutdownHook")
-            })
-            .map(|h| h.instances)
-            .sum();
-        if hook_instances >= SHUTDOWN_HOOK_FLOOR {
-            return Some(signal(
-                "shutdown-hook-accumulation",
-                TriageSeverity::Warning,
-                "Shutdown Hook Accumulation",
-                format!(
-                    "{} `ApplicationShutdownHooks` / shutdown-hook related objects — likely `Runtime.addShutdownHook()` called per request without a matching `removeShutdownHook()`. Each call leaks a `Thread` object in the JVM-wide hook registry. Register shutdown hooks once at startup (or use a framework lifecycle callback instead).",
-                    fmt_count(hook_instances),
-                ),
-                Some(("threads", "Threads")),
-            ));
-        }
         // Also fire on high Thread count when ApplicationShutdownHooks is present in histogram.
         // TRI-09: require that the Threads also retain a meaningful amount of heap to
         // avoid a false positive on every web-server JVM (ApplicationShutdownHooks is
@@ -4747,7 +4723,12 @@ impl Rule for ShutdownHookAccumulation {
             .histogram
             .iter()
             .find(|h| h.pretty_class == "java.lang.Thread");
-        let thread_count = thread_entry.map(|h| h.instances).unwrap_or(0);
+        // Hook threads are constructed but never started, so they have no
+        // thread-dump entry; live JVM threads do. Subtracting the live threads
+        // from the Thread instance count leaves (approximately) the hooks.
+        let thread_instances = thread_entry.map(|h| h.instances).unwrap_or(0);
+        let live_threads = r.threads.threads.len() as u64;
+        let thread_count = thread_instances.saturating_sub(live_threads);
         let thread_retained = thread_entry.map(|h| h.retained).unwrap_or(0);
         if has_shutdown_hooks_class
             && thread_count >= SHUTDOWN_HOOK_FLOOR
@@ -4758,9 +4739,10 @@ impl Rule for ShutdownHookAccumulation {
                 TriageSeverity::Warning,
                 "Shutdown Hook Accumulation",
                 format!(
-                    "{} `java.lang.Thread` instances (retaining {}) with `ApplicationShutdownHooks` present — likely `Runtime.addShutdownHook()` called per request without a matching `removeShutdownHook()`. Each call leaks a `Thread` in the JVM-wide hook registry. Register shutdown hooks once at startup (or use a framework lifecycle callback instead).",
+                    "{} unstarted `java.lang.Thread` instances (all `Thread`s retain {}; {} live) with `ApplicationShutdownHooks` present — likely `Runtime.addShutdownHook()` called per request without a matching `removeShutdownHook()`. Each call leaks a `Thread` in the JVM-wide hook registry. Register shutdown hooks once at startup (or use a framework lifecycle callback instead).",
                     fmt_count(thread_count),
                     format_bytes(thread_retained),
+                    fmt_count(live_threads),
                 ),
                 Some(("threads", "Threads")),
             ));
@@ -7582,28 +7564,48 @@ mod tests {
     #[test]
     fn shutdown_hook_accumulation_fires() {
         let mut r = base_report();
-        // Direct signal via ApplicationShutdownHooks class.
-        r.overview.histogram = vec![hist_row(
-            "java.lang.ApplicationShutdownHooks",
-            SHUTDOWN_HOOK_FLOOR,
-            SHUTDOWN_HOOK_FLOOR * 200,
-        )];
+        r.overview.histogram = vec![
+            hist_row("java.lang.ApplicationShutdownHooks", 1, 64),
+            hist_row("java.lang.Thread", SHUTDOWN_HOOK_FLOOR, 2 * 1024 * 1024),
+        ];
         let s = ShutdownHookAccumulation
             .eval(&r)
-            .expect("ApplicationShutdownHooks at floor must fire");
+            .expect("hook threads at floor must fire");
         assert_eq!(s.id, "shutdown-hook-accumulation");
 
         // Below floor: silent.
-        r.overview.histogram[0].instances = SHUTDOWN_HOOK_FLOOR - 1;
+        r.overview.histogram[1].instances = SHUTDOWN_HOOK_FLOOR - 1;
         assert!(ShutdownHookAccumulation.eval(&r).is_none());
 
-        // ShutdownHook name pattern also fires.
+        // Application classes merely named *ShutdownHook* (hook class plus its
+        // lambdas, which double-counted the same hooks) must not fire.
         r.overview.histogram = vec![hist_row(
             "com.example.MyShutdownHook",
             SHUTDOWN_HOOK_FLOOR + 1,
             1_000_000,
         )];
-        assert!(ShutdownHookAccumulation.eval(&r).is_some());
+        assert!(ShutdownHookAccumulation.eval(&r).is_none());
+
+        // Live threads (those with a thread-dump entry) are not hooks.
+        r.overview.histogram = vec![
+            hist_row("java.lang.ApplicationShutdownHooks", 1, 64),
+            hist_row(
+                "java.lang.Thread",
+                SHUTDOWN_HOOK_FLOOR + 10,
+                2 * 1024 * 1024,
+            ),
+        ];
+        for i in 0..20 {
+            r.threads.threads.push(ThreadInfo {
+                name: Some(format!("live-{i}")),
+                thread_state: "RUNNABLE".into(),
+                ..Default::default()
+            });
+        }
+        assert!(
+            ShutdownHookAccumulation.eval(&r).is_none(),
+            "210 Thread instances - 20 live = 190 hooks < floor"
+        );
     }
 
     #[test]
