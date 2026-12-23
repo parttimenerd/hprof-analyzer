@@ -65,7 +65,7 @@ _Automated signals pointing to where memory concentrates and what to investigate
 - **Concentration:** _(info)_ diffuse — no suspect exceeds the threshold; retention is spread across multiple roots. Inspect individual suspects to find the most impactful target. See [Leak Suspects](#leak-suspects).
 - **Heap Shape:** _(info)_ deep — long dominator chains suggest nested collections or linked structures; the depth histogram shows the distribution; use the Big Drops table to find the retaining objects — 90% of objects within depth 7, max depth 28. See [Dominator-Depth Distribution](#dominator-depth-distribution).
 - **One Leak or Many:** _(info)_ the single biggest object, `scala.runtime.LazyVals$`, retains 21.5% and the top 10 retain 44.7% of the heap; 12 objects each hold ≥1%. See [Top Consumers](#top-consumers).
-- **Empty-Collection Cemetery:** _(info)_ 5,542 of 6,393 tracked collections (86.7%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
+- **Empty-Collection Cemetery:** _(info)_ 5,542 of 6,393 tracked collections (86.7%) are empty, using 345.5 KB (2.9% of the heap) in the empty wrapper objects alone (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
 
 </details>
 
@@ -6389,15 +6389,25 @@ _Showing top 20 of 97 by retained heap; retained sizes overlap, so totals may ex
 | Object                                                                          | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------- | ----: | ------: | -------: |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$CameraThread`                |     1 |   120 B | 155.3 KB |
+| `org.renaissance.core.BenchmarkSuite`                                           |     1 |    32 B |  75.3 KB |
 | `scala.collection.immutable.Vector`                                             |     1 |    56 B |    776 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`           |    ×7 |   128 B |    584 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread`           |     1 |   128 B |    584 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$Fork[]`                      |     1 |   528 B |    528 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread[]`         |     1 |   528 B |    528 B |
+| `org.renaissance.harness.ExecutionDriver`                                       |     1 |    56 B |    400 B |
 | `org.renaissance.core.BenchmarkSuite$SuiteBenchmarkContext`                     |     1 |    24 B |    296 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` |    ×3 |    16 B |     64 B |
+| `org.renaissance.harness.EventDispatcher`                                       |     1 |    56 B |    248 B |
+| `java.lang.String[]`                                                            |     1 |    32 B |    128 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608` |     1 |    16 B |     64 B |
+| `org.renaissance.harness.ExecutionPolicies$FixedOpCount`                        |     1 |    24 B |     48 B |
+| `org.renaissance.harness.RenaissanceSuite$$$Lambda+0x00007e41c01205b8`          |     1 |    40 B |     40 B |
 | `org.renaissance.scala.stm.Philosophers`                                        |     1 |    24 B |     24 B |
-| `org.renaissance.scala.stm.RealityShowPhilosophers$`                            |    ×2 |    16 B |     16 B |
-| `scala.collection.mutable.ArrayOps$ofRef`                                       |    ×2 |    16 B |     16 B |
+| `scala.collection.mutable.ArrayBuffer`                                          |     1 |    24 B |     24 B |
+| `org.renaissance.core.BenchmarkDescriptor`                                      |     1 |    24 B |     24 B |
+| `scala.collection.immutable.$colon$colon`                                       |     1 |    24 B |     24 B |
+| `org.renaissance.scala.stm.RealityShowPhilosophers$`                            |     1 |    16 B |     16 B |
+| `scala.collection.mutable.ArrayOps$ofRef`                                       |     1 |    16 B |     16 B |
+| `org.renaissance.harness.RenaissanceSuite$`                                     |     1 |    16 B |     16 B |
 
 _Frame percentages are of this thread's 302.4 KB retained heap._
 
@@ -6420,13 +6430,15 @@ _Local roots: 0._
 
 _Local roots: 12._
 
+_Showing top 10 of 12 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
 | `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode`                            |     1 |    32 B |     32 B |
@@ -6471,13 +6483,15 @@ _Local roots: 12._
 
 _Local roots: 12._
 
+_Showing top 10 of 12 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
 | `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode`                            |     1 |    32 B |     32 B |
@@ -6522,13 +6536,15 @@ _Local roots: 12._
 
 _Local roots: 12._
 
+_Showing top 10 of 12 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
 | `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode`                            |     1 |    32 B |     32 B |
@@ -6573,12 +6589,14 @@ _Local roots: 12._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -6603,12 +6621,14 @@ _Local roots: 8._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -6633,12 +6653,14 @@ _Local roots: 8._
 
 _Local roots: 9._
 
+_Showing top 6 of 9 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×3 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -6662,12 +6684,14 @@ _Local roots: 9._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -6692,11 +6716,13 @@ _Local roots: 8._
 
 _Local roots: 7._
 
+_Showing top 6 of 7 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
 | `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
@@ -6720,13 +6746,15 @@ _Local roots: 7._
 
 _Local roots: 12._
 
+_Showing top 10 of 12 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
 | `jdk.internal.reflect.DirectMethodHandleAccessor`                                                |     1 |    32 B |    400 B |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `java.util.concurrent.locks.AbstractQueuedSynchronizer$ExclusiveNode`                            |     1 |    32 B |     32 B |
@@ -6771,12 +6799,14 @@ _Local roots: 12._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -6801,12 +6831,14 @@ _Local roots: 8._
 
 _Local roots: 9._
 
+_Showing top 7 of 9 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.concurrent.stm.ccstm.WakeupManager$EventImpl`                                             |     1 |    40 B |     40 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
@@ -6831,12 +6863,14 @@ _Local roots: 9._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -6861,12 +6895,14 @@ _Local roots: 8._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -6891,12 +6927,14 @@ _Local roots: 8._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -6921,12 +6959,14 @@ _Local roots: 8._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -6951,11 +6991,13 @@ _Local roots: 8._
 
 _Local roots: 7._
 
+_Showing top 6 of 7 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
 | `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
@@ -6979,12 +7021,14 @@ _Local roots: 7._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |
@@ -7009,12 +7053,14 @@ _Local roots: 8._
 
 _Local roots: 8._
 
+_Showing top 6 of 8 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                                           | Count | Shallow | Retained |
 | ------------------------------------------------------------------------------------------------ | ----: | ------: | -------: |
-| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |    ×2 |   144 B |  29.0 KB |
-| `scala.concurrent.stm.ccstm.RetrySet`                                                            |    ×2 |    24 B |    216 B |
+| `scala.concurrent.stm.ccstm.InTxnImpl`                                                           |     1 |   144 B |  29.0 KB |
+| `scala.concurrent.stm.ccstm.RetrySet`                                                            |     1 |    24 B |    216 B |
 | `scala.collection.immutable.Range`                                                               |     1 |    40 B |     40 B |
 | `scala.concurrent.stm.ccstm.CCSTM`                                                               |     1 |    24 B |     24 B |
 | `org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0` |     1 |    16 B |     16 B |

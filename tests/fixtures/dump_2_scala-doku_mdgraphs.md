@@ -66,7 +66,7 @@ _Automated signals pointing to where memory concentrates and what to investigate
 - **One Leak or Many:** _(info)_ the single biggest object, `java.lang.Thread`, retains 76.7% and the top 10 retain 92.6% of the heap; 4 objects each hold ≥1%. See [Top Consumers](#top-consumers).
 - **Class-Loader Reload (Low Count):** _(info)_ `scala.collection.immutable.$colon$colon` is loaded by 2 class loaders (8.6 MB retained) — possible reload, but count is low; investigate only if count grows. See [Duplicate Classes](#duplicate-classes).
 - **Sparse Object Arrays:** _(info)_ 38,119 object arrays are ≤20% full (5.9 MB wasted on null slots) — sparse or multi-dimensional array structures consuming excess memory. Replace with a `HashMap` / `SparseArray`, a `List` that grows on demand, or a dedicated sparse-matrix library. See [Collections](#collections).
-- **Empty-Collection Cemetery:** _(info)_ 5,841 of 6,710 tracked collections (87.0%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
+- **Empty-Collection Cemetery:** _(info)_ 5,841 of 6,710 tracked collections (87.0%) are empty, using 364.4 KB (1.2% of the heap) in the empty wrapper objects alone (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
 
 </details>
 
@@ -6321,17 +6321,22 @@ _Showing top 20 of 124 by retained heap; retained sizes overlap, so totals may e
 
 | Object                                          | Count | Shallow | Retained |
 | ----------------------------------------------- | ----: | ------: | -------: |
-| `cafesat.sat.Solver`                            |    ×2 |   168 B |   4.6 MB |
+| `scala.collection.immutable.HashSet`            |     1 |    16 B |   8.0 MB |
+| `cafesat.sat.Solver`                            |     1 |   168 B |   4.6 MB |
 | `scala.collection.immutable.$colon$colon`       |     1 |    24 B |   3.2 MB |
+| `cafesat.asts.core.Trees$ConnectiveApplication` |     1 |    24 B |   1.8 MB |
 | `scala.collection.immutable.$colon$colon`       |     1 |    24 B | 962.2 KB |
-| `scala.runtime.ObjectRef`                       |    ×2 |    16 B | 962.1 KB |
+| `scala.runtime.ObjectRef`                       |     1 |    16 B | 962.1 KB |
 | `cafesat.asts.core.Trees$ConnectiveApplication` |     1 |    24 B | 208.8 KB |
+| `scala.collection.immutable.HashMap`            |     1 |    16 B |  51.5 KB |
 | `scala.collection.immutable.SetIterator`        |    ×2 |    40 B |    160 B |
+| `scala.Tuple3`                                  |    ×2 |    24 B |     40 B |
 | `cafesat.sat.Solver$$Lambda+0x00007de4a41f7bd0` |     1 |    24 B |     24 B |
-| `scala.collection.immutable.HashSet`            |    ×3 |    16 B |     16 B |
-| `cafesat.sat.Solver$$Lambda+0x00007de4a41f5a08` |    ×3 |    16 B |     16 B |
+| `scala.collection.immutable.HashSet`            |     1 |    16 B |     16 B |
+| `cafesat.sat.Solver$$Lambda+0x00007de4a41f5a08` |     1 |    16 B |     16 B |
 | `scala.collection.immutable.Nil$`               |     1 |    16 B |     16 B |
 | `cafesat.api.Solver$`                           |     1 |    16 B |     16 B |
+| `org.renaissance.scala.sat.Solver$`             |     1 |    16 B |     16 B |
 | `cafesat.sat.Literal[]`                         |     1 |    16 B |     16 B |
 | `cafesat.api.Formulas$Formula`                  |     1 |    16 B |     16 B |
 
@@ -6366,12 +6371,14 @@ _Local roots: 0._
 
 _Local roots: 7._
 
+_Showing top 3 of 7 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                    | Count | Shallow | Retained |
 | ----------------------------------------- | ----: | ------: | -------: |
-| `java.lang.ref.NativeReferenceQueue`      |    ×3 |    40 B |     40 B |
-| `java.lang.ref.NativeReferenceQueue$Lock` |    ×3 |    16 B |     16 B |
+| `java.lang.ref.NativeReferenceQueue`      |     1 |    40 B |     40 B |
+| `java.lang.ref.NativeReferenceQueue$Lock` |     1 |    16 B |     16 B |
 | `java.lang.System$2`                      |     1 |    16 B |     16 B |
 
 - `java.lang.Object.wait0 (Native Method)`
@@ -6388,16 +6395,18 @@ _Local roots: 7._
 
 _Local roots: 12._
 
+_Showing top 6 of 12 by retained heap; retained sizes overlap, so totals may exceed thread total._
+
 **Local root objects:**
 
 | Object                                                                  | Count | Shallow | Retained |
 | ----------------------------------------------------------------------- | ----: | ------: | -------: |
-| `java.lang.Class`                                                       |    ×2 |    32 B |    128 B |
+| `java.lang.Class`                                                       |     1 |    32 B |    128 B |
 | `java.util.concurrent.TimeUnit`                                         |     1 |    80 B |     80 B |
-| `java.lang.ref.ReferenceQueue`                                          |    ×3 |    32 B |     48 B |
+| `java.lang.ref.ReferenceQueue`                                          |     1 |    32 B |     48 B |
 | `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionNode`   |     1 |    32 B |     32 B |
-| `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` |    ×2 |    24 B |     24 B |
-| `jdk.internal.ref.CleanerImpl`                                          |    ×3 |    24 B |     24 B |
+| `java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject` |     1 |    24 B |     24 B |
+| `jdk.internal.ref.CleanerImpl`                                          |     1 |    24 B |     24 B |
 
 - `jdk.internal.misc.Unsafe.park (Native Method)`
 - `java.util.concurrent.locks.LockSupport.parkNanos (LockSupport.java:269)`

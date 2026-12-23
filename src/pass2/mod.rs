@@ -1296,7 +1296,12 @@ impl Pass2 {
                 synthetic_edges.push((thread_idx, local_idx));
                 *thread_local_counts.entry(thread_serial).or_insert(0) += 1;
                 let sample = thread_local_samples.entry(thread_serial).or_default();
-                if sample.len() < opts.thread_locals_per_thread {
+                // One root record per (frame, local): the same object rooted in
+                // several frames (a request object passed down the stack) would
+                // otherwise appear once per frame, and the duplicates would use
+                // up the small per-thread cap. `frame_samples` below keeps the
+                // per-frame pairs; this list is per distinct object.
+                if sample.len() < opts.thread_locals_per_thread && !sample.contains(&local_idx) {
                     sample.push(local_idx);
                 }
                 if opts.thread_locals_per_thread > 0 {
