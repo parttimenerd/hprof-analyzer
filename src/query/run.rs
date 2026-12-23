@@ -4664,12 +4664,82 @@ impl ReplCache {
         let mut result: std::collections::HashMap<u32, Vec<(String, String)>> =
             std::collections::HashMap::new();
 
+        // Attribute a Map entry's String value to its String key's text (label
+        // `value` when the key is not a captured String); the String key itself is
+        // attributed as `key`.
+        let emit_entry = |result: &mut std::collections::HashMap<u32, Vec<(String, String)>>,
+                          container: &str,
+                          key_addr: Option<u64>,
+                          val_addr: Option<u64>| {
+            if let Some(va) = val_addr {
+                if let Some((val_didx, _)) = addr_to_string(va) {
+                    let label = key_addr
+                        .and_then(addr_to_string)
+                        .map(|(_, kt)| kt.to_owned())
+                        .unwrap_or_else(|| "value".to_owned());
+                    result
+                        .entry(val_didx)
+                        .or_default()
+                        .push((container.to_owned(), label));
+                }
+            }
+            if let Some(ka) = key_addr {
+                if let Some((key_didx, _)) = addr_to_string(ka) {
+                    result
+                        .entry(key_didx)
+                        .or_default()
+                        .push((container.to_owned(), "key".to_owned()));
+                }
+            }
+        };
+
+        // `java.lang.ProcessEnvironment$Variable` / `$Value` wrap the env var
+        // name / value String in a `str` field. Remember those class ids, the
+        // histogram rows of their instances, and (during the scan) obj → str.
+        let is_env_wrapper_name = |n: &str| {
+            n.ends_with("ProcessEnvironment$Variable") || n.ends_with("ProcessEnvironment$Value")
+        };
+        let wrapper_class_ids: std::collections::HashSet<u64> = class_names
+            .iter()
+            .filter(|(_, n)| is_env_wrapper_name(n))
+            .map(|(&id, _)| id)
+            .collect();
+        let wrapper_rows: std::collections::HashSet<u32> = self
+            .class_names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| is_env_wrapper_name(&n.replace('/', ".")))
+            .map(|(i, _)| i as u32)
+            .collect();
+        let is_wrapper = |addr: Option<u64>| -> bool {
+            !wrapper_rows.is_empty()
+                && addr
+                    .and_then(|a| id_map.index_of(a))
+                    .and_then(|d| self.class_idx.get(d as usize))
+                    .is_some_and(|r| wrapper_rows.contains(r))
+        };
+        let mut wrapper_str: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        let mut deferred: Vec<(String, Option<u64>, Option<u64>)> = Vec::new();
+
         let source = self.source.clone();
         let open = move || source.open();
         crate::pass2::scan_all_records(&open, id_size, |record| {
             match record {
-                Record::Instance(_obj_addr, class_id, blob) => {
+                Record::Instance(obj_addr, class_id, blob) => {
                     if string_class_ids.contains(&class_id) {
+                        return;
+                    }
+                    if wrapper_class_ids.contains(&class_id) {
+                        let wfields = field_cache
+                            .entry(class_id)
+                            .or_insert_with(|| compute_obj_fields(class_id));
+                        if let Some(fields) = wfields {
+                            if let Some((_, off)) = fields.iter().find(|(n, _)| n == "str") {
+                                if let Some(sa) = read_ref(blob, *off) {
+                                    wrapper_str.insert(obj_addr, sa);
+                                }
+                            }
+                        }
                         return;
                     }
                     let owner_class = match class_names.get(&class_id) {
@@ -4697,38 +4767,18 @@ impl ReplCache {
                                 val_addr = read_ref(blob, *offset);
                             }
                         }
-                        if let Some(va) = val_addr {
-                            if let Some((val_didx, _)) = addr_to_string(va) {
-                                // Label: use the key string text if available, else "value".
-                                let label = key_addr
-                                    .and_then(addr_to_string)
-                                    .map(|(_, kt)| kt.to_owned())
-                                    .unwrap_or_else(|| "value".to_owned());
-                                // Owner: strip inner class suffix for readability,
-                                // e.g. "java.util.HashMap$Node" → "Map[...]"
-                                let container = owner_class
-                                    .split('$')
-                                    .next()
-                                    .unwrap_or(owner_class)
-                                    .to_owned();
-                                result.entry(val_didx).or_default().push((container, label));
-                            }
+                        let container = owner_class
+                            .split('$')
+                            .next()
+                            .unwrap_or(owner_class)
+                            .to_owned();
+                        // ProcessEnvironment maps wrap both key and value in
+                        // Variable/Value objects (`str` field): resolve after the scan.
+                        if is_wrapper(key_addr) || is_wrapper(val_addr) {
+                            deferred.push((container, key_addr, val_addr));
+                            return;
                         }
-                        // Also check if the key itself is a known String
-                        // (e.g. scanning a Set of secrets, or key contains secret text).
-                        if let Some(ka) = key_addr {
-                            if let Some((key_didx, _)) = addr_to_string(ka) {
-                                let container = owner_class
-                                    .split('$')
-                                    .next()
-                                    .unwrap_or(owner_class)
-                                    .to_owned();
-                                result
-                                    .entry(key_didx)
-                                    .or_default()
-                                    .push((container, "key".to_owned()));
-                            }
-                        }
+                        emit_entry(&mut result, &container, key_addr, val_addr);
                         return;
                     }
 
@@ -4785,6 +4835,11 @@ impl ReplCache {
                 Record::PrimArray(..) => {}
             }
         })?;
+
+        for (container, key_addr, val_addr) in deferred {
+            let unwrap = |a: Option<u64>| a.map(|a| wrapper_str.get(&a).copied().unwrap_or(a));
+            emit_entry(&mut result, &container, unwrap(key_addr), unwrap(val_addr));
+        }
 
         Ok(result)
     }

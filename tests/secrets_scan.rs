@@ -79,6 +79,74 @@ fn many_bearer_tokens_all_found_across_batches() {
     assert_eq!(n, 40);
 }
 
+#[test]
+fn properties_style_map_password_is_found_with_key_label() {
+    let mut b = HeapBuilder::new();
+    let sc = string_class(&mut b);
+    let node = b.class(
+        "java/util/Hashtable$Entry",
+        &[("key", T_OBJECT), ("value", T_OBJECT)],
+    );
+    let k = make_string(&mut b, sc, "db.password");
+    let v = make_string(&mut b, sc, "s3cr3t-Pa55");
+    let k2 = make_string(&mut b, sc, "db.pool.size");
+    let v2 = make_string(&mut b, sc, "changeme-not-a-secret");
+    for (k, v) in [(k, v), (k2, v2)] {
+        let mut d = Vec::new();
+        obj_field(&mut d, k);
+        obj_field(&mut d, v);
+        b.instance(node, &d);
+    }
+    let (findings, _, _) = scan(b.build(), 1000);
+    let hit = findings
+        .iter()
+        .find(|f| f.value == "s3cr3t-Pa55")
+        .unwrap_or_else(|| panic!("db.password value missed: {findings:?}"));
+    assert_eq!(hit.locations[0].1, "db.password");
+    assert!(
+        !findings.iter().any(|f| f.value == "changeme-not-a-secret"),
+        "non-credential key must not flag: {findings:?}"
+    );
+}
+
+/// `System.getenv()` keys/values are `ProcessEnvironment$Variable`/`$Value`
+/// wrappers around the String (field `str`); the wrapper instances are written
+/// AFTER the map node here to cover the order-independence.
+#[test]
+fn process_environment_wrapped_password_is_found() {
+    let mut b = HeapBuilder::new();
+    let sc = string_class(&mut b);
+    let node = b.class(
+        "java/util/HashMap$Node",
+        &[("key", T_OBJECT), ("value", T_OBJECT)],
+    );
+    let var = b.class(
+        "java/lang/ProcessEnvironment$Variable",
+        &[("str", T_OBJECT)],
+    );
+    let val = b.class("java/lang/ProcessEnvironment$Value", &[("str", T_OBJECT)]);
+    let var_id = b.fresh_id();
+    let val_id = b.fresh_id();
+    let mut d = Vec::new();
+    obj_field(&mut d, var_id);
+    obj_field(&mut d, val_id);
+    b.instance(node, &d);
+    let name = make_string(&mut b, sc, "SPRING_DATASOURCE_PASSWORD");
+    let secret = make_string(&mut b, sc, "Env-Secret-123");
+    let mut d = Vec::new();
+    obj_field(&mut d, name);
+    b.instance_at(var_id, var, &d);
+    let mut d = Vec::new();
+    obj_field(&mut d, secret);
+    b.instance_at(val_id, val, &d);
+    let (findings, _, _) = scan(b.build(), 1000);
+    let hit = findings
+        .iter()
+        .find(|f| f.value == "Env-Secret-123")
+        .unwrap_or_else(|| panic!("env password missed: {findings:?}"));
+    assert_eq!(hit.locations[0].1, "SPRING_DATASOURCE_PASSWORD");
+}
+
 /// Only `java.lang.String` instances are Strings: other classes with an Object field
 /// named `value` (`HashMap$Node.value`, `AtomicReference`, ...) must not be decoded
 /// from that field as if it were a backing array.

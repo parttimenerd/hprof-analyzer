@@ -39,6 +39,9 @@ pub struct SecretPatterns {
     standalone: Vec<CompiledPattern>,
     /// Context patterns: field name must match keyword AND value must match value regex.
     context: Vec<CompiledContextPattern>,
+    /// Unanchored `name=value` credential assignments found anywhere inside a
+    /// (possibly multi-line) string: `-Ddb.password=...`, `.properties`/YAML text.
+    assignment_re: regex::Regex,
 }
 
 /// Accumulates findings across several `scan_batch` calls so the heap can be
@@ -166,9 +169,15 @@ impl SecretPatterns {
                 })
             })
             .collect();
+        let assignment_re = RegexBuilder::new(ASSIGNMENT_PATTERN)
+            .case_insensitive(true)
+            .multi_line(true)
+            .build()
+            .expect("ASSIGNMENT_PATTERN is valid");
         Self {
             standalone,
             context,
+            assignment_re,
         }
     }
 
@@ -250,6 +259,7 @@ impl SecretPatterns {
             }
 
             // Standalone patterns: match value alone.
+            let mut standalone_hit = false;
             for pattern in &self.standalone {
                 if pattern.re.is_match(value) {
                     // High-entropy hex: require Shannon entropy ≥ 3.0 bits/char.
@@ -268,6 +278,7 @@ impl SecretPatterns {
                     {
                         continue;
                     }
+                    standalone_hit = true;
                     let key = (pattern.category.to_owned(), value.clone());
                     // I-09: merge locations into the existing finding rather than dropping.
                     match seen.entry(key) {
@@ -292,6 +303,7 @@ impl SecretPatterns {
             }
 
             // Context patterns: match field name against keyword, then value against value regex.
+            let mut context_hit = false;
             if !self.context.is_empty() && !locations.is_empty() {
                 for pattern in &self.context {
                     if !pattern.value_re.is_match(value) {
@@ -306,6 +318,7 @@ impl SecretPatterns {
                     if matched_locs.is_empty() {
                         continue;
                     }
+                    context_hit = true;
                     let key = (pattern.category.to_owned(), value.clone());
                     // I-09: merge locations into the existing finding rather than dropping.
                     match seen.entry(key) {
@@ -329,6 +342,42 @@ impl SecretPatterns {
                 }
             }
 
+            let any_hit = standalone_hit || context_hit;
+
+            // Credential held under a password/secret/token-like key (Properties,
+            // System env, Map entries) or field name; the value need not look like
+            // anything on its own.
+            // (Skipped when a dedicated rule already reported this value.)
+            for (owner, label) in &locations {
+                if !any_hit && is_credential_name(label) && is_plausible_credential_value(value) {
+                    add_finding(
+                        seen,
+                        findings,
+                        KEYED_CREDENTIAL_CATEGORY,
+                        value,
+                        vec![(owner.clone(), label.clone())],
+                    );
+                }
+            }
+
+            // `name=value` credential assignments embedded in larger text: JVM args
+            // (`-Ddb.password=...`) and multi-line config / properties / YAML text.
+            if !standalone_hit && value.len() <= 1 << 20 {
+                for caps in self.assignment_re.captures_iter(value) {
+                    let (Some(line), Some(v)) = (caps.get(1), caps.get(2)) else {
+                        continue;
+                    };
+                    if is_plausible_credential_value(v.as_str()) {
+                        add_finding(
+                            seen,
+                            findings,
+                            ASSIGNMENT_CATEGORY,
+                            line.as_str(),
+                            locations.clone(),
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -382,6 +431,135 @@ impl SecretPatterns {
             }
         }
     }
+}
+
+/// Category for a plausible credential stored under a password-like map key / field name.
+const KEYED_CREDENTIAL_CATEGORY: &str = "Credential under password/secret/token key";
+/// Category for `name=value` credential assignments found inside larger text.
+const ASSIGNMENT_CATEGORY: &str = "Password assignment in text/config";
+
+/// Unanchored, multi-line `<name>password=<value>` (also `:`; optional quotes).
+/// Group 1 = the assignment (name through value), group 2 = the value.
+const ASSIGNMENT_PATTERN: &str =
+    r#"([\w.\-]*(?:password|passwd|pwd)["']?[ \t]*[=:][ \t]*["']?([^\s"',;]{6,}))"#;
+
+/// Insert a finding or merge its locations into an existing (category, value) one.
+fn add_finding(
+    seen: &mut HashMap<(String, String), usize>,
+    findings: &mut Vec<SecretFinding>,
+    category: &str,
+    value: &str,
+    locations: Vec<(String, String)>,
+) {
+    match seen.entry((category.to_owned(), value.to_owned())) {
+        std::collections::hash_map::Entry::Vacant(e) => {
+            e.insert(findings.len());
+            findings.push(SecretFinding {
+                category: category.to_owned(),
+                value: value.to_owned(),
+                locations,
+            });
+        }
+        std::collections::hash_map::Entry::Occupied(e) => {
+            let idx = *e.get();
+            for loc in locations {
+                if !findings[idx].locations.contains(&loc) {
+                    findings[idx].locations.push(loc);
+                }
+            }
+        }
+    }
+}
+
+/// True when a map key / field name denotes a credential: after lowercasing and
+/// dropping `._- ` separators it ENDS with password/secret/token/apikey/...
+/// (`db.password`, `SPRING_DATASOURCE_PASSWORD`, `clientSecret`, `apiKey`).
+/// Suffix-only, so `passwordEncoder` or `tokenizer` do not match.
+fn is_credential_name(label: &str) -> bool {
+    if label.len() > 128 {
+        return false;
+    }
+    let norm: String = label
+        .chars()
+        .filter(|c| !matches!(c, '.' | '_' | '-' | ' '))
+        .flat_map(char::to_lowercase)
+        .collect();
+    // `PWD` / `OLDPWD` are the shell's working directories, not passwords.
+    if matches!(norm.as_str(), "pwd" | "oldpwd") {
+        return false;
+    }
+    const SUFFIXES: &[&str] = &[
+        "password",
+        "passwd",
+        "pwd",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "credential",
+        "credentials",
+    ];
+    SUFFIXES.iter().any(|s| norm.ends_with(s))
+}
+
+/// True when `value` could be a real credential: at least 6 non-space characters,
+/// no control characters, and not a placeholder (`${...}`, `changeme`, `****`,
+/// `<...>`), boolean, number or the usual sentinel values.
+fn is_plausible_credential_value(value: &str) -> bool {
+    let v = value.trim();
+    if v.chars().filter(|c| !c.is_whitespace()).count() < 6
+        || v.chars().count() > 512
+        || v.chars().any(char::is_control)
+        || is_sentinel_value(v)
+    {
+        return false;
+    }
+    if v.contains("${")
+        || v.starts_with("#{")
+        || v.starts_with("{{")
+        || v.starts_with("%{")
+        || (v.starts_with('<') && v.ends_with('>'))
+        || (v.starts_with('@') && v.ends_with('@'))
+    {
+        return false;
+    }
+    // Masked values: only mask characters.
+    if v.chars()
+        .all(|c| matches!(c, '*' | '#' | 'x' | 'X' | '.' | '-' | '_' | '\u{2022}'))
+    {
+        return false;
+    }
+    // Numbers only (ports, timeouts, sizes).
+    if v.chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+'))
+    {
+        return false;
+    }
+    let lower = v.to_ascii_lowercase();
+    !matches!(
+        lower.as_str(),
+        "changeme"
+            | "change-me"
+            | "change_me"
+            | "changeit"
+            | "yourpassword"
+            | "your-password"
+            | "your_password"
+            | "required"
+            | "optional"
+            | "invalid"
+            | "incorrect"
+            | "expired"
+            | "hidden"
+            | "masked"
+            | "redacted"
+            | "encrypted"
+            | "password"
+            | "secret"
+            | "username"
+    )
 }
 
 /// I-08: true if `value` is a well-known non-secret sentinel that would otherwise
@@ -609,6 +787,92 @@ mod tests {
         assert!(r.is_empty(), "recipe placeholders flagged: {r:?}");
         let r = scan(&["jdbc:postgresql://db/app?user=sa&password=hunter2"]);
         assert!(has_category(&r, "JDBC URL with credentials"));
+    }
+
+    // ── Credentials held as key/value pairs ──────────────────────────────────
+
+    fn scan_kv(pairs: &[(&str, &str)]) -> Vec<SecretFinding> {
+        let map: HashMap<u32, String> = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, (_, v))| (i as u32, v.to_string()))
+            .collect();
+        let attribution: HashMap<u32, Vec<(String, String)>> = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, (k, _))| {
+                (
+                    i as u32,
+                    vec![("java.util.Hashtable".into(), k.to_string())],
+                )
+            })
+            .collect();
+        SecretPatterns::new().scan(&map, &attribution)
+    }
+
+    #[test]
+    fn credential_under_password_like_key_is_found() {
+        let r = scan_kv(&[
+            ("db.password", "s3cr3t-Pa55"),
+            ("SPRING_DATASOURCE_PASSWORD", "hunter2hunter2"),
+            ("clientSecret", "abcDEF123xyz"),
+        ]);
+        assert_eq!(r.len(), 3, "{r:?}");
+        assert!(r.iter().all(|f| f.category == KEYED_CREDENTIAL_CATEGORY));
+        let db = r.iter().find(|f| f.value == "s3cr3t-Pa55").unwrap();
+        assert_eq!(db.locations[0].1, "db.password");
+    }
+
+    #[test]
+    fn placeholders_and_non_credential_keys_are_not_flagged() {
+        let r = scan_kv(&[
+            ("db.password", "${DB_PASSWORD}"),
+            ("db.password", "changeme"),
+            ("db.password", "********"),
+            ("db.password", "<password>"),
+            ("db.password", ""),
+            ("db.password", "false"),
+            ("db.password", "123456789"),
+            ("db.password", "short"),
+            ("db.password", "has\u{1}ctl-char"),
+            ("PWD", "/home/user/projects"),
+            ("OLDPWD", "/home/user"),
+            ("db.url", "jdbc-looking-but-not-a-secret"),
+            ("passwordEncoder", "bcryptPasswordEncoder"),
+            ("key", "standardJacksonObjectMapperBuilderCustomizer"),
+        ]);
+        assert!(r.is_empty(), "false positives: {r:?}");
+    }
+
+    #[test]
+    fn keyed_rule_does_not_duplicate_a_dedicated_finding() {
+        let tok = "Bearer eyJhbGciOiJSUzI1NiJ9.abcdefghijklmnopqrstuvwxyz";
+        let r = scan_kv(&[("bearerToken", tok)]);
+        assert_eq!(r.len(), r.iter().filter(|f| f.value == tok).count());
+        assert!(
+            r.iter().all(|f| f.category != KEYED_CREDENTIAL_CATEGORY),
+            "value already reported by a dedicated rule: {r:?}"
+        );
+    }
+
+    #[test]
+    fn password_assignment_in_jvm_arg_and_multiline_config() {
+        let r = scan(&[
+            "-Ddb.password=Tr0ub4dor&3xyz",
+            "spring.datasource.url=jdbc:h2:mem:x\nspring.datasource.password=hunter2hunter2\nserver.port=8080\n",
+            "spring.datasource.password: ${DB_PASSWORD}\nother=1",
+        ]);
+        let vals: Vec<&str> = r
+            .iter()
+            .filter(|f| f.category == ASSIGNMENT_CATEGORY)
+            .map(|f| f.value.as_str())
+            .collect();
+        assert!(vals.contains(&"-Ddb.password=Tr0ub4dor&3xyz"), "{r:?}");
+        assert!(
+            vals.contains(&"spring.datasource.password=hunter2hunter2"),
+            "{r:?}"
+        );
+        assert_eq!(vals.len(), 2, "placeholder must not match: {r:?}");
     }
 
     // ── API keys ─────────────────────────────────────────────────────────────
