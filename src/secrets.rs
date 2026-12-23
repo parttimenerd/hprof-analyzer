@@ -68,15 +68,15 @@ include!(concat!(env!("OUT_DIR"), "/context_patterns.rs"));
 #[rustfmt::skip]
 static EXTRA_PATTERN_SPECS: &[(&str, &str)] = &[
     // JDBC URLs with embedded credentials
-    ("JDBC URL with credentials",       r"jdbc:.*[;?&][Pp]assword=[^;?& ]+"),
-    ("JDBC URL with credentials",       r"jdbc:.*[;?&][Pp]asswd=[^;?& ]+"),
+    ("JDBC URL with credentials",       r"jdbc:.*[;?&][Pp]assword=[^;?&\s\x00-\x1f]+"),
+    ("JDBC URL with credentials",       r"jdbc:.*[;?&][Pp]asswd=[^;?&\s\x00-\x1f]+"),
     // Database connection URLs with userinfo (postgres://, mysql://, mongodb://, redis://, amqp://)
-    ("PostgreSQL connection URL",       r"postgres(?:ql)?://(?:[^:/@]*:)?[^/@]{6,}@[^ ]+"),
-    ("MySQL connection URL",            r"mysql://(?:[^:/@]*:)?[^/@]{6,}@[^ ]+"),
-    ("MongoDB connection URL",          r"mongodb(?:\+srv)?://(?:[^:/@]*:)?[^/@]{6,}@[^ ]+"),
+    ("PostgreSQL connection URL",       r"postgres(?:ql)?://(?:[^:/@]*:)?[^/@\x00-\x1f]{6,}@[^ ]+"),
+    ("MySQL connection URL",            r"mysql://(?:[^:/@]*:)?[^/@\x00-\x1f]{6,}@[^ ]+"),
+    ("MongoDB connection URL",          r"mongodb(?:\+srv)?://(?:[^:/@]*:)?[^/@\x00-\x1f]{6,}@[^ ]+"),
     ("Redis connection URL",            r"redis://:[A-Za-z0-9._\-~!$&'()*+,;=:]{6,}@[^ ]+"),
-    ("AMQP/RabbitMQ connection URL",    r"amqps?://[^:/@]+:[^/@]{6,}@[^ ]+"),
-    ("HTTP URL with embedded credentials", r"https?://[^:/@]+:[^/@]{6,}@[^ ]+"),
+    ("AMQP/RabbitMQ connection URL",    r"amqps?://[^:/@]+:[^/@\x00-\x1f]{6,}@[^ ]+"),
+    ("HTTP URL with embedded credentials", r"https?://[^:/@]+:[^/@\x00-\x1f]{6,}@[^ ]+"),
     // JWT tokens (header.payload.signature — all base64url segments)
     ("JWT token",                       r"eyJ[A-Za-z0-9_\-]+=*\.eyJ[A-Za-z0-9_\-]+=*\.[A-Za-z0-9_\-]+=*"),
     // JWT / OAuth bearer tokens as bare strings
@@ -84,14 +84,14 @@ static EXTRA_PATTERN_SPECS: &[(&str, &str)] = &[
     // HTTP Basic auth header value (base64-encoded user:pass)
     ("HTTP Basic auth header",          r"Basic [A-Za-z0-9+/]{16,}={0,2}"),
     // URL query parameters carrying credentials
-    ("URL with API key param",          r".*[?&](?:api[_-]?key|apikey|api_secret)=[^ &]{8,}.*"),
-    ("URL with credential param",       r".*[?&](?:password|passwd|secret|token|access_token)=[^ &]{6,}.*"),
+    ("URL with API key param",          r".*[?&](?:api[_-]?key|apikey|api_secret)=[^\s&\x00-\x1f]{8,}.*"),
+    ("URL with credential param",       r".*[?&](?:password|passwd|secret|token|access_token)=[^\s&\x00-\x1f]{6,}.*"),
     // Credit card numbers (space or dash separated)
     ("Credit card number",              r"[0-9]{4}[- ][0-9]{4}[- ][0-9]{4}[- ][0-9]{4}"),
     // Spring-style property values: password=, Password:, etc.
-    ("Password property value",         r"[Pp]assword[= :]+[^ ]{6,}"),
+    ("Password property value",         r"[Pp]assword[= :]+[^\s\x00-\x1f]{6,}"),
     // Generic secret= / secret: property values
-    ("Secret property value",           r"[Ss]ecret[= :]+[^ ]{6,}"),
+    ("Secret property value",           r"[Ss]ecret[= :]+[^\s\x00-\x1f]{6,}"),
     // Generic token= / token: / api_token= etc.
     ("Token property value",            r"(?:[Aa]pi[_-]?)?[Tt]oken[= :]+[A-Za-z0-9._\-]{8,}"),
     // Generic api_key= / apiKey= etc.
@@ -289,6 +289,7 @@ impl SecretPatterns {
                     }
                 }
             }
+
         }
     }
 
@@ -556,6 +557,19 @@ mod tests {
     fn jdbc_no_password_clean() {
         let r = scan(&["jdbc:h2:mem:petclinic", "jdbc:postgresql://host/db?user=sa"]);
         assert!(r.is_empty(), "plain JDBC URL should not match");
+    }
+
+    #[test]
+    fn jdbc_control_char_placeholder_is_not_a_password() {
+        // StringConcatFactory recipe literals in the symbol table look like
+        // `jdbc:...&password=\u{1}` (\u0001 marks a runtime argument slot).
+        let r = scan(&[
+            "jdbc:postgresql://db/app?user=\u{1}&password=\u{1}",
+            "jdbc:mysql://db/app;passwd=\u{1}\u{2}",
+        ]);
+        assert!(r.is_empty(), "recipe placeholders flagged: {r:?}");
+        let r = scan(&["jdbc:postgresql://db/app?user=sa&password=hunter2"]);
+        assert!(has_category(&r, "JDBC URL with credentials"));
     }
 
     // ── API keys ─────────────────────────────────────────────────────────────
