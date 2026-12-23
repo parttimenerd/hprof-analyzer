@@ -27,6 +27,7 @@ All notable changes to hprof-analyzer are documented here.
 - **Executor Self-Submit Deadlock can fire** — it compared the thread state to `"WAITING"`/`"TIMED_WAITING"`, but the label is MAT-style (`[alive, waiting, waiting indefinitely, parked]`), so it never matched (the other thread rules already lowercased and searched for `waiting`). `executor-self-submit` (20,005 queued FutureTasks, 26/28 threads waiting) now reports it as critical.
 - **Soft-Reference Cache Expansion can fire** — it summed the referent histogram's `retained`, which is 0 for objects only reachable through the soft edge (no strong dominator), against its 128 MB floor. It now uses the larger of retained and shallow: `soft-cache` (10,730 live SoftReferences) reports 143.8 MB.
 - **Interned-String Bloat no longer claims what a heap dump cannot show** — it required 1,000 JNI Global roots, which `String.intern()` never creates (`intern-abuse`: 2 million Strings, 97 JNI globals), so it could not fire. HotSpot does not write its string table into dumps; the rule now keys on `Interned String` GC roots (HPROF `ROOT_INTERNED_STRING`, emitted by VMs that dump the table) and stays silent on HotSpot dumps, where the Strings show up under Heap Composition and Duplicate Strings.
+- **Default-package classes starting with `L` keep their name in stack frames** — `LongStackFrame.sendNewsletter` was shown as `ongStackFrame.sendNewsletter` because the leading `L` was stripped from every class name, not only from `Lfoo/Bar;` descriptors.
 
 
 ## [0.4.0] — 2026-12-21

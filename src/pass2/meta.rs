@@ -1454,9 +1454,35 @@ pub(crate) fn render_frame(
 /// Convert an internal binary class name (`Lfoo/Bar;` or `foo/Bar`) into the
 /// dotted display form used in stack frames (`foo.Bar`).
 pub(crate) fn pretty_binary_name(name: &str) -> String {
-    let trimmed = name.strip_prefix('L').unwrap_or(name);
-    let trimmed = trimmed.strip_suffix(';').unwrap_or(trimmed);
+    // Only a descriptor (`Lfoo/Bar;`) carries the leading `L`; a plain internal
+    // name such as `LongStackFrame` (default package) starts with one by chance.
+    let trimmed = name
+        .strip_prefix('L')
+        .and_then(|n| n.strip_suffix(';'))
+        .unwrap_or(name);
     trimmed.replace('/', ".")
+}
+
+#[cfg(test)]
+mod pretty_binary_name_tests {
+    use super::pretty_binary_name;
+
+    #[test]
+    fn keeps_a_leading_l_that_is_part_of_the_class_name() {
+        assert_eq!(pretty_binary_name("LongStackFrame"), "LongStackFrame");
+        assert_eq!(pretty_binary_name("Lfoo/Bar"), "Lfoo.Bar");
+    }
+
+    #[test]
+    fn strips_descriptor_wrapping_only() {
+        assert_eq!(pretty_binary_name("Lfoo/Bar;"), "foo.Bar");
+        assert_eq!(pretty_binary_name("foo/Bar"), "foo.Bar");
+        // Array descriptors are not class names: only the separators change.
+        assert_eq!(
+            pretty_binary_name("[Ljava/lang/String;"),
+            "[Ljava.lang.String;"
+        );
+    }
 }
 
 #[cfg(test)]
