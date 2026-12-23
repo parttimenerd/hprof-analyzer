@@ -14,6 +14,76 @@ use std::collections::{HashMap, HashSet};
 /// further captures are silently dropped and `truncated` is set.
 pub const STRING_VALUES_CAP: usize = 500_000;
 
+/// True when `name` (slash or dot form) is exactly `java.lang.String`. Capturing
+/// by field shape alone (`value` reference + optional `coder`) also matched
+/// `StringBuilder`, `AtomicReference` and friends, which wasted the capture budget
+/// and, for a shared backing array, could decode it with the wrong coder.
+pub fn is_string_class_name(name: &str) -> bool {
+    name == "java/lang/String" || name == "java.lang.String"
+}
+
+/// Second capture pass used when the scan-time capture overflowed
+/// [`STRING_VALUES_CAP`] (any real dump has millions of Strings, and the holder's
+/// own fields come late in the heap): re-scan the instances and capture only the
+/// Strings in `wanted` (dense indices that a RefWalk edge points at). `wanted` is
+/// itself bounded by the RefWalk edge cap, so this capture never overflows.
+pub fn capture_wanted<R, O>(
+    resolver: &R,
+    open: O,
+    id_size: u8,
+    wanted: &HashSet<u32>,
+) -> std::io::Result<StringCapture>
+where
+    R: crate::query::execute::ClassResolver,
+    O: Fn() -> std::io::Result<crate::reader::HprofReader>,
+{
+    use crate::types::HprofType;
+    let mut capture = StringCapture::new(usize::MAX);
+    let mut offs: HashMap<u64, Option<(usize, Option<usize>)>> = HashMap::new();
+    let width = resolver.ref_width();
+    crate::pass2::scan_all_instances(open, id_size, |obj_addr, class_id, blob| {
+        let o = *offs.entry(class_id).or_insert_with(|| {
+            if !resolver
+                .class_name(class_id)
+                .is_some_and(is_string_class_name)
+            {
+                return None;
+            }
+            let value_off = match resolver.field(class_id, "value") {
+                Some((off, HprofType::Object)) => off as usize,
+                _ => return None,
+            };
+            let coder_off = resolver
+                .field(class_id, "coder")
+                .filter(|&(_, ty)| ty == HprofType::Byte)
+                .map(|(off, _)| off as usize);
+            Some((value_off, coder_off))
+        });
+        let Some((value_off, coder_off)) = o else {
+            return;
+        };
+        let Some(idx) = resolver.index_of_addr(obj_addr) else {
+            return;
+        };
+        if !wanted.contains(&(idx as u32)) || value_off + width > blob.len() {
+            return;
+        }
+        let arr_addr = blob[value_off..value_off + width]
+            .iter()
+            .fold(0u64, |a, &b| (a << 8) | b as u64);
+        if arr_addr == 0 {
+            capture.insert_empty(idx as u32);
+            return;
+        }
+        let coder = match coder_off {
+            Some(co) if co < blob.len() => blob[co],
+            _ => crate::pass2::CODER_CHAR_ARRAY,
+        };
+        capture.insert(idx as u32, arr_addr, coder);
+    })?;
+    Ok(capture)
+}
+
 /// Scan-time capture: maps `dense_idx → (backing_array_addr, coder)`.
 /// Armed only when at least one query has `needs.string_values`.
 pub struct StringCapture {

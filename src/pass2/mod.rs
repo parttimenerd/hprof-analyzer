@@ -810,12 +810,28 @@ impl Pass2 {
         // Capture the truncated flag BEFORE taking the capture state (take replaces
         // the capture with an empty one; reading after would always yield false).
         let string_values_truncated = scan_driver.string_capture_truncated();
-        let string_values: std::collections::HashMap<u32, String> =
-            if let Some(capture) = scan_driver.take_string_capture() {
-                capture.decode_all(&open, id_size)?
-            } else {
-                std::collections::HashMap::new()
-            };
+        let mut string_values_truncated = string_values_truncated;
+        let string_values: std::collections::HashMap<u32, String> = if let Some(mut capture) =
+            scan_driver.take_string_capture()
+        {
+            // The scan-time capture stops at STRING_VALUES_CAP Strings, in
+            // heap order: on a real dump the queried objects' own fields are
+            // usually past it and read as null. Re-capture exactly the
+            // Strings a RefWalk edge points at (bounded by the edge cap).
+            if string_values_truncated && let Some(csr) = refwalk_csr.as_ref() {
+                let wanted: std::collections::HashSet<u32> = csr.fwd_tgt.iter().copied().collect();
+                capture = crate::query::stringvals::capture_wanted(
+                    &query_resolver,
+                    &open,
+                    id_size,
+                    &wanted,
+                )?;
+                string_values_truncated = false;
+            }
+            capture.decode_all(&open, id_size)?
+        } else {
+            std::collections::HashMap::new()
+        };
 
         let mut query_state = scan_driver.finish_state();
         for outcome in scan_outcomes {

@@ -226,3 +226,126 @@ fn real_jdk_dump() {
     let other = one(&format!("SELECT toString(h.other) {h}"));
     assert!(other[0].starts_with("int[] @ 0x"), "{other:?}");
 }
+
+const T_LONG: u8 = 11;
+
+/// Holder(route, tenant: String; threadId, startMillis: long), preceded by `filler`
+/// unrelated Strings that all share one backing array.
+fn context_dump(filler: usize) -> tempfile::NamedTempFile {
+    let mut b = HeapBuilder::new();
+    let string = b.class(
+        "java/lang/String",
+        &[("value", T_OBJECT), ("coder", T_BYTE)],
+    );
+    let holder_c = b.class(
+        "jfr/context/JfrContextHolder",
+        &[
+            ("route", T_OBJECT),
+            ("tenant", T_OBJECT),
+            ("threadId", T_LONG),
+            ("startMillis", T_LONG),
+        ],
+    );
+    let mk = |b: &mut HeapBuilder, bytes: &[u8], coder: u8| {
+        let arr = b.prim_array(8, bytes);
+        let mut d = Vec::new();
+        obj_field(&mut d, arr);
+        d.push(coder);
+        b.instance(string, &d)
+    };
+    let shared = b.prim_array(8, b"filler");
+    let mut fd = Vec::new();
+    obj_field(&mut fd, shared);
+    fd.push(0);
+    let fillers: Vec<u64> = (0..filler).map(|_| b.instance(string, &fd)).collect();
+    let route = mk(&mut b, b"/api/orders", 0);
+    let tenant = mk(&mut b, &[0xE5, 0x65, 0x2C, 0x67], 1);
+    let mut d = Vec::new();
+    obj_field(&mut d, route);
+    obj_field(&mut d, tenant);
+    d.extend_from_slice(&4242i64.to_be_bytes());
+    d.extend_from_slice(&1_700_000_000_123i64.to_be_bytes());
+    let h = b.instance(holder_c, &d);
+    let farr = b.obj_array(string, &fillers);
+    b.class_with_static_root("app/Fillers", "all", farr, &[]);
+    let harr = b.obj_array(holder_c, &[h]);
+    b.class_with_static_root("app/Root", "holders", harr, &[]);
+    let f = tempfile::Builder::new()
+        .suffix(".hprof")
+        .tempfile()
+        .unwrap();
+    std::fs::write(f.path(), b.build()).unwrap();
+    f
+}
+
+const CTX_QUERY: &str = "SELECT toString(h.route) AS route, toString(h.tenant) AS tenant, \
+     h.threadId AS tid, h.startMillis AS start FROM jfr.context.JfrContextHolder h";
+
+/// A primitive field next to `toString()` used to come back null.
+#[test]
+fn primitive_fields_next_to_to_string() {
+    let f = context_dump(0);
+    assert_eq!(
+        q(&f, CTX_QUERY),
+        ["/api/orders|\u{65e5}\u{672c}|4242|1700000000123"]
+    );
+    // order of the columns does not matter
+    assert_eq!(
+        q(
+            &f,
+            "SELECT h.threadId AS tid, toString(h.route) AS route FROM jfr.context.JfrContextHolder h"
+        ),
+        ["4242|/api/orders"]
+    );
+}
+
+/// The scan-time String capture is capped; Strings of objects that sit after the
+/// cap in the heap (a real dump has millions) used to read as null.
+#[test]
+fn string_fields_past_the_capture_cap() {
+    let f = context_dump(500_050);
+    assert_eq!(
+        q(&f, CTX_QUERY),
+        ["/api/orders|\u{65e5}\u{672c}|4242|1700000000123"]
+    );
+}
+
+/// Only `java.lang.String` is captured: a class with the same `value`/`coder`
+/// shape (StringBuilder) sharing the String's array must not change the text.
+#[test]
+fn non_string_class_with_value_field_is_not_captured() {
+    let mut b = HeapBuilder::new();
+    let string = b.class(
+        "java/lang/String",
+        &[("value", T_OBJECT), ("coder", T_BYTE)],
+    );
+    let sb = b.class(
+        "java/lang/StringBuilder",
+        &[("value", T_OBJECT), ("coder", T_BYTE)],
+    );
+    let holder_c = b.class("app/Holder", &[("route", T_OBJECT)]);
+    let arr = b.prim_array(8, b"/api/x");
+    let mut d = Vec::new();
+    obj_field(&mut d, arr);
+    d.push(0);
+    let s = b.instance(string, &d);
+    // same array, different coder byte: a conflict if StringBuilder were captured
+    let mut d2 = Vec::new();
+    obj_field(&mut d2, arr);
+    d2.push(1);
+    let _sb = b.instance(sb, &d2);
+    let mut d = Vec::new();
+    obj_field(&mut d, s);
+    let h = b.instance(holder_c, &d);
+    let harr = b.obj_array(holder_c, &[h]);
+    b.class_with_static_root("app/Root", "holders", harr, &[]);
+    let f = tempfile::Builder::new()
+        .suffix(".hprof")
+        .tempfile()
+        .unwrap();
+    std::fs::write(f.path(), b.build()).unwrap();
+    assert_eq!(
+        q(&f, "SELECT toString(h.route) FROM app.Holder h"),
+        ["/api/x"]
+    );
+}

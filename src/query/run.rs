@@ -609,6 +609,13 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
         // Memoize the (value_off, coder_off) for this class_id. `None` means
         // "not a java.lang.String class" — we skip it cheaply on future visits.
         let offs = *state.off_cache.entry(class_id).or_insert_with(|| {
+            if !state
+                .resolver
+                .class_name(class_id)
+                .is_some_and(crate::query::stringvals::is_string_class_name)
+            {
+                return None;
+            }
             let value_result = state.resolver.field(class_id, "value");
             let value_off = match value_result {
                 Some((off, HprofType::Object)) => off as usize,

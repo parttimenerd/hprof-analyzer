@@ -153,6 +153,7 @@ impl QueryExecState {
             for &i in &kept {
                 pruned.push_index(i);
             }
+            pruned.copy_scan_values_from(&entry.carry, reachable);
             if was_truncated {
                 pruned.push_index(0);
             }
@@ -2751,7 +2752,32 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
         if let Some(carry) = &mut self.carry {
             // Carry mode: no LIMIT here (retained ORDER BY + LIMIT run late);
             // the carry's own cap bounds memory and sets its truncated flag.
+            let before = carry.len();
             carry.push_index(src_idx as u32);
+            if carry.len() > before {
+                // The late phase has no instance blob: keep the plain primitive
+                // fields of the SELECT list (`h.threadId`) from this scan.
+                let vals: Vec<(usize, QueryValue)> = self
+                    .query
+                    .select
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(col, it)| match it {
+                        SelectItem::Attr(a @ Attr::Field(_)) => {
+                            match self.project_attr(a, src_idx, class_id, blob) {
+                                QueryValue::Null | QueryValue::ObjRef { .. } => None,
+                                v => Some((col, v)),
+                            }
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(carry) = &mut self.carry {
+                    for (col, v) in vals {
+                        carry.set_scan_value(src_idx as u32, col, v);
+                    }
+                }
+            }
             return;
         }
         // GROUP BY mode: fold this object into the per-group accumulators.

@@ -831,7 +831,14 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
         let row: Vec<QueryValue> = q
             .select
             .iter()
-            .map(|it| match it {
+            .enumerate()
+            .map(|(col, it)| match it {
+                // Plain primitive field of the seed: captured during the scan.
+                SelectItem::Attr(Attr::Field(_)) => entry
+                    .carry
+                    .scan_value(s, col)
+                    .cloned()
+                    .unwrap_or(QueryValue::Null),
                 SelectItem::Attr(Attr::RefPath { hops, tail, .. }) => {
                     let resolved = walk_refpath(&[s], hops, ctx);
                     match resolved.first() {
@@ -1174,7 +1181,11 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
         .map(|&idx| {
             q.select
                 .iter()
-                .map(|it| project_string_row_item(it, idx, ctx, &like_regexes))
+                .enumerate()
+                .map(|(col, it)| match (it, entry.carry.scan_value(idx, col)) {
+                    (SelectItem::Attr(Attr::Field(_)), Some(v)) => v.clone(),
+                    _ => project_string_row_item(it, idx, ctx, &like_regexes),
+                })
                 .collect()
         })
         .collect();

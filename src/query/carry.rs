@@ -34,9 +34,40 @@ pub struct Carry {
     idx: Vec<u32>,
     cols: Vec<Vec<u64>>,
     addrs: std::collections::BTreeSet<u64>,
+    /// Scan-time values of plain primitive `SELECT` fields of a carried object
+    /// (`(dense_idx, select_column)` -> value). The late phase has no instance
+    /// blob, so without this a query that also calls `toString()` / walks a
+    /// reference path answered null for `h.threadId`.
+    scan_vals: std::collections::HashMap<(u32, u32), crate::query::model::QueryValue>,
 }
 
 impl Carry {
+    /// Remember the scan-time value of select column `col` for carried object `dense_idx`.
+    pub fn set_scan_value(
+        &mut self,
+        dense_idx: u32,
+        col: usize,
+        v: crate::query::model::QueryValue,
+    ) {
+        self.scan_vals.insert((dense_idx, col as u32), v);
+    }
+    /// The value stored by [`Carry::set_scan_value`], if any.
+    pub fn scan_value(
+        &self,
+        dense_idx: u32,
+        col: usize,
+    ) -> Option<&crate::query::model::QueryValue> {
+        self.scan_vals.get(&(dense_idx, col as u32))
+    }
+    /// Copy the scan-time values of the objects `keep` accepts from `other`.
+    pub fn copy_scan_values_from(&mut self, other: &Carry, keep: impl Fn(u32) -> bool) {
+        for (&(i, c), v) in &other.scan_vals {
+            if keep(i) {
+                self.scan_vals.insert((i, c), v.clone());
+            }
+        }
+    }
+
     pub fn index_only(cap: usize) -> Self {
         Self {
             layout: CarryLayout::IndexOnly,
@@ -45,6 +76,7 @@ impl Carry {
             idx: Vec::new(),
             cols: Vec::new(),
             addrs: std::collections::BTreeSet::new(),
+            scan_vals: std::collections::HashMap::new(),
         }
     }
     pub fn layout(&self) -> &CarryLayout {
@@ -89,6 +121,7 @@ impl Carry {
             idx: Vec::new(),
             cols: vec![Vec::new(); n],
             addrs: std::collections::BTreeSet::new(),
+            scan_vals: std::collections::HashMap::new(),
         }
     }
 
@@ -159,6 +192,7 @@ impl Carry {
             idx: Vec::new(),
             cols: Vec::new(),
             addrs: std::collections::BTreeSet::new(),
+            scan_vals: std::collections::HashMap::new(),
         }
     }
 
