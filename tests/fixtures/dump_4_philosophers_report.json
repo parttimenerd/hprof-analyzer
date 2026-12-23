@@ -439,6 +439,7 @@
         }
       ],
       "empty_count": 5542,
+      "empty_shallow": 353824,
       "singleton_sentinels": 1,
       "tracked": 6393
     },
@@ -76184,53 +76185,18 @@
             "shallow": 120
           },
           {
+            "display_class": "org.renaissance.core.BenchmarkSuite",
+            "obj_index_1based": 64766,
+            "object_index": 64765,
+            "retained": 77112,
+            "shallow": 32
+          },
+          {
             "display_class": "scala.collection.immutable.Vector",
             "obj_index_1based": 96278,
             "object_index": 96277,
             "retained": 776,
             "shallow": 56
-          },
-          {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread",
-            "obj_index_1based": 96276,
-            "object_index": 96275,
-            "retained": 584,
-            "shallow": 128
-          },
-          {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread",
-            "obj_index_1based": 96276,
-            "object_index": 96275,
-            "retained": 584,
-            "shallow": 128
-          },
-          {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread",
-            "obj_index_1based": 96276,
-            "object_index": 96275,
-            "retained": 584,
-            "shallow": 128
-          },
-          {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread",
-            "obj_index_1based": 96276,
-            "object_index": 96275,
-            "retained": 584,
-            "shallow": 128
-          },
-          {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread",
-            "obj_index_1based": 96276,
-            "object_index": 96275,
-            "retained": 584,
-            "shallow": 128
-          },
-          {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread",
-            "obj_index_1based": 96276,
-            "object_index": 96275,
-            "retained": 584,
-            "shallow": 128
           },
           {
             "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread",
@@ -76254,6 +76220,13 @@
             "shallow": 528
           },
           {
+            "display_class": "org.renaissance.harness.ExecutionDriver",
+            "obj_index_1based": 60553,
+            "object_index": 60552,
+            "retained": 400,
+            "shallow": 56
+          },
+          {
             "display_class": "org.renaissance.core.BenchmarkSuite$SuiteBenchmarkContext",
             "obj_index_1based": 61943,
             "object_index": 61942,
@@ -76261,11 +76234,18 @@
             "shallow": 24
           },
           {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608",
-            "obj_index_1based": 89218,
-            "object_index": 89217,
-            "retained": 64,
-            "shallow": 16
+            "display_class": "org.renaissance.harness.EventDispatcher",
+            "obj_index_1based": 61439,
+            "object_index": 61438,
+            "retained": 248,
+            "shallow": 56
+          },
+          {
+            "display_class": "java.lang.String[]",
+            "obj_index_1based": 182283,
+            "object_index": 182282,
+            "retained": 128,
+            "shallow": 32
           },
           {
             "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608",
@@ -76275,16 +76255,44 @@
             "shallow": 16
           },
           {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$$$Lambda+0x00007e41c01c5608",
-            "obj_index_1based": 89218,
-            "object_index": 89217,
-            "retained": 64,
-            "shallow": 16
+            "display_class": "org.renaissance.harness.ExecutionPolicies$FixedOpCount",
+            "obj_index_1based": 61124,
+            "object_index": 61123,
+            "retained": 48,
+            "shallow": 24
+          },
+          {
+            "display_class": "org.renaissance.harness.RenaissanceSuite$$$Lambda+0x00007e41c01205b8",
+            "obj_index_1based": 61741,
+            "object_index": 61740,
+            "retained": 40,
+            "shallow": 40
           },
           {
             "display_class": "org.renaissance.scala.stm.Philosophers",
             "obj_index_1based": 60552,
             "object_index": 60551,
+            "retained": 24,
+            "shallow": 24
+          },
+          {
+            "display_class": "scala.collection.mutable.ArrayBuffer",
+            "obj_index_1based": 61476,
+            "object_index": 61475,
+            "retained": 24,
+            "shallow": 24
+          },
+          {
+            "display_class": "org.renaissance.core.BenchmarkDescriptor",
+            "obj_index_1based": 63004,
+            "object_index": 63003,
+            "retained": 24,
+            "shallow": 24
+          },
+          {
+            "display_class": "scala.collection.immutable.$colon$colon",
+            "obj_index_1based": 65205,
+            "object_index": 65204,
             "retained": 24,
             "shallow": 24
           },
@@ -76296,13 +76304,6 @@
             "shallow": 16
           },
           {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$",
-            "obj_index_1based": 70496,
-            "object_index": 70495,
-            "retained": 16,
-            "shallow": 16
-          },
-          {
             "display_class": "scala.collection.mutable.ArrayOps$ofRef",
             "obj_index_1based": 96277,
             "object_index": 96276,
@@ -76310,9 +76311,9 @@
             "shallow": 16
           },
           {
-            "display_class": "scala.collection.mutable.ArrayOps$ofRef",
-            "obj_index_1based": 96277,
-            "object_index": 96276,
+            "display_class": "org.renaissance.harness.RenaissanceSuite$",
+            "obj_index_1based": 182622,
+            "object_index": 182621,
             "retained": 16,
             "shallow": 16
           }
@@ -76378,34 +76379,6 @@
             "shallow": 40
           },
           {
-            "display_class": "java.lang.ref.NativeReferenceQueue",
-            "obj_index_1based": 209242,
-            "object_index": 209241,
-            "retained": 40,
-            "shallow": 40
-          },
-          {
-            "display_class": "java.lang.ref.NativeReferenceQueue",
-            "obj_index_1based": 209242,
-            "object_index": 209241,
-            "retained": 40,
-            "shallow": 40
-          },
-          {
-            "display_class": "java.lang.ref.NativeReferenceQueue$Lock",
-            "obj_index_1based": 209241,
-            "object_index": 209240,
-            "retained": 16,
-            "shallow": 16
-          },
-          {
-            "display_class": "java.lang.ref.NativeReferenceQueue$Lock",
-            "obj_index_1based": 209241,
-            "object_index": 209240,
-            "retained": 16,
-            "shallow": 16
-          },
-          {
             "display_class": "java.lang.ref.NativeReferenceQueue$Lock",
             "obj_index_1based": 209241,
             "object_index": 209240,
@@ -76454,32 +76427,11 @@
             "shallow": 32
           },
           {
-            "display_class": "java.lang.Class",
-            "obj_index_1based": 233561,
-            "object_index": 233560,
-            "retained": 128,
-            "shallow": 32
-          },
-          {
             "display_class": "java.util.concurrent.TimeUnit",
             "obj_index_1based": 153661,
             "object_index": 153660,
             "retained": 80,
             "shallow": 80
-          },
-          {
-            "display_class": "java.lang.ref.ReferenceQueue",
-            "obj_index_1based": 182058,
-            "object_index": 182057,
-            "retained": 48,
-            "shallow": 32
-          },
-          {
-            "display_class": "java.lang.ref.ReferenceQueue",
-            "obj_index_1based": 182058,
-            "object_index": 182057,
-            "retained": 48,
-            "shallow": 32
           },
           {
             "display_class": "java.lang.ref.ReferenceQueue",
@@ -76499,27 +76451,6 @@
             "display_class": "java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject",
             "obj_index_1based": 153660,
             "object_index": 153659,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
-            "display_class": "java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject",
-            "obj_index_1based": 153660,
-            "object_index": 153659,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
-            "display_class": "jdk.internal.ref.CleanerImpl",
-            "obj_index_1based": 153663,
-            "object_index": 153662,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
-            "display_class": "jdk.internal.ref.CleanerImpl",
-            "obj_index_1based": 153663,
-            "object_index": 153662,
             "retained": 24,
             "shallow": 24
           },
@@ -76587,27 +76518,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96418,
-            "object_index": 96417,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96418,
-            "object_index": 96417,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96418,
-            "object_index": 96417,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -76627,13 +76537,6 @@
             "object_index": 96419,
             "retained": 40,
             "shallow": 40
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTM",
-            "obj_index_1based": 70517,
-            "object_index": 70516,
-            "retained": 24,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTM",
@@ -76699,20 +76602,6 @@
             "object_index": 96301,
             "retained": 29688,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96302,
-            "object_index": 96301,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 72792,
-            "object_index": 72791,
-            "retained": 216,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
@@ -76787,20 +76676,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96347,
-            "object_index": 96346,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 75882,
-            "object_index": 75881,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 75882,
             "object_index": 75881,
@@ -76868,27 +76743,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96370,
-            "object_index": 96369,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96370,
-            "object_index": 96369,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96370,
-            "object_index": 96369,
-            "retained": 29704,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96370,
@@ -76968,27 +76822,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96392,
-            "object_index": 96391,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 74804,
-            "object_index": 74803,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 74804,
-            "object_index": 74803,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 74804,
             "object_index": 74803,
@@ -77061,20 +76894,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96435,
-            "object_index": 96434,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 92741,
-            "object_index": 92740,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 92741,
             "object_index": 92740,
@@ -77145,46 +76964,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96459,
-            "object_index": 96458,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96459,
-            "object_index": 96458,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96459,
-            "object_index": 96458,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
             "retained": 8480,
             "shallow": 24
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72807,
-            "object_index": 72806,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72807,
-            "object_index": 72806,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -77206,13 +76990,6 @@
             "object_index": 70516,
             "retained": 24,
             "shallow": 24
-          },
-          {
-            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0",
-            "obj_index_1based": 72806,
-            "object_index": 72805,
-            "retained": 16,
-            "shallow": 16
           },
           {
             "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0",
@@ -77263,41 +77040,6 @@
             "object_index": 96481,
             "retained": 29720,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96482,
-            "object_index": 96481,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96482,
-            "object_index": 96481,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96482,
-            "object_index": 96481,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96482,
-            "object_index": 96481,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 75876,
-            "object_index": 75875,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -77369,13 +77111,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96504,
-            "object_index": 96503,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96504,
@@ -77462,39 +77197,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96533,
-            "object_index": 96532,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96533,
-            "object_index": 96532,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.WakeupManager",
             "obj_index_1based": 89847,
             "object_index": 89846,
             "retained": 8888,
             "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.WakeupManager",
-            "obj_index_1based": 89847,
-            "object_index": 89846,
-            "retained": 8888,
-            "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 70455,
-            "object_index": 70454,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -77600,25 +77307,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96574,
-            "object_index": 96573,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
             "retained": 400,
             "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 72798,
-            "object_index": 72797,
-            "retained": 216,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
@@ -77703,13 +77396,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96551,
-            "object_index": 96550,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96551,
@@ -77808,41 +77494,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96602,
-            "object_index": 96601,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96602,
-            "object_index": 96601,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96602,
-            "object_index": 96601,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96602,
-            "object_index": 96601,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96602,
-            "object_index": 96601,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -77855,13 +77506,6 @@
             "object_index": 72461,
             "retained": 112,
             "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 96552,
-            "object_index": 96551,
-            "retained": 40,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
@@ -77943,20 +77587,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96649,
-            "object_index": 96648,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 93558,
-            "object_index": 93557,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 93558,
             "object_index": 93557,
@@ -78024,27 +77654,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96626,
-            "object_index": 96625,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96626,
-            "object_index": 96625,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96626,
-            "object_index": 96625,
-            "retained": 29704,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96626,
@@ -78122,20 +77731,6 @@
             "object_index": 96688,
             "retained": 29688,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96689,
-            "object_index": 96688,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 75910,
-            "object_index": 75909,
-            "retained": 216,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
@@ -78216,41 +77811,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96711,
-            "object_index": 96710,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96711,
-            "object_index": 96710,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96711,
-            "object_index": 96710,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96711,
-            "object_index": 96710,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74835,
-            "object_index": 74834,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 74835,
             "object_index": 74834,
@@ -78319,13 +77879,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96736,
-            "object_index": 96735,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96736,
@@ -78413,20 +77966,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96328,
-            "object_index": 96327,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 93562,
-            "object_index": 93561,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 93562,
             "object_index": 93561,
@@ -78507,41 +78046,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96761,
-            "object_index": 96760,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96761,
-            "object_index": 96760,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96761,
-            "object_index": 96760,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96761,
-            "object_index": 96760,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72817,
-            "object_index": 72816,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72817,
             "object_index": 72816,
@@ -78573,13 +78077,6 @@
             "display_class": "scala.concurrent.stm.ccstm.CCSTM",
             "obj_index_1based": 70517,
             "object_index": 70516,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 98380,
-            "object_index": 98379,
             "retained": 24,
             "shallow": 24
           },
@@ -78639,41 +78136,6 @@
             "object_index": 96463,
             "retained": 29720,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96464,
-            "object_index": 96463,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96464,
-            "object_index": 96463,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96464,
-            "object_index": 96463,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96464,
-            "object_index": 96463,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 75884,
-            "object_index": 75883,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -78755,20 +78217,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96307,
-            "object_index": 96306,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 93542,
-            "object_index": 93541,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 93542,
             "object_index": 93541,
@@ -78838,41 +78286,6 @@
             "object_index": 96781,
             "retained": 29720,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96782,
-            "object_index": 96781,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96782,
-            "object_index": 96781,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96782,
-            "object_index": 96781,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96782,
-            "object_index": 96781,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 92743,
-            "object_index": 92742,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -78962,41 +78375,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96808,
-            "object_index": 96807,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96808,
-            "object_index": 96807,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96808,
-            "object_index": 96807,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96808,
-            "object_index": 96807,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72853,
-            "object_index": 72852,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72853,
             "object_index": 72852,
@@ -79028,13 +78406,6 @@
             "display_class": "scala.concurrent.stm.ccstm.CCSTM",
             "obj_index_1based": 70517,
             "object_index": 70516,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 96807,
-            "object_index": 96806,
             "retained": 24,
             "shallow": 24
           },
@@ -79094,34 +78465,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96835,
-            "object_index": 96834,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96835,
-            "object_index": 96834,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96835,
-            "object_index": 96834,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96835,
-            "object_index": 96834,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96835,
@@ -79209,20 +78552,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96376,
-            "object_index": 96375,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 93570,
-            "object_index": 93569,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 93570,
             "object_index": 93569,
@@ -79292,41 +78621,6 @@
             "object_index": 96653,
             "retained": 29720,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96654,
-            "object_index": 96653,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96654,
-            "object_index": 96653,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96654,
-            "object_index": 96653,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96654,
-            "object_index": 96653,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 92765,
-            "object_index": 92764,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -79408,20 +78702,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96608,
-            "object_index": 96607,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96608,
-            "object_index": 96607,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 89409,
             "object_index": 89408,
@@ -79483,13 +78763,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96888,
-            "object_index": 96887,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96888,
@@ -79581,27 +78854,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96857,
-            "object_index": 96856,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96857,
-            "object_index": 96856,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96857,
-            "object_index": 96856,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 75888,
             "object_index": 75887,
@@ -79663,20 +78915,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96558,
-            "object_index": 96557,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96558,
-            "object_index": 96557,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96558,
@@ -79760,27 +78998,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96354,
-            "object_index": 96353,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96354,
-            "object_index": 96353,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96354,
-            "object_index": 96353,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 70479,
             "object_index": 70478,
@@ -79853,20 +79070,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96397,
-            "object_index": 96396,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 89392,
-            "object_index": 89391,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 89392,
             "object_index": 89391,
@@ -79928,13 +79131,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96632,
-            "object_index": 96631,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96632,
@@ -80027,34 +79223,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96469,
-            "object_index": 96468,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96469,
-            "object_index": 96468,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96469,
-            "object_index": 96468,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96469,
-            "object_index": 96468,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 89386,
             "object_index": 89385,
@@ -80131,34 +79299,6 @@
             "object_index": 96912,
             "retained": 29704,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96913,
-            "object_index": 96912,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96913,
-            "object_index": 96912,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96913,
-            "object_index": 96912,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74869,
-            "object_index": 74868,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -80245,34 +79385,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96766,
-            "object_index": 96765,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96766,
-            "object_index": 96765,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96766,
-            "object_index": 96765,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96766,
-            "object_index": 96765,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 74833,
             "object_index": 74832,
@@ -80349,34 +79461,6 @@
             "object_index": 96312,
             "retained": 29704,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96313,
-            "object_index": 96312,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96313,
-            "object_index": 96312,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96313,
-            "object_index": 96312,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 75931,
-            "object_index": 75930,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -80463,34 +79547,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96716,
-            "object_index": 96715,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96716,
-            "object_index": 96715,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96716,
-            "object_index": 96715,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96716,
-            "object_index": 96715,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 92737,
             "object_index": 92736,
@@ -80568,34 +79624,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96943,
-            "object_index": 96942,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96943,
-            "object_index": 96942,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96943,
-            "object_index": 96942,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72822,
-            "object_index": 72821,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72822,
             "object_index": 72821,
@@ -80667,20 +79695,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96694,
-            "object_index": 96693,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96694,
-            "object_index": 96693,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96694,
@@ -80778,25 +79792,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96744,
-            "object_index": 96743,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
             "retained": 400,
             "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 72827,
-            "object_index": 72826,
-            "retained": 216,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
@@ -80897,34 +79897,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96440,
-            "object_index": 96439,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96440,
-            "object_index": 96439,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96440,
-            "object_index": 96439,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96440,
-            "object_index": 96439,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 74879,
             "object_index": 74878,
@@ -80994,13 +79966,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96976,
-            "object_index": 96975,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96976,
@@ -81081,20 +80046,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96539,
-            "object_index": 96538,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 93546,
-            "object_index": 93545,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 93546,
             "object_index": 93545,
@@ -81164,34 +80115,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96509,
-            "object_index": 96508,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96509,
-            "object_index": 96508,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96509,
-            "object_index": 96508,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96509,
-            "object_index": 96508,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96509,
@@ -81287,34 +80210,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96613,
-            "object_index": 96612,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96613,
-            "object_index": 96612,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96613,
-            "object_index": 96612,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96613,
-            "object_index": 96612,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 74857,
             "object_index": 74856,
@@ -81383,13 +80278,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96381,
-            "object_index": 96380,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96381,
@@ -81482,34 +80370,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96423,
-            "object_index": 96422,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96423,
-            "object_index": 96422,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96423,
-            "object_index": 96422,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96423,
-            "object_index": 96422,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 89372,
             "object_index": 89371,
@@ -81589,27 +80449,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96579,
-            "object_index": 96578,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96579,
-            "object_index": 96578,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96579,
-            "object_index": 96578,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -81629,13 +80468,6 @@
             "object_index": 96580,
             "retained": 40,
             "shallow": 40
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTM",
-            "obj_index_1based": 70517,
-            "object_index": 70516,
-            "retained": 24,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTM",
@@ -81700,34 +80532,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96475,
-            "object_index": 96474,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96475,
-            "object_index": 96474,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96475,
-            "object_index": 96474,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96475,
-            "object_index": 96474,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96475,
@@ -81818,27 +80622,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96814,
-            "object_index": 96813,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96814,
-            "object_index": 96813,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96814,
-            "object_index": 96813,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72427,
             "object_index": 72426,
@@ -81903,20 +80686,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96840,
-            "object_index": 96839,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96840,
-            "object_index": 96839,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96840,
@@ -81994,41 +80763,6 @@
             "object_index": 97005,
             "retained": 29720,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97006,
-            "object_index": 97005,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97006,
-            "object_index": 97005,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97006,
-            "object_index": 97005,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97006,
-            "object_index": 97005,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74864,
-            "object_index": 74863,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -82120,34 +80854,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96787,
-            "object_index": 96786,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96787,
-            "object_index": 96786,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96787,
-            "object_index": 96786,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96787,
-            "object_index": 96786,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -82223,13 +80929,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96660,
-            "object_index": 96659,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96660,
@@ -82327,34 +81026,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96488,
-            "object_index": 96487,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96488,
-            "object_index": 96487,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96488,
-            "object_index": 96487,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96488,
-            "object_index": 96487,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -82430,13 +81101,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96699,
-            "object_index": 96698,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96699,
@@ -82524,20 +81188,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96721,
-            "object_index": 96720,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 72446,
-            "object_index": 72445,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 72446,
             "object_index": 72445,
@@ -82606,34 +81256,6 @@
             "object_index": 96562,
             "retained": 29704,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96563,
-            "object_index": 96562,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96563,
-            "object_index": 96562,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96563,
-            "object_index": 96562,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 75936,
-            "object_index": 75935,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -82725,48 +81347,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96319,
-            "object_index": 96318,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96319,
-            "object_index": 96318,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96319,
-            "object_index": 96318,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96319,
-            "object_index": 96318,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96319,
-            "object_index": 96318,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96319,
-            "object_index": 96318,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -82786,13 +81366,6 @@
             "object_index": 96320,
             "retained": 40,
             "shallow": 40
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 97391,
-            "object_index": 97390,
-            "retained": 40,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
@@ -82862,27 +81435,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96445,
-            "object_index": 96444,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96445,
-            "object_index": 96444,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96445,
-            "object_index": 96444,
-            "retained": 29704,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96445,
@@ -82967,27 +81519,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97052,
-            "object_index": 97051,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97052,
-            "object_index": 97051,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97052,
-            "object_index": 97051,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72802,
             "object_index": 72801,
@@ -83057,34 +81588,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97023,
-            "object_index": 97022,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97023,
-            "object_index": 97022,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97023,
-            "object_index": 97022,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97023,
-            "object_index": 97022,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97023,
@@ -83171,41 +81674,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96333,
-            "object_index": 96332,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96333,
-            "object_index": 96332,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96333,
-            "object_index": 96332,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96333,
-            "object_index": 96332,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 89427,
-            "object_index": 89426,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 89427,
             "object_index": 89426,
@@ -83274,13 +81742,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96638,
-            "object_index": 96637,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96638,
@@ -83393,34 +81854,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96618,
-            "object_index": 96617,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96618,
-            "object_index": 96617,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96618,
-            "object_index": 96617,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96618,
-            "object_index": 96617,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
@@ -83431,41 +81864,6 @@
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 74873,
             "object_index": 74872,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74873,
-            "object_index": 74872,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74873,
-            "object_index": 74872,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 89425,
-            "object_index": 89424,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 89425,
-            "object_index": 89424,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 89425,
-            "object_index": 89424,
             "retained": 112,
             "shallow": 112
           },
@@ -83505,23 +81903,16 @@
             "shallow": 24
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 98015,
-            "object_index": 98014,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 98015,
-            "object_index": 98014,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
             "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0",
             "obj_index_1based": 89424,
             "object_index": 89423,
+            "retained": 16,
+            "shallow": 16
+          },
+          {
+            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210",
+            "obj_index_1based": 96621,
+            "object_index": 96620,
             "retained": 16,
             "shallow": 16
           }
@@ -83560,34 +81951,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96771,
-            "object_index": 96770,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96771,
-            "object_index": 96770,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96771,
-            "object_index": 96770,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96771,
-            "object_index": 96770,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96771,
@@ -83675,27 +82038,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96862,
-            "object_index": 96861,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96862,
-            "object_index": 96861,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96862,
-            "object_index": 96861,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -83715,13 +82057,6 @@
             "object_index": 96863,
             "retained": 40,
             "shallow": 40
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTM",
-            "obj_index_1based": 70517,
-            "object_index": 70516,
-            "retained": 24,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTM",
@@ -83789,34 +82124,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97061,
-            "object_index": 97060,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97061,
-            "object_index": 97060,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97061,
-            "object_index": 97060,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97061,
-            "object_index": 97060,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97061,
@@ -83904,20 +82211,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96584,
-            "object_index": 96583,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 89396,
-            "object_index": 89395,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 89396,
             "object_index": 89395,
@@ -83987,34 +82280,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96568,
-            "object_index": 96567,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96568,
-            "object_index": 96567,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96568,
-            "object_index": 96567,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96568,
-            "object_index": 96567,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96568,
@@ -84102,20 +82367,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96450,
-            "object_index": 96449,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96450,
-            "object_index": 96449,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 70458,
             "object_index": 70457,
@@ -84184,34 +82435,6 @@
             "object_index": 97099,
             "retained": 29704,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97100,
-            "object_index": 97099,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97100,
-            "object_index": 97099,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97100,
-            "object_index": 97099,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 89376,
-            "object_index": 89375,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -84310,25 +82533,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96776,
-            "object_index": 96775,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
             "retained": 400,
             "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 75941,
-            "object_index": 75940,
-            "retained": 216,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
@@ -84422,34 +82631,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97131,
-            "object_index": 97130,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97131,
-            "object_index": 97130,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97131,
-            "object_index": 97130,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72451,
-            "object_index": 72450,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72451,
             "object_index": 72450,
@@ -84529,20 +82710,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96750,
-            "object_index": 96749,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96750,
-            "object_index": 96749,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 75922,
             "object_index": 75921,
@@ -84611,34 +82778,6 @@
             "object_index": 96358,
             "retained": 29704,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96359,
-            "object_index": 96358,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96359,
-            "object_index": 96358,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96359,
-            "object_index": 96358,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 89404,
-            "object_index": 89403,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -84728,41 +82867,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96893,
-            "object_index": 96892,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96893,
-            "object_index": 96892,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96893,
-            "object_index": 96892,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96893,
-            "object_index": 96892,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74849,
-            "object_index": 74848,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 74849,
             "object_index": 74848,
@@ -84789,13 +82893,6 @@
             "object_index": 96894,
             "retained": 40,
             "shallow": 40
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 98834,
-            "object_index": 98833,
-            "retained": 40,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
@@ -84858,27 +82955,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97086,
-            "object_index": 97085,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97086,
-            "object_index": 97085,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97086,
-            "object_index": 97085,
-            "retained": 29704,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97086,
@@ -84966,27 +83042,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97028,
-            "object_index": 97027,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97028,
-            "object_index": 97027,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97028,
-            "object_index": 97027,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 74807,
             "object_index": 74806,
@@ -85050,27 +83105,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96544,
-            "object_index": 96543,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96544,
-            "object_index": 96543,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96544,
-            "object_index": 96543,
-            "retained": 29704,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96544,
@@ -85183,34 +83217,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96515,
-            "object_index": 96514,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96515,
-            "object_index": 96514,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96515,
-            "object_index": 96514,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96515,
-            "object_index": 96514,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
@@ -85221,41 +83227,6 @@
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 74814,
             "object_index": 74813,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74814,
-            "object_index": 74813,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74814,
-            "object_index": 74813,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74847,
-            "object_index": 74846,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74847,
-            "object_index": 74846,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74847,
-            "object_index": 74846,
             "retained": 112,
             "shallow": 112
           },
@@ -85295,23 +83266,16 @@
             "shallow": 24
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 96514,
-            "object_index": 96513,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 96514,
-            "object_index": 96513,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
             "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0",
             "obj_index_1based": 74846,
             "object_index": 74845,
+            "retained": 16,
+            "shallow": 16
+          },
+          {
+            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210",
+            "obj_index_1based": 96518,
+            "object_index": 96517,
             "retained": 16,
             "shallow": 16
           }
@@ -85350,41 +83314,6 @@
             "object_index": 97179,
             "retained": 29720,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97180,
-            "object_index": 97179,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97180,
-            "object_index": 97179,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97180,
-            "object_index": 97179,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97180,
-            "object_index": 97179,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72454,
-            "object_index": 72453,
-            "retained": 168,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -85472,41 +83401,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97164,
-            "object_index": 97163,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97164,
-            "object_index": 97163,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97164,
-            "object_index": 97163,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97164,
-            "object_index": 97163,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97164,
-            "object_index": 97163,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 70467,
             "object_index": 70466,
@@ -85524,13 +83418,6 @@
             "display_class": "scala.concurrent.stm.ccstm.CCSTM",
             "obj_index_1based": 70517,
             "object_index": 70516,
-            "retained": 24,
-            "shallow": 24
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 98460,
-            "object_index": 98459,
             "retained": 24,
             "shallow": 24
           },
@@ -85597,34 +83484,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97012,
-            "object_index": 97011,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97012,
-            "object_index": 97011,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97012,
-            "object_index": 97011,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97012,
-            "object_index": 97011,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97012,
@@ -85708,34 +83567,6 @@
             "object_index": 97203,
             "retained": 29704,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97204,
-            "object_index": 97203,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97204,
-            "object_index": 97203,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97204,
-            "object_index": 97203,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72482,
-            "object_index": 72481,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -85825,41 +83656,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96429,
-            "object_index": 96428,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96429,
-            "object_index": 96428,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96429,
-            "object_index": 96428,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96429,
-            "object_index": 96428,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 70473,
-            "object_index": 70472,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 70473,
             "object_index": 70472,
@@ -85886,13 +83682,6 @@
             "object_index": 96430,
             "retained": 40,
             "shallow": 40
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 98425,
-            "object_index": 98424,
-            "retained": 40,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
@@ -85957,34 +83746,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96282,
-            "object_index": 96281,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96282,
-            "object_index": 96281,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96282,
-            "object_index": 96281,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96282,
-            "object_index": 96281,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96282,
@@ -86072,27 +83833,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96982,
-            "object_index": 96981,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96982,
-            "object_index": 96981,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96982,
-            "object_index": 96981,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -86112,13 +83852,6 @@
             "object_index": 96983,
             "retained": 40,
             "shallow": 40
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTM",
-            "obj_index_1based": 70517,
-            "object_index": 70516,
-            "retained": 24,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTM",
@@ -86187,48 +83920,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96338,
-            "object_index": 96337,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96338,
-            "object_index": 96337,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96338,
-            "object_index": 96337,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96338,
-            "object_index": 96337,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96338,
-            "object_index": 96337,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96338,
-            "object_index": 96337,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96338,
@@ -86313,41 +84004,6 @@
             "object_index": 96402,
             "retained": 29720,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96403,
-            "object_index": 96402,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96403,
-            "object_index": 96402,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96403,
-            "object_index": 96402,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96403,
-            "object_index": 96402,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72419,
-            "object_index": 72418,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -86446,25 +84102,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97220,
-            "object_index": 97219,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
             "retained": 400,
             "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 75915,
-            "object_index": 75914,
-            "retained": 216,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
@@ -86559,27 +84201,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96643,
-            "object_index": 96642,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 89415,
-            "object_index": 89414,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 89415,
-            "object_index": 89414,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 89415,
             "object_index": 89414,
@@ -86658,34 +84279,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97034,
-            "object_index": 97033,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97034,
-            "object_index": 97033,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97034,
-            "object_index": 97033,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97034,
-            "object_index": 97033,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 70464,
             "object_index": 70463,
@@ -86698,13 +84291,6 @@
             "object_index": 97035,
             "retained": 40,
             "shallow": 40
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 99054,
-            "object_index": 99053,
-            "retained": 40,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
@@ -86768,13 +84354,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96493,
-            "object_index": 96492,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96493,
@@ -86872,27 +84451,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96867,
-            "object_index": 96866,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96867,
-            "object_index": 96866,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96867,
-            "object_index": 96866,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72436,
             "object_index": 72435,
@@ -86957,20 +84515,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96919,
-            "object_index": 96918,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96919,
-            "object_index": 96918,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96919,
@@ -87053,34 +84597,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96455,
-            "object_index": 96454,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96455,
-            "object_index": 96454,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96455,
-            "object_index": 96454,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96455,
-            "object_index": 96454,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96455,
@@ -87192,25 +84708,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96364,
-            "object_index": 96363,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
             "retained": 400,
             "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 74819,
-            "object_index": 74818,
-            "retained": 216,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
@@ -87311,34 +84813,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96344,
-            "object_index": 96343,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96344,
-            "object_index": 96343,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96344,
-            "object_index": 96343,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96344,
-            "object_index": 96343,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72465,
             "object_index": 72464,
@@ -87407,13 +84881,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96521,
-            "object_index": 96520,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96521,
@@ -87501,20 +84968,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96386,
-            "object_index": 96385,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 93566,
-            "object_index": 93565,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 93566,
             "object_index": 93565,
@@ -87582,27 +85035,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97277,
-            "object_index": 97276,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97277,
-            "object_index": 97276,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97277,
-            "object_index": 97276,
-            "retained": 29704,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97277,
@@ -87700,25 +85132,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96589,
-            "object_index": 96588,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
             "retained": 400,
             "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 70486,
-            "object_index": 70485,
-            "retained": 216,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
@@ -87831,25 +85249,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97304,
-            "object_index": 97303,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
             "retained": 400,
             "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 89381,
-            "object_index": 89380,
-            "retained": 216,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
@@ -87951,39 +85355,11 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97169,
-            "object_index": 97168,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97169,
-            "object_index": 97168,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.WakeupManager",
             "obj_index_1based": 89847,
             "object_index": 89846,
             "retained": 8888,
             "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.WakeupManager",
-            "obj_index_1based": 89847,
-            "object_index": 89846,
-            "retained": 8888,
-            "shallow": 32
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72809,
-            "object_index": 72808,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -88080,34 +85456,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97137,
-            "object_index": 97136,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97137,
-            "object_index": 97136,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97137,
-            "object_index": 97136,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97137,
-            "object_index": 97136,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72467,
             "object_index": 72466,
@@ -88176,13 +85524,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96845,
-            "object_index": 96844,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96845,
@@ -88270,20 +85611,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97106,
-            "object_index": 97105,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97106,
-            "object_index": 97105,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72476,
             "object_index": 72475,
@@ -88345,13 +85672,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97397,
-            "object_index": 97396,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97397,
@@ -88446,20 +85766,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97339,
-            "object_index": 97338,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97339,
-            "object_index": 97338,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 92747,
             "object_index": 92746,
@@ -88532,27 +85838,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97404,
-            "object_index": 97403,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97404,
-            "object_index": 97403,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97404,
-            "object_index": 97403,
-            "retained": 29720,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97404,
@@ -88636,27 +85921,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96949,
-            "object_index": 96948,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96949,
-            "object_index": 96948,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96949,
-            "object_index": 96948,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 92759,
             "object_index": 92758,
@@ -88729,20 +85993,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96726,
-            "object_index": 96725,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.RetrySet",
-            "obj_index_1based": 74841,
-            "object_index": 74840,
-            "retained": 216,
-            "shallow": 24
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.RetrySet",
             "obj_index_1based": 74841,
             "object_index": 74840,
@@ -88812,41 +86062,6 @@
             "object_index": 96754,
             "retained": 29720,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96755,
-            "object_index": 96754,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96755,
-            "object_index": 96754,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96755,
-            "object_index": 96754,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96755,
-            "object_index": 96754,
-            "retained": 29720,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 93573,
-            "object_index": 93572,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -88938,34 +86153,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96899,
-            "object_index": 96898,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96899,
-            "object_index": 96898,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96899,
-            "object_index": 96898,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96899,
-            "object_index": 96898,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -89041,13 +86228,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97438,
-            "object_index": 97437,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97438,
@@ -89144,34 +86324,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97462,
-            "object_index": 97461,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97462,
-            "object_index": 97461,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97462,
-            "object_index": 97461,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97462,
-            "object_index": 97461,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnSlotManager",
             "obj_index_1based": 89972,
             "object_index": 89971,
@@ -89186,25 +86338,11 @@
             "shallow": 112
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72832,
-            "object_index": 72831,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.CCSTM$",
             "obj_index_1based": 89343,
             "object_index": 89342,
             "retained": 96,
             "shallow": 72
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 97439,
-            "object_index": 97438,
-            "retained": 40,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
@@ -89274,27 +86412,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97210,
-            "object_index": 97209,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97210,
-            "object_index": 97209,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97210,
-            "object_index": 97209,
-            "retained": 29704,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97210,
@@ -89400,34 +86517,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96793,
-            "object_index": 96792,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96793,
-            "object_index": 96792,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96793,
-            "object_index": 96792,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96793,
-            "object_index": 96792,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "jdk.internal.reflect.DirectMethodHandleAccessor",
             "obj_index_1based": 89344,
             "object_index": 89343,
@@ -89438,41 +86527,6 @@
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72794,
             "object_index": 72793,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72794,
-            "object_index": 72793,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72794,
-            "object_index": 72793,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72794,
-            "object_index": 72793,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 92728,
-            "object_index": 92727,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 92728,
-            "object_index": 92727,
             "retained": 112,
             "shallow": 112
           },
@@ -89489,20 +86543,6 @@
             "object_index": 89342,
             "retained": 96,
             "shallow": 72
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 96792,
-            "object_index": 96791,
-            "retained": 40,
-            "shallow": 24
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
-            "obj_index_1based": 96792,
-            "object_index": 96791,
-            "retained": 40,
-            "shallow": 24
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.CCSTMRefs$GenericRef",
@@ -89529,6 +86569,13 @@
             "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b7be0",
             "obj_index_1based": 72793,
             "object_index": 72792,
+            "retained": 16,
+            "shallow": 16
+          },
+          {
+            "display_class": "org.renaissance.scala.stm.RealityShowPhilosophers$PhilosopherThread$$Lambda+0x00007e41c01b5210",
+            "obj_index_1based": 96796,
+            "object_index": 96795,
             "retained": 16,
             "shallow": 16
           }
@@ -89559,13 +86606,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96925,
-            "object_index": 96924,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 96925,
@@ -89655,34 +86695,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97531,
-            "object_index": 97530,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97531,
-            "object_index": 97530,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97531,
-            "object_index": 97530,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97531,
-            "object_index": 97530,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97531,
@@ -89782,34 +86794,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96872,
-            "object_index": 96871,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96872,
-            "object_index": 96871,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96872,
-            "object_index": 96871,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96872,
-            "object_index": 96871,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72856,
             "object_index": 72855,
@@ -89885,34 +86869,6 @@
             "object_index": 96850,
             "retained": 29704,
             "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96851,
-            "object_index": 96850,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96851,
-            "object_index": 96850,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96851,
-            "object_index": 96850,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 74854,
-            "object_index": 74853,
-            "retained": 112,
-            "shallow": 112
           },
           {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
@@ -90002,34 +86958,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97547,
-            "object_index": 97546,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97547,
-            "object_index": 97546,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97547,
-            "object_index": 97546,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97547,
-            "object_index": 97546,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72416,
             "object_index": 72415,
@@ -90107,34 +87035,6 @@
             "shallow": 144
           },
           {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96705,
-            "object_index": 96704,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96705,
-            "object_index": 96704,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 96705,
-            "object_index": 96704,
-            "retained": 29704,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
-            "obj_index_1based": 72850,
-            "object_index": 72849,
-            "retained": 112,
-            "shallow": 112
-          },
-          {
             "display_class": "scala.concurrent.stm.ccstm.TxnLevelImpl",
             "obj_index_1based": 72850,
             "object_index": 72849,
@@ -90210,27 +87110,6 @@
         ],
         "is_daemon": false,
         "local_objects": [
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97584,
-            "object_index": 97583,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97584,
-            "object_index": 97583,
-            "retained": 29688,
-            "shallow": 144
-          },
-          {
-            "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
-            "obj_index_1based": 97584,
-            "object_index": 97583,
-            "retained": 29688,
-            "shallow": 144
-          },
           {
             "display_class": "scala.concurrent.stm.ccstm.InTxnImpl",
             "obj_index_1based": 97584,
@@ -93305,7 +90184,7 @@
     {
       "anchor": "collections",
       "anchor_label": "Collections",
-      "detail": "5,542 of 6,393 tracked collections (86.7%) are empty (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty.",
+      "detail": "5,542 of 6,393 tracked collections (86.7%) are empty, using 345.5 KB (2.9% of the heap) in the empty wrapper objects alone (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty.",
       "id": "empty-collection-cemetery",
       "severity": "info",
       "title": "Empty-Collection Cemetery"

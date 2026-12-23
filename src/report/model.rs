@@ -1407,6 +1407,12 @@ pub struct CollectionsBySize {
     /// here instead. `#[serde(default)]` keeps older JSON loadable.
     #[serde(default)]
     pub singleton_sentinels: u64,
+    /// Total shallow bytes of the `empty_count` empty collections (the wrapper
+    /// objects alone; sentinels excluded). Lets the empty-collection signal
+    /// state its cost as a share of the heap. `#[serde(default)]` keeps older
+    /// JSON loadable.
+    #[serde(default)]
+    pub empty_shallow: u64,
     pub buckets: Vec<SizeHistogramBucket>,
 }
 

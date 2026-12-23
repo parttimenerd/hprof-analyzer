@@ -1571,3 +1571,33 @@ pub fn build_thread_as_transiter_no_triple_fire(b: &mut HeapBuilder) {
         b.thread_root(thread_obj);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Scenario 45: costly empty collections ("Swiss cheese" catalog)
+// ---------------------------------------------------------------------------
+
+/// A static catalog of `products` products, each eagerly holding two empty,
+/// never-used `HashMap`s (size 0, no table) — the talk's Swiss-cheese demo.
+/// The empty wrappers alone are most of the heap, so `empty-collection-cemetery`
+/// must escalate to Warning and state the heap share.
+pub fn build_costly_empty_collections(b: &mut HeapBuilder, products: usize) {
+    let map_class = b.class("java/util/HashMap", &[("size", T_INT), ("table", T_OBJECT)]);
+    let product_class = b.class(
+        "scenarios/Product",
+        &[("translations", T_OBJECT), ("attributes", T_OBJECT)],
+    );
+    let mut ids = Vec::with_capacity(products);
+    for _ in 0..products {
+        let mut pdata = Vec::new();
+        for _ in 0..2 {
+            let mut mdata = Vec::new();
+            int_field(&mut mdata, 0); // size = 0
+            obj_field(&mut mdata, 0); // table = null (never populated)
+            let m = b.instance(map_class, &mdata);
+            obj_field(&mut pdata, m);
+        }
+        ids.push(b.instance(product_class, &pdata));
+    }
+    let catalog = b.obj_array(product_class, &ids);
+    b.class_with_static_root("scenarios/Catalog", "PRODUCTS", catalog, &[]);
+}

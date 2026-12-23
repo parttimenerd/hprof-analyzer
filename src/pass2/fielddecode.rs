@@ -2475,6 +2475,8 @@ where
 struct SizeHistAcc {
     tracked: u64,
     empty: u64,
+    /// Shallow bytes of the plain (non-sentinel) empties.
+    empty_shallow: u64,
     /// Empty collections whose class is a recognized singleton sentinel.
     sentinel_empty: u64,
     /// upper_len → (objects, shallow).
@@ -2489,6 +2491,7 @@ impl SizeHistAcc {
                 self.sentinel_empty += 1;
             } else {
                 self.empty += 1;
+                self.empty_shallow += shallow;
             }
             return;
         }
@@ -2511,6 +2514,7 @@ impl SizeHistAcc {
             tracked: self.tracked,
             empty_count: self.empty,
             singleton_sentinels: self.sentinel_empty,
+            empty_shallow: self.empty_shallow,
             buckets,
         }
     }

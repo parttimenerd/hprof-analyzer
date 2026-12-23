@@ -764,6 +764,7 @@
           "default": {
             "buckets": [],
             "empty_count": 0,
+            "empty_shallow": 0,
             "singleton_sentinels": 0,
             "tracked": 0
           }
@@ -816,6 +817,13 @@
           "type": "array"
         },
         "empty_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "empty_shallow": {
+          "default": 0,
+          "description": "Total shallow bytes of the `empty_count` empty collections (the wrapper\nobjects alone; sentinels excluded). Lets the empty-collection signal\nstate its cost as a share of the heap. `#[serde(default)]` keeps older\nJSON loadable.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -5180,6 +5188,7 @@
         "collections_by_size": {
           "buckets": [],
           "empty_count": 0,
+          "empty_shallow": 0,
           "singleton_sentinels": 0,
           "tracked": 0
         },

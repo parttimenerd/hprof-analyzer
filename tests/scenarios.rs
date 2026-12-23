@@ -1197,6 +1197,39 @@ fn build_oversized_sub_record() -> Vec<u8> {
     bytes
 }
 
+// ---------------------------------------------------------------------------
+// Scenario 45: costly empty collections escalate to Warning with a heap share
+// ---------------------------------------------------------------------------
+
+fn build_costly_empty_collections() -> Vec<u8> {
+    let mut b = HeapBuilder::new();
+    heap_builder::build_costly_empty_collections(&mut b, 200_000);
+    b.build()
+}
+
+fn check_costly_empty_collections(report: &Report) {
+    // Before the fix this signal was always Info and said nothing about bytes,
+    // so on the talk's Swiss-cheese dump it sat below unrelated warnings even
+    // though the empty wrappers were a quarter of the heap.
+    assert_signal_severity(
+        report,
+        "empty-collection-cemetery",
+        hprof_analyzer::report::TriageSeverity::Warning,
+    );
+    let sig = report
+        .triage
+        .iter()
+        .find(|s| s.id == "empty-collection-cemetery")
+        .unwrap();
+    assert!(
+        sig.detail
+            .contains("of the heap) in the empty wrapper objects alone"),
+        "detail must state the heap share: {}",
+        sig.detail
+    );
+    assert!(report.collections.collections_by_size.empty_shallow > 0);
+}
+
 fn default_opts() -> AnalyzeOptions {
     AnalyzeOptions::default()
 }
@@ -1547,6 +1580,12 @@ const SCENARIOS: &[Scenario] = &[
         build: build_oversized_sub_record,
         check: |_r: &Report| {},
     },
+    Scenario {
+        name: "costly_empty_collections",
+        opts: default_opts,
+        build: build_costly_empty_collections,
+        check: check_costly_empty_collections,
+    },
 ];
 
 #[test]
@@ -1874,6 +1913,11 @@ fn scenario_oversized_sub_record() {
     run_scenario(&SCENARIOS[43]);
 }
 
+#[test]
+fn scenario_costly_empty_collections() {
+    run_scenario(&SCENARIOS[44]);
+}
+
 /// Sanity check that the table and the explicit `#[test]` fns stay in sync
 /// (every table row has a dedicated test above) — catches "added a row,
 /// forgot the #[test]" at compile-adjacent time rather than silently never
@@ -1882,7 +1926,7 @@ fn scenario_oversized_sub_record() {
 fn all_scenarios_have_a_dedicated_test() {
     assert_eq!(
         SCENARIOS.len(),
-        44,
+        45,
         "update this test when adding scenarios"
     );
 }

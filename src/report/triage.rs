@@ -153,6 +153,12 @@ const COLLISION_MIN_PCT: f64 = 5.0;
 const EMPTY_COLL_SHARE_PCT: f64 = 60.0;
 /// Absolute empty-collection count floor.
 const EMPTY_COLL_FLOOR: u64 = 500_000;
+/// Share of the heap held by the empty wrappers alone above which the
+/// empty-collection signal is a Warning instead of Info: at that point the
+/// "empty" collections are a top memory consumer, not background noise.
+const EMPTY_COLL_WARN_HEAP_PCT: f64 = 15.0;
+/// Absolute floor for that escalation, so tiny heaps don't escalate.
+const EMPTY_COLL_WARN_FLOOR: u64 = 8 * 1024 * 1024;
 /// Single primitive array shallow bytes as share of heap.
 const OVERSIZED_PRIM_ARRAY_PCT: f64 = 5.0;
 /// Absolute floor for the oversized-primitive-array rule.
@@ -2824,12 +2830,31 @@ impl Rule for EmptyCollectionCemetery {
         } else {
             String::new()
         };
+        // Cost of the empty wrappers themselves (shallow; their backing arrays,
+        // if any, are not counted). When they are a large share of the heap
+        // they are a top consumer and must not sit below unrelated warnings.
+        let heap_pct = pct_of(cbs.empty_shallow, r.overview.total_shallow);
+        let costly =
+            cbs.empty_shallow >= EMPTY_COLL_WARN_FLOOR && heap_pct >= EMPTY_COLL_WARN_HEAP_PCT;
+        let cost_clause = if cbs.empty_shallow > 0 {
+            format!(
+                ", using {} ({:.1}% of the heap) in the empty wrapper objects alone",
+                format_bytes(cbs.empty_shallow),
+                heap_pct,
+            )
+        } else {
+            String::new()
+        };
         Some(signal(
             "empty-collection-cemetery",
-            TriageSeverity::Info,
+            if costly {
+                TriageSeverity::Warning
+            } else {
+                TriageSeverity::Info
+            },
             "Empty-Collection Cemetery",
             format!(
-                "{} of {} tracked collections ({:.1}%) are empty{} — \
+                "{} of {} tracked collections ({:.1}%) are empty{}{} — \
                  pre-allocated but never populated containers waste object-header \
                  overhead at scale. Check whether these containers are genuinely \
                  never used: allocate on first insert (lazy init) rather than \
@@ -2837,6 +2862,7 @@ impl Rule for EmptyCollectionCemetery {
                 fmt_count(cbs.empty_count),
                 fmt_count(cbs.tracked),
                 share_pct,
+                cost_clause,
                 sentinel_clause,
             ),
             Some(("collections", "Collections")),
@@ -6356,6 +6382,7 @@ mod tests {
             tracked: 1_000,
             empty_count: 800, // 80% — fires
             singleton_sentinels: 0,
+            empty_shallow: 0,
             buckets: vec![],
         };
         assert!(EmptyCollectionCemetery.eval(&r).is_some());
@@ -6372,6 +6399,7 @@ mod tests {
             tracked: 2_000_000,
             empty_count: 600_000, // only 30% but > 500k floor
             singleton_sentinels: 0,
+            empty_shallow: 0,
             buckets: vec![],
         };
         assert!(EmptyCollectionCemetery.eval(&r).is_some());
@@ -6389,6 +6417,7 @@ mod tests {
             tracked: 100,
             empty_count: 0,
             singleton_sentinels: 80,
+            empty_shallow: 0,
             buckets: vec![],
         };
         assert!(
@@ -6416,6 +6445,7 @@ mod tests {
             tracked: 100,
             empty_count: 50,
             singleton_sentinels: 20,
+            empty_shallow: 0,
             buckets: vec![],
         };
         assert_eq!(
