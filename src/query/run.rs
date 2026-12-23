@@ -4264,6 +4264,9 @@ pub struct ReplCache {
     pub string_values_memo: std::sync::OnceLock<std::collections::HashMap<u32, String>>,
 }
 
+/// String dense index → `(owner_class, field_label)` referrers.
+pub type StringReferrers = std::collections::HashMap<u32, Vec<(String, String)>>;
+
 /// Coverage numbers of `ReplCache::scan_strings_in_batches`.
 #[derive(Debug, Clone, Copy)]
 pub struct StringScanStats {
@@ -4485,10 +4488,7 @@ impl ReplCache {
         &self,
         batch_size: usize,
         progress: &mut dyn FnMut(&str),
-        on_batch: &mut dyn FnMut(
-            &std::collections::HashMap<u32, String>,
-            &std::collections::HashMap<u32, Vec<(String, String)>>,
-        ),
+        on_batch: &mut dyn FnMut(&std::collections::HashMap<u32, String>, &StringReferrers),
     ) -> std::io::Result<StringScanStats> {
         let batch_size = batch_size.max(1);
         progress("collecting Strings");
@@ -4715,7 +4715,7 @@ impl ReplCache {
             !wrapper_rows.is_empty()
                 && addr
                     .and_then(|a| id_map.index_of(a))
-                    .and_then(|d| self.class_idx.get(d as usize))
+                    .and_then(|d| self.class_idx.get(d))
                     .is_some_and(|r| wrapper_rows.contains(r))
         };
         let mut wrapper_str: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();

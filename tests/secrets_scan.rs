@@ -214,7 +214,10 @@ fn personal_data_is_grouped_and_attributed_to_the_holder() {
             .find(|f| f.value == value)
             .unwrap_or_else(|| panic!("{cat} {value} missing: {findings:?}"));
         assert_eq!(f.category, cat);
-        assert_eq!(f.locations, [("shop.Customer".to_string(), field.to_string())]);
+        assert_eq!(
+            f.locations,
+            [("shop.Customer".to_string(), field.to_string())]
+        );
     }
     assert_eq!(pii.len(), 3, "look-alikes must not be reported: {pii:?}");
 }
