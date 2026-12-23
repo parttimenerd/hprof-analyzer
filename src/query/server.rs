@@ -96,6 +96,8 @@ pub fn run_query_json(
         (q, plan)
     };
     let default_name = crate::query::viz::default_view_name(&q);
+    // Kept for the INSTANCEOF-on-an-interface warning below (`q` moves into the run).
+    let instanceof_q = crate::query::run::has_instanceof_target(&q).then(|| q.clone());
 
     // When the full analysis pipeline is available (!reachable_only) and the
     // query needs cross-phase data (retained sizes, dominators, edges, gc-roots,
@@ -206,6 +208,25 @@ pub fn run_query_json(
         viz: None,
         elapsed_ms: None,
     });
+    // Empty result of an INSTANCEOF whose target looks like an interface: warn
+    // (HPROF records no interfaces). Needs the class table, i.e. the warm cache.
+    if let Some(iq) = &instanceof_q {
+        if crate::query::run::result_is_effectively_empty(&result)
+            && result.error.is_none()
+            && result.note.is_none()
+        {
+            if cache.is_none() {
+                if let Ok(c) =
+                    ReplCache::build(&crate::source::HprofSource::from(path), reachable_only)
+                {
+                    *cache = Some(c);
+                }
+            }
+            if let Some(c) = cache.as_ref() {
+                result.note = crate::query::run::interface_instanceof_note(&c.p1, iq);
+            }
+        }
+    }
     // Fold a malformed-directive warning into the note (mirrors run_one).
     if let Some(w) = warning {
         result.note = Some(match result.note.take() {

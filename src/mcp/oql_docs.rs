@@ -37,7 +37,7 @@ SELECT <columns> FROM <class> [alias] [WHERE <cond>]
 |---------|---------|
 | `java.lang.String` | Exact class name |
 | `java.lang.String*` | Glob (prefix match — matches the class itself plus subclasses and inner classes like `String$Entry`) |
-| `INSTANCEOF java.lang.Object` | Class + all subclasses (Java instanceof) |
+| `INSTANCEOF java.lang.Object` | Class + all subclasses (superclass chain only: interfaces do NOT match, see below) |
 | `byte[]`, `int[]`, `char[]` | Primitive arrays |
 | `java.lang.Object[]` | Object arrays |
 
@@ -393,7 +393,9 @@ SELECT s[0:4] FROM byte[] s WHERE s.@length >= 4 LIMIT 5
 |--------|---------|
 | `FROM java.lang.String` | Exact class match |
 | `FROM java.lang.String*` | Glob: matches String, StringBuilder, StringBuffer, … |
-| `FROM INSTANCEOF java.util.List` | Includes ArrayList, LinkedList, and all List implementations |
+| `FROM INSTANCEOF java.util.AbstractList` | Includes ArrayList, LinkedList, and every other subclass |
+
+**INSTANCEOF and interfaces:** HPROF heap dumps record each class's superclass but NOT the interfaces it implements, so `INSTANCEOF` matches a class and its subclasses only. `INSTANCEOF java.util.List`, `java.util.Map`, `java.lang.CharSequence` or `java.io.Serializable` (interfaces) match nothing; Eclipse MAT has the same limitation. A query that comes back empty because of this carries a note saying so. Use an abstract base class (`java.util.AbstractList`, `java.util.AbstractMap`, `java.util.AbstractCollection`), a concrete class, or a name regex (`FROM "java\\.util\\..*Map"`).
 "#;
 
 // ── Examples ──────────────────────────────────────────────────────────────────

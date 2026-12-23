@@ -732,15 +732,22 @@ pub fn run_oql(
 
     let mut out_json = serde_json::json!(out);
     if let Some(first) = out_json.as_array_mut().and_then(|a| a.get_mut(0)) {
-        let is_empty_ok = first
-            .get("row_count")
-            .and_then(|v| v.as_u64())
-            .is_some_and(|n| n == 0)
+        let is_empty_ok = crate::query::run::json_result_is_effectively_empty(first)
             && first.get("error").is_none();
         if is_empty_ok {
             if let Some(missing) = missing_exact_from_class_name(&resolved, &sess.class_names) {
                 first["error"] =
                     serde_json::json!(format!("class `{missing}` not present in dump"));
+            } else if first.get("note").is_none() {
+                // INSTANCEOF an interface: HPROF records no interfaces, so the
+                // empty result is not "no matches" — say so.
+                if let Ok(q) = crate::query::parse::parse_or_report(&resolved) {
+                    if let Ok(Some(crate::mcp::EmptyResultDiag::InterfaceInstanceof(note))) =
+                        crate::mcp::empty_result_diagnostic(&sess.dump_path, &q)
+                    {
+                        first["note"] = serde_json::json!(note);
+                    }
+                }
             }
         }
     }
@@ -782,6 +789,16 @@ pub fn explain(sess: &CachedSession, oql: &str) -> Result<serde_json::Value, Hea
         .map(|nq| nq.oql.to_string())
         .unwrap_or_else(|| oql.to_string());
 
+    let (_query, plan) = parse_and_plan(sess, &resolved)?;
+    Ok(serde_json::json!({ "ok": true, "plan": plan.explain() }))
+}
+
+/// Parse, plan and optimize `oql`, mapping failures to [`HeapOpsError::BadQuery`]
+/// with plain-text messages and 1-based line/column positions.
+fn parse_and_plan(
+    sess: &CachedSession,
+    oql: &str,
+) -> Result<(crate::query::ast::Query, crate::query::plan::QueryPlan), HeapOpsError> {
     let parse_ctx = crate::query::parse::ParseContext {
         class_names: &sess.class_names,
     };
@@ -831,22 +848,12 @@ pub fn explain(sess: &CachedSession, oql: &str) -> Result<serde_json::Value, Hea
         &query,
         &crate::query::optimize::SchemaStats::default(),
     );
-    Ok(serde_json::json!({ "ok": true, "plan": plan.explain() }))
+    Ok((query, plan))
 }
 
 /// Browse the dominator tree.  Omit `index` to start at the virtual GC root.
 pub fn browse(
     sess: &CachedSession,
-    let (_query, plan) = parse_and_plan(sess, &resolved)?;
-    Ok(serde_json::json!({ "ok": true, "plan": plan.explain() }))
-}
-
-/// Parse, plan and optimize `oql`, mapping failures to [`HeapOpsError::BadQuery`]
-/// with plain-text messages and 1-based line/column positions.
-fn parse_and_plan(
-    sess: &CachedSession,
-    oql: &str,
-) -> Result<(crate::query::ast::Query, crate::query::plan::QueryPlan), HeapOpsError> {
     index: Option<u64>,
     depth: u8,
     width: usize,

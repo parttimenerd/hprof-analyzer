@@ -217,7 +217,7 @@ A `WITH <name> AS (<select>) [, …]` clause may precede the first `SELECT`
 |------|---------|
 | `FROM java.lang.String` | exact class name |
 | `FROM OBJECTS java.lang.String` | identical to the above (`OBJECTS` is an optional MAT no-op keyword) |
-| `FROM INSTANCEOF java.lang.Object` | the class and all subclasses |
+| `FROM INSTANCEOF java.lang.Object` | the class and all subclasses (superclass chain only; see below) |
 | `FROM java.util.zip.ZipFile*` | prefix glob: the class itself plus subclasses and `$`-joined inner classes (`ZipFile$Source`) |
 | `FROM "java\.lang\..*"` | class-name regex (double-quoted) |
 | `FROM OBJECTS 0x1295e2f8` | single object by **heap address** (hex literal) |
@@ -225,6 +225,15 @@ A `WITH <name> AS (<select>) [, …]` clause may precede the first `SELECT`
 | `FROM ( SELECT … ) s` | subquery as the row source |
 | `FROM ENTRIES java.util.ArrayList`¹ | iterate logical entries of a collection — see [FROM ENTRIES](#from-entries) |
 | `FROM (VALUES (1, "a"), (2, "b")) AS t(n, s)` | inline literal rows — see [VALUES](#values-source) |
+
+**`INSTANCEOF` and interfaces.** HPROF dumps record each class's superclass but not the
+interfaces it implements, so `INSTANCEOF` (in `FROM` and in `WHERE x INSTANCEOF C`) matches a
+class and its subclasses only. `INSTANCEOF java.util.List`, `java.util.Map`,
+`java.lang.CharSequence`, `java.io.Serializable` and other interfaces match nothing (Eclipse MAT
+has the same limitation); an empty result for such a target carries a note saying so. Use an
+abstract base class (`java.util.AbstractList`, `java.util.AbstractMap`,
+`java.util.AbstractCollection`), a concrete class, or a name regex such as
+`FROM "java\.util\..*Map"`.
 
 ### JOIN
 
@@ -691,7 +700,7 @@ JOIN (VALUES (1, "MIN"), (5, "NORM"), (10, "MAX")) AS p(n, label)
   ON x.priority = p.n
 
 -- Inline threshold comparison
-SELECT COUNT(*) FROM INSTANCEOF java.util.List s
+SELECT COUNT(*) FROM INSTANCEOF java.util.AbstractList s
 WHERE @usedHeapSize > (SELECT t.threshold FROM (VALUES (65536)) AS t(threshold))
 ```
 

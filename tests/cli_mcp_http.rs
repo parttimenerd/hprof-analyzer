@@ -324,3 +324,25 @@ fn mcp_http_limit_zero_is_not_truncated() {
     let v1: serde_json::Value = serde_json::from_str(&b1).unwrap();
     assert_eq!(v1[0]["truncated"], false, "{b1}");
 }
+
+/// BUG: `INSTANCEOF <interface>` was a silent empty result.
+#[test]
+fn mcp_http_interface_instanceof_has_note() {
+    let Some(hprof) = philosophers() else { return };
+    let (child, port) = start_mcp_http(&hprof);
+    let (s2, b2) = curl_post(
+        port,
+        "/query",
+        "SELECT @objectId FROM INSTANCEOF java.lang.CharSequence",
+    );
+    kill(child);
+    assert_eq!(s2, 200, "{b2}");
+    let v2: serde_json::Value = serde_json::from_str(&b2).unwrap();
+    assert!(
+        v2[0]["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("interface"),
+        "{b2}"
+    );
+}

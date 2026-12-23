@@ -2013,31 +2013,41 @@ fn run_query_on_dump(
         run_oql::run_oql_escalated(dump_str, &flat, &union_groups, reachable_only, &opts)?
     };
 
-    let out = serialize_query_results(results);
-    if out
-        .get("row_count")
-        .and_then(|v| v.as_u64())
-        .is_some_and(|n| n == 0)
-        && out.get("error").is_none()
-    {
-        if let Some(missing) = missing_exact_from_class(dump_path, &flat_plans[0].0)? {
-            return Ok(serde_json::json!({
-                "columns": [],
-                "rows": [],
-                "truncated": false,
-                "row_count": 0,
-                "error": format!("class `{missing}` not present in dump")
-            }));
+    let mut out = serialize_query_results(results);
+    if crate::query::run::json_result_is_effectively_empty(&out) && out.get("error").is_none() {
+        match empty_result_diagnostic(dump_path, &flat_plans[0].0)? {
+            Some(EmptyResultDiag::MissingClass(missing)) => {
+                return Ok(serde_json::json!({
+                    "columns": [],
+                    "rows": [],
+                    "truncated": false,
+                    "row_count": 0,
+                    "error": format!("class `{missing}` not present in dump")
+                }));
+            }
+            Some(EmptyResultDiag::InterfaceInstanceof(note)) => out["note"] = note.into(),
+            None => {}
         }
     }
 
     Ok(out)
 }
 
-fn missing_exact_from_class(
+/// Why an empty OQL result is probably not "no matches".
+pub enum EmptyResultDiag {
+    /// An exact `FROM <class>` names a class absent from the dump.
+    MissingClass(String),
+    /// An `INSTANCEOF` target looks like an interface (see
+    /// [`crate::query::run::interface_instanceof_note`]); carries the warning.
+    InterfaceInstanceof(String),
+}
+
+/// Diagnose an empty result by consulting the dump's class table (one extra
+/// pass-1 read, only paid when a query came back empty).
+pub fn empty_result_diagnostic(
     dump_path: &std::path::Path,
     q: &crate::query::ast::Query,
-) -> std::io::Result<Option<String>> {
+) -> std::io::Result<Option<EmptyResultDiag>> {
     use crate::query::ast::{FromSource, Predicate};
 
     fn collect_exact_from_classes(q: &crate::query::ast::Query, out: &mut Vec<String>) {
@@ -2084,7 +2094,7 @@ fn missing_exact_from_class(
     collect_exact_from_classes(q, &mut wanted);
     wanted.sort();
     wanted.dedup();
-    if wanted.is_empty() {
+    if wanted.is_empty() && !crate::query::run::has_instanceof_target(q) {
         return Ok(None);
     }
 
@@ -2101,9 +2111,14 @@ fn missing_exact_from_class(
         }
     }
 
-    Ok(wanted
+    if let Some(missing) = wanted
         .into_iter()
-        .find(|name| !known.contains(&name.replace('/', "."))))
+        .find(|name| !known.contains(&name.replace('/', ".")))
+    {
+        return Ok(Some(EmptyResultDiag::MissingClass(missing)));
+    }
+    Ok(crate::query::run::interface_instanceof_note(&p1, q)
+        .map(EmptyResultDiag::InterfaceInstanceof))
 }
 
 /// Serialize a single-query result list (first result) into the MCP `query`

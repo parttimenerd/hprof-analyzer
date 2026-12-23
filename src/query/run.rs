@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::id_map::IdMap;
 use crate::pass1::ClassInfo;
 use crate::query::ObjectVisitor;
-use crate::query::ast::Query;
+use crate::query::ast::{Predicate, Query};
 use crate::query::execute::{ClassResolver, SingleScanExecutor, canonical_distinct_key_pub};
 use crate::query::model::{QueryResult, QueryValue};
 use crate::query::plan::QueryPlan;
@@ -3070,41 +3070,103 @@ pub fn run_session_query(
     Ok(out)
 }
 
-/// `FROM INSTANCEOF <interface>` matches nothing: HPROF records each class's
+/// `INSTANCEOF <interface>` matches nothing: HPROF records each class's
 /// superclass but not the interfaces it implements (an interface's own
 /// "superclass" is java.lang.Object). Rather than a silent "(no rows)", say so
-/// when the class exists but has no instances and no subclass in the dump —
-/// which every interface satisfies.
+/// when the class exists but has no subclass in the dump (which every interface
+/// satisfies) and the result is empty.
 fn annotate_interface_instanceof(cache: &ReplCache, q: &Query, r: &mut QueryResult) {
-    if !r.rows.is_empty() || r.error.is_some() || r.note.is_some() {
+    if !result_is_effectively_empty(r) || r.error.is_some() || r.note.is_some() {
         return;
     }
-    let Some(spec) = q.from.class_spec() else {
-        return;
-    };
-    if !spec.instanceof || spec.is_regex || spec.class_name == "java.lang.Object" {
-        return;
+    r.note = interface_instanceof_note(&cache.p1, q);
+}
+
+/// Names a query applies `INSTANCEOF` to: `FROM INSTANCEOF C` and
+/// `WHERE x INSTANCEOF C` (through AND/OR/NOT).
+fn instanceof_targets(q: &Query) -> Vec<String> {
+    fn walk(p: &Predicate, out: &mut Vec<String>) {
+        match p {
+            Predicate::And(a, b) | Predicate::Or(a, b) => {
+                walk(a, out);
+                walk(b, out);
+            }
+            Predicate::Not(a) => walk(a, out),
+            Predicate::InstanceOf(c) => out.push(c.clone()),
+            _ => {}
+        }
     }
-    let named = |ci: &crate::pass1::ClassInfo| {
-        cache
-            .p1
-            .strings
-            .get(&ci.name_id)
-            .is_some_and(|n| crate::report::pretty_class_name(n) == spec.class_name)
-    };
-    let Some((&addr, _)) = cache.p1.class_map.iter().find(|(_, ci)| named(ci)) else {
-        return;
-    };
-    if cache.p1.class_map.values().any(|ci| ci.super_id == addr) {
-        return; // has subclasses: a real (abstract) class with no live instances
+    let mut out = Vec::new();
+    if let Some(spec) = q.from.class_spec() {
+        if spec.instanceof && !spec.is_regex {
+            out.push(spec.class_name.clone());
+        }
     }
-    r.note = Some(format!(
-        "{} has no instances and no subclasses in this dump. If it is an interface: \
-         heap dumps record superclasses, not implemented interfaces, so INSTANCEOF \
-         an interface matches nothing. Use a class, e.g. INSTANCEOF \
-         java.util.AbstractCollection, or a name regex such as FROM \"java\\.util\\..*List\"",
-        spec.class_name
-    ));
+    if let Some(w) = &q.where_ {
+        walk(w, &mut out);
+    }
+    out.retain(|c| c != "java.lang.Object");
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// True when a result has no rows, or is the single all-zero/NULL row an
+/// aggregate (`SELECT COUNT(*) ...`) produces over nothing: the shapes in which
+/// "nothing matched" deserves a diagnosis (missing class, interface INSTANCEOF).
+pub fn result_is_effectively_empty(r: &QueryResult) -> bool {
+    r.rows.is_empty()
+        || (r.rows.len() == 1
+            && r.rows[0]
+                .iter()
+                .all(|v| matches!(v, QueryValue::Int(0) | QueryValue::Null)))
+}
+
+/// [`result_is_effectively_empty`] for a serialized `{rows: [...]}` result.
+pub fn json_result_is_effectively_empty(v: &serde_json::Value) -> bool {
+    match v.get("rows").and_then(|r| r.as_array()) {
+        None => false,
+        Some(rows) => {
+            rows.is_empty()
+                || (rows.len() == 1
+                    && rows[0].as_array().is_some_and(|cells| {
+                        cells.iter().all(|c| c.is_null() || c.as_i64() == Some(0))
+                    }))
+        }
+    }
+}
+
+/// Whether `q` applies `INSTANCEOF` to a (non-Object) class.
+pub fn has_instanceof_target(q: &Query) -> bool {
+    !instanceof_targets(q).is_empty()
+}
+
+/// The warning for an empty result whose `INSTANCEOF` target is, by every
+/// observable sign, an interface: the class is in the dump but nothing extends
+/// it. `None` when no target looks like an interface.
+pub fn interface_instanceof_note(p1: &crate::pass1::Pass1, q: &Query) -> Option<String> {
+    for target in instanceof_targets(q) {
+        let named = |ci: &crate::pass1::ClassInfo| {
+            p1.strings
+                .get(&ci.name_id)
+                .is_some_and(|n| crate::report::pretty_class_name(n) == target)
+        };
+        let Some((&addr, _)) = p1.class_map.iter().find(|(_, ci)| named(ci)) else {
+            continue;
+        };
+        if p1.class_map.values().any(|ci| ci.super_id == addr) {
+            continue; // has subclasses: a real (abstract) class with no live instances
+        }
+        return Some(format!(
+            "{target} has no subclasses in this dump, so INSTANCEOF {target} matched nothing. \
+             If it is an interface: HPROF dumps record only superclasses, not implemented \
+             interfaces, so INSTANCEOF matches classes and their subclasses only \
+             (java.lang.CharSequence, java.io.Serializable, java.util.Map, ... never match). \
+             Use a class, e.g. INSTANCEOF java.util.AbstractMap, FROM <ConcreteClass>, or a \
+             name regex such as FROM \"java\\.util\\..*Map\""
+        ));
+    }
+    None
 }
 
 /// [`run_single_dump`] over any [`HprofSource`], including an in-memory dump
@@ -5534,6 +5596,9 @@ mod tests {
         );
         // The third match proves a row is cut: now the scan may stop.
         driver.visit_instance(2, 10, &[]);
+        assert!(driver.is_done(), "done once scan_limit is exceeded");
+        // A fourth visit must be skipped (executor already satisfied).
+        driver.visit_instance(3, 10, &[]);
         let state = driver.finish_state();
         let (finished, _pending) = state.into_parts();
         let (_slot, res) = finished.into_iter().next().unwrap();
@@ -5650,9 +5715,6 @@ mod tests {
             name: String::new(),
             oql: String::new(),
             columns: vec![QueryColumn { name: "c".into() }],
-        assert!(driver.is_done(), "done once scan_limit is exceeded");
-        // A fourth visit must be skipped (executor already satisfied).
-        driver.visit_instance(3, 10, &[]);
             rows: vals.iter().map(|&v| vec![QueryValue::Int(v)]).collect(),
             row_count: vals.len() as u64,
             truncated: false,

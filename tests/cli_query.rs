@@ -9284,6 +9284,33 @@ fn group_by_aggregate_alias_is_an_error() {
     );
 }
 
+/// BUG: `INSTANCEOF <interface>` returned 0 rows silently. HPROF records no
+/// interfaces, so the empty result now carries an explanatory note.
+#[test]
+fn instanceof_interface_carries_a_note() {
+    let Some(hprof) = philosophers() else { return };
+    for oql in [
+        "SELECT COUNT(*) FROM INSTANCEOF java.lang.CharSequence",
+        "SELECT @objectId FROM INSTANCEOF java.lang.CharSequence",
+        "SELECT @objectId FROM java.lang.String s WHERE s INSTANCEOF java.io.Serializable",
+    ] {
+        let (json, ok, stderr) = heap_query_json(&hprof, oql);
+        assert!(ok, "{oql}: {stderr}");
+        let note = json["note"].as_str().unwrap_or_default();
+        assert!(
+            note.contains("interface") && note.contains("superclass"),
+            "{oql}: expected an interface/superclass note, got {json}"
+        );
+    }
+    // A superclass target still works and has no note.
+    let (json, ok, _) = heap_query_json(
+        &hprof,
+        "SELECT @objectId FROM INSTANCEOF java.lang.AbstractStringBuilder LIMIT 1",
+    );
+    assert!(ok);
+    assert!(json["note"].is_null(), "no note for a real class: {json}");
+}
+
 /// BUG: `LIMIT 0` reported `truncated: true`; a LIMIT equal to the number of
 /// available rows did too.
 #[test]
@@ -9329,4 +9356,35 @@ fn limit_truncated_flag_is_accurate() {
         beyond["truncated"], false,
         "LIMIT above row count: {beyond}"
     );
+}
+
+/// BUG: `heap query` on a class that is not in the dump printed an empty table
+/// and exited 0 (MCP/HTTP reported `class X not present in dump`).
+#[test]
+fn heap_query_missing_class_is_an_error() {
+    let Some(hprof) = philosophers() else { return };
+    for (json, oql) in [
+        (false, "SELECT * FROM com.nope.Missing"),
+        (true, "SELECT * FROM com.nope.Missing"),
+        (true, "SELECT COUNT(*) FROM com.nope.Missing"),
+    ] {
+        let mut cmd = Command::new(BIN);
+        cmd.args(["heap", "query", &hprof, "--oql", oql]);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "json={json}: {stderr}");
+        assert!(
+            stderr.contains("class `com.nope.Missing` not present in dump"),
+            "json={json}: {stderr}"
+        );
+    }
+    // An existing class with zero matching rows is still fine.
+    let (_, ok, stderr) = heap_query_json(
+        &hprof,
+        "SELECT @objectId FROM java.lang.Thread WHERE @objectId < 0",
+    );
+    assert!(ok, "{stderr}");
 }

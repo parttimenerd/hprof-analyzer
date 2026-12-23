@@ -2205,7 +2205,33 @@ fn run_heap_cmd(
             let results =
                 hprof_analyzer::run_oql_query(dump_str, &resolved_oql, reachable_only, &lib_opts)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
+            // An empty result may be a class that is not in the dump (error)
+            // or an INSTANCEOF on an interface (warning); the server and MCP
+            // paths already say so, the CLI used to print an empty table.
+            let mut results = results;
+            if let Some(r) = results.first_mut() {
+                if hprof_analyzer::query::run::result_is_effectively_empty(r) && r.error.is_none() {
+                    if let Ok(q) = hprof_analyzer::query::parse::parse_or_report(&resolved_oql) {
+                        match hprof_analyzer::mcp::empty_result_diagnostic(
+                            std::path::Path::new(dump_str),
+                            &q,
+                        ) {
+                            Ok(Some(hprof_analyzer::mcp::EmptyResultDiag::MissingClass(c))) => {
+                                r.error = Some(format!("class `{c}` not present in dump"));
+                            }
+                            Ok(Some(
+                                hprof_analyzer::mcp::EmptyResultDiag::InterfaceInstanceof(n),
+                            )) if r.note.is_none() => r.note = Some(n),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let mut first_error: Option<String> = None;
             for r in results {
+                if first_error.is_none() {
+                    first_error = r.error.clone();
+                }
                 if json {
                     let cols: Vec<&str> = r.columns.iter().map(|c| c.name.as_str()).collect();
                     let rows: Vec<Vec<serde_json::Value>> = r
@@ -2227,8 +2253,8 @@ fn run_heap_cmd(
                     }
                     println!("{}", serde_json::to_string_pretty(&out)?);
                 } else {
-                    if let Some(e) = &r.error {
-                        eprintln!("error: {e}");
+                    if r.error.is_some() {
+                        // Reported once, with exit status 1, after the loop.
                         continue;
                     }
                     // Simple aligned table
@@ -2292,6 +2318,11 @@ fn run_heap_cmd(
                         println!("note: {n}");
                     }
                 }
+            }
+            // Exit 1 (via `fail`) when the query reported an error, e.g. a
+            // class that is not in the dump.
+            if let Some(e) = first_error {
+                anyhow::bail!("{e}");
             }
         }
         HeapCmd::Plan { dump, oql, json } => {
