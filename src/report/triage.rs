@@ -4788,7 +4788,9 @@ impl Rule for ExecutorSelfSubmitDeadlock {
             .threads
             .threads
             .iter()
-            .filter(|t| t.thread_state == "WAITING" || t.thread_state == "TIMED_WAITING")
+            // `thread_state` is a MAT-style label such as
+            // `[alive, waiting, waiting indefinitely, parked]`, not a Java enum name.
+            .filter(|t| t.thread_state.to_ascii_lowercase().contains("waiting"))
             .count();
         // Only fire when there are also many waiting threads (otherwise it's
         // just a healthy work queue, not a deadlock).
@@ -7766,12 +7768,13 @@ mod tests {
             SCHEDULED_TASK_FLOOR,
             800_000,
         )];
-        // Add 8 WAITING threads (100% WAITING = 100% >= 60% threshold).
+        // Add 8 waiting threads (100% >= 60% threshold). The label is the one
+        // build.rs produces (MAT style), not a Java enum name.
         for i in 0..8 {
             r.threads.threads.push(ThreadInfo {
                 thread_serial: i as u32,
                 name: Some(format!("pool-{i}")),
-                thread_state: "WAITING".into(),
+                thread_state: "[alive, waiting, waiting indefinitely, parked]".into(),
                 ..ThreadInfo::default()
             });
         }
@@ -7782,15 +7785,16 @@ mod tests {
 
         // Not enough threads in WAITING (only 1/8 = 12.5%): silent.
         for t in &mut r.threads.threads {
-            t.thread_state = "RUNNABLE".into();
+            t.thread_state = "[alive, runnable]".into();
         }
-        r.threads.threads[0].thread_state = "WAITING".into();
+        r.threads.threads[0].thread_state =
+            "[alive, waiting, waiting with timeout, sleeping]".into();
         assert!(ExecutorSelfSubmitDeadlock.eval(&r).is_none());
 
         // Below task floor: silent (even with all threads waiting).
         r.overview.histogram[0].instances = SCHEDULED_TASK_FLOOR - 1;
         for t in &mut r.threads.threads {
-            t.thread_state = "WAITING".into();
+            t.thread_state = "[alive, waiting, waiting indefinitely, parked]".into();
         }
         assert!(ExecutorSelfSubmitDeadlock.eval(&r).is_none());
     }
