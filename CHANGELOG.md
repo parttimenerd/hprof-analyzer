@@ -4,13 +4,20 @@ All notable changes to hprof-analyzer are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **Empty collections state their cost** — the Empty-Collection Cemetery signal now says how much of the heap the empty wrappers take ("using 17.6 MB (25.6% of the heap) in the empty wrapper objects alone") and is a warning from 15% of the heap (and 8 MB) instead of always info. New `collections_by_size.empty_shallow` field in the JSON report.
+- **Boxed numbers and tiny objects surface at demo scale** — Boxed-Primitive Bloat states its heap share and is a warning from 15% of the heap (and 8 MB). Fixed per-Object Header Overhead also fires when headers are an anomalous share of the heap (≥ 45%, i.e. average objects under ~27 B, and ≥ 16 MB), not only above 1 GiB; normal heaps (20–30% headers) stay silent.
+
 ### Fixed
 
 - **OQL: String fields read through a reference** (the 0.4.0 known limit) — `h.route` on an object reference was always `null`, and `toString(h.route)` / `toString(h.ctx.route)` ignored the field path and returned the holder object. A reference field now yields the referenced object, and `toString(<path>)` decodes the String it points to (null reference or missing backing array: `null`; non-String target: the usual object rendering).
 - **UTF-16 Strings from JDK 9+ dumps decoded as garbage** — a `byte[]` with `coder` 1 holds raw VM memory, i.e. little-endian UTF-16 on x86-64/AArch64, but was read big-endian (`日本x` came out as `栀⼠愀`-style text). Affects `toString`, thread names, system properties and duplicate-string samples. JDK 8 `char[]` Strings (big-endian in HPROF) are unchanged.
-
 - **OQL: String fields read null in large dumps** — the scan-time String capture kept only the first 500,000 Strings in heap order and silently dropped the rest (still reporting `truncated: false`), so String fields of objects late in a real dump (millions of Strings) read `null`. When the capture overflows, the Strings that the query's reference paths point at are now captured in a second scan (bounded by the edge cap). The capture also matched any class with a `value` reference field (StringBuilder, AtomicReference, ...), wasting the budget and warning about conflicting coders; it now captures `java.lang.String` only.
 - **OQL: primitive fields null next to `toString()` or a reference path** — such queries are finished in the late phase, which has no instance data, so `h.threadId` next to `toString(h.route)` came out `null`. The scan now keeps each carried object's primitive SELECT fields for the late projection.
+- **Thread locals listed once** — an object rooted in several stack frames appeared once per frame in a thread's local objects (and in the Markdown/HTML thread tables as "×2"), and the duplicates crowded distinct locals out of the per-thread cap of 20.
+- **Big Drop no longer names a non-dominant child** — instead of "its largest child is `Product` (0% of its retained heap)", a node that fans out into many small children is described as such.
+
 
 ## [0.4.0] — 2026-12-21
 
