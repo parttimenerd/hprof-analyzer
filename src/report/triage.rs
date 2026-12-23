@@ -646,6 +646,19 @@ fn consolidate(r: &Report, mut signals: Vec<TriageSignal>) -> Vec<TriageSignal> 
             }
         }
     }
+    // A thread swarm is explained by the NUMBER of threads; the biggest thread
+    // pinning a minority of the heap (`main` holding 3.6 MB via 49 locals in a
+    // dump of 450 HttpClient selector threads) is background, not the finding.
+    if has(&signals, "thread-swarm")
+        && r.threads
+            .threads
+            .iter()
+            .map(|t| t.retained)
+            .max()
+            .is_some_and(|m| pct_of(m, r.leaks.total_shallow) < CULPRIT_DOMINANT_PCT)
+    {
+        drop.push("thread-pinning");
+    }
     // Pool-wide thread-local leak already covers the per-entry total.
     if has(&signals, "thread-local-pool-accumulation") {
         drop.push("threadlocal-value-retention");
@@ -6533,6 +6546,25 @@ mod tests {
         // Below the floor: silent.
         r.overview.gc_roots_by_type[0].count = INTERNED_ROOT_FLOOR - 1;
         assert!(InternedStringBloat.eval(&r).is_none());
+    }
+
+    #[test]
+    fn consolidate_drops_thread_pinning_next_to_a_thread_swarm() {
+        let mut r = base_report();
+        r.leaks.total_shallow = 1000;
+        r.threads.threads = vec![ThreadInfo {
+            retained: 372,
+            ..ThreadInfo::default()
+        }];
+        let mk = |id: &str| signal(id, TriageSeverity::Warning, id, "x".to_string(), None);
+        let out = consolidate(&r, vec![mk("thread-pinning"), mk("thread-swarm")]);
+        let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["thread-swarm"]);
+
+        // A thread that dominates the heap is still worth reporting.
+        r.threads.threads[0].retained = 800;
+        let out = consolidate(&r, vec![mk("thread-pinning"), mk("thread-swarm")]);
+        assert_eq!(out.len(), 2);
     }
 
     #[test]
