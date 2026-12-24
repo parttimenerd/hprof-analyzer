@@ -1523,16 +1523,25 @@ impl HprofSession {
         };
 
         let string_idxs: std::collections::HashSet<u32> = string_values.keys().copied().collect();
-        let attribution = match cache.build_string_referrers(&string_idxs, &string_values) {
-            Ok(a) => a,
-            Err(e) => {
-                return serde_json::json!({
-                    "ok": false,
-                    "error": { "message": e.to_string() }
-                })
-                .to_string();
-            }
-        };
+        // Every String is already decoded here, so map keys resolve from `string_values`.
+        let mut resolve_keys =
+            |ids: &[u32]| -> std::io::Result<std::collections::HashMap<u32, String>> {
+                Ok(ids
+                    .iter()
+                    .filter_map(|id| string_values.get(id).map(|s| (*id, s.clone())))
+                    .collect())
+            };
+        let attribution =
+            match cache.build_string_referrers(&string_idxs, &string_values, &mut resolve_keys) {
+                Ok(a) => a,
+                Err(e) => {
+                    return serde_json::json!({
+                        "ok": false,
+                        "error": { "message": e.to_string() }
+                    })
+                    .to_string();
+                }
+            };
 
         self.cached_string_values = Some(string_values);
         self.cached_attribution = Some(attribution);
