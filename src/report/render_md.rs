@@ -804,6 +804,11 @@ Total reachable heap: {}_\n\n",
             more.push(s);
         }
     }
+    // A healthy dump has only informational signals: still show the first one
+    // (the headline) so the section never renders as an empty list.
+    if more.len() == r.triage.len() && !more.is_empty() {
+        out.push_str(&format_signal_md(more.remove(0)));
+    }
     if !more.is_empty() {
         out.push_str(&format!(
             "\n<details><summary>{} more signal{}</summary>\n\n",
@@ -5759,6 +5764,21 @@ mod thread_and_triage_render_tests {
             bytes: None,
             nav_class: None,
         }
+    }
+
+    #[test]
+    fn triage_all_info_still_shows_the_first_signal_inline() {
+        let mut r = Report::default();
+        for i in 0..3 {
+            r.triage.push(signal(i, TriageSeverity::Info));
+        }
+        let mut out = String::new();
+        render_oom_triage(&r, &mut out);
+        let details_at = out.find("<details>").expect("details block");
+        let (inline, rest) = out.split_at(details_at);
+        assert!(inline.contains("**Title0:**"), "headline inline: {inline}");
+        assert!(rest.contains("2 more signals</summary>"), "{rest}");
+        assert!(!rest.contains("**Title0:**"), "headline not repeated");
     }
 
     #[test]

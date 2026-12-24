@@ -957,6 +957,9 @@ function OomTriage({ report }: { report: Report }) {
     else if (s.severity === "warning" && warnings++ < VISIBLE_WARNINGS) shown.push(s);
     else more.push(s);
   }
+  // A healthy dump has only informational signals: still show the first one
+  // (the headline) so the section never renders as an empty list.
+  if (shown.length === 0 && more.length > 0) shown.push(more.shift()!);
   const moreWarn = more.filter((s) => s.severity === "warning").length;
   const moreInfo = more.length - moreWarn;
   const renderSignal = (s: (typeof signals)[number], i: number) => {

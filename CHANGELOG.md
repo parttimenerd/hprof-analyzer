@@ -15,6 +15,7 @@ All notable changes to hprof-analyzer are documented here.
 
 ### Fixed
 
+- **Memory Triage was empty on healthy dumps** — when every signal was informational, the HTML and Markdown reports collapsed all of them into "N more signals" and the visible list stayed empty. The first signal (the headline) is now always shown.
 - **Browser build failed to compile** — the in-browser (wasm) analyzer didn't build after the secrets scan learned to resolve map-key labels across batches.
 - **OQL: `SELECT s.value` on a String printed a bare reference** — `SELECT s.value FROM java.lang.String s` shows `?@178` (a reference to the backing `byte[]`/`char[]`), which looks like a bug. Results of a query that projects a String's `value` field now carry a note pointing to `toString(s)`, and the docs say so.
 - **`update`: release description was install boilerplate** — the summary line and the changelog shown by `update`/`update --check` started with the release body's "Install" section ("(Or download a prebuilt binary from the assets below.)"). They now show the changelog entry of the release (first bullet as the one-line summary), or nothing when the body has no notes.
