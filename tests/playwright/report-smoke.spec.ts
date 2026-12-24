@@ -135,9 +135,10 @@ test('class histogram renders class names with byte sizes', async ({ page }) => 
   const count = await histRows.count();
   expect(count, 'Class histogram must have rows').toBeGreaterThan(0);
 
-  // The first row should contain a Java class name (has a dot).
-  const firstRowText = await histRows.first().innerText();
-  expect(firstRowText, 'Histogram row must show a class name').toMatch(/\w+\.\w+/);
+  // Some row must contain a Java class name (has a dot). Not necessarily the first:
+  // grouped category rows ("Primitive Arrays") lead when one big array dominates the heap.
+  const texts = await histRows.allInnerTexts();
+  expect(texts.some((t) => /\w+\.\w+/.test(t)), `Histogram rows must show a class name; first rows: ${texts.slice(0, 3).join(' | ')}`).toBe(true);
 });
 
 // ═══════════════════════════════════════════════════════════════════════
