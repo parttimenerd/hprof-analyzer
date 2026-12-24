@@ -868,7 +868,8 @@ fn map_entry_value_hint(r: &Report) -> Option<String> {
 }
 
 /// When `class_name` is a map-entry class and a dominant value type is detectable,
-/// returns a sentence like " Each entry stores a `Foo` value." — ready to append.
+/// returns a sentence like " Each entry keeps a `Foo` alive (as its key or value)." — ready to append.
+/// The histogram match can't tell keys from values, so the wording stays neutral.
 fn map_entry_value_suffix(class_name: &str, r: &Report) -> String {
     const MAP_ENTRY_CLASSES: &[&str] = &[
         "java.util.HashMap$Node",
@@ -880,7 +881,7 @@ fn map_entry_value_suffix(class_name: &str, r: &Report) -> String {
     }
     map_entry_value_hint(r)
         .map(|vt| {
-            format!(" Each entry stores a `{vt}` value — these are the objects accumulating.")
+            format!(" Each entry keeps a `{vt}` alive (as its key or value) — these are the objects accumulating.")
         })
         .unwrap_or_default()
 }
@@ -4197,7 +4198,7 @@ impl Rule for MapEntryDominance {
                 .max_by_key(|p| p.dominated_retained);
             match top_value {
                 Some(p) => format!(
-                    " The map entries predominantly hold `{}` as values ({}, retaining {}).",
+                    " The map entries predominantly keep `{}` alive, as key or value ({}, retaining {}).",
                     p.dominated_class,
                     fmt_count(p.pair_count),
                     format_bytes(p.dominated_retained),
@@ -4206,7 +4207,7 @@ impl Rule for MapEntryDominance {
                 None => map_entry_value_hint(r)
                     .map(|vt| {
                         format!(
-                            " The map entries predominantly hold `{vt}` as values \
+                            " The map entries predominantly keep `{vt}` alive, as key or value \
                              (histogram: similar instance count to map entries)."
                         )
                     })
@@ -7651,6 +7652,36 @@ mod tests {
         assert!(
             s.detail.contains("SimpleValueResolver"),
             "detail should name the value type via histogram fallback: {}",
+            s.detail
+        );
+    }
+
+    #[test]
+    fn map_entry_dominance_does_not_call_a_dominated_key_a_value() {
+        // Memo-cache shape: the entry exclusively owns its key (`QuoteKey`), and a
+        // dominator pair can't say whether that is the key or the value field.
+        let mut r = base_report();
+        r.overview.total_objects = 2_446_853;
+        r.overview.histogram = vec![hist_row(
+            "java.util.concurrent.ConcurrentHashMap$Node",
+            797_000,
+            60_000_000,
+        )];
+        r.dominator_analysis.immediate_dominators.pairs = vec![crate::report::model::ImmDomPair {
+            dominator_class: "java.util.concurrent.ConcurrentHashMap$Node".into(),
+            dominated_class: "MemoCache$QuoteKey".into(),
+            pair_count: 786_432,
+            dominated_retained: 18_000_000,
+            ..Default::default()
+        }];
+        let s = MapEntryDominance
+            .eval(&r)
+            .expect("32.6% map entries must fire");
+        assert!(s.detail.contains("`MemoCache$QuoteKey`"), "{}", s.detail);
+        assert!(s.detail.contains("as key or value"), "{}", s.detail);
+        assert!(
+            !s.detail.contains("as values"),
+            "a dominated key must not be called a value: {}",
             s.detail
         );
     }
