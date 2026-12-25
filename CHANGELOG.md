@@ -15,6 +15,7 @@ All notable changes to hprof-analyzer are documented here.
 
 ### Fixed
 
+- **Mock online analyzer: field names ran into the values** — on the reveal page of `docs/mock-hprof-upload/`, long holder names such as `SecretsShop$Session.bearerToken` overflowed the fixed 160 px column and were drawn on top of the masked secret. The column now grows up to 280 px and long names wrap.
 - **Map-entry triage called keys "values"** — "The map entries predominantly hold `X` as values" also fired when `X` was the map's key (a memo cache keyed by a record showed its key class). The dominator data can't tell key from value, so the text now says the entries keep `X` alive "as key or value".
 - **Memory Triage was empty on healthy dumps** — when every signal was informational, the HTML and Markdown reports collapsed all of them into "N more signals" and the visible list stayed empty. The first signal (the headline) is now always shown.
 - **Browser build failed to compile** — the in-browser (wasm) analyzer didn't build after the secrets scan learned to resolve map-key labels across batches.
