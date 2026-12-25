@@ -1,0 +1,22 @@
+[
+ {
+  "time": 5.46,
+  "label": "copied from hprof_io.c"
+ },
+ {
+  "time": 9.96,
+  "label": "JAVA PROFILE 1.0.2"
+ },
+ {
+  "time": 14.46,
+  "label": "HPROF_UTF8"
+ },
+ {
+  "time": 18.96,
+  "label": "INSTANCE_DUMP"
+ },
+ {
+  "time": 23.47,
+  "label": "PRIM_ARRAY_DUMP"
+ }
+]

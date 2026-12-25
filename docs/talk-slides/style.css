@@ -1,0 +1,315 @@
+.scoring-table { font-size: 0.78rem; line-height: 1.3; margin-top: 0.25rem; }
+.scoring-table table { width: 100%; border-collapse: collapse; margin: 0 !important; }
+.scoring-table th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; padding: 1px 10px 3px !important; border-bottom: 1px solid #334155; line-height: 1.3 !important; }
+.scoring-table td { padding: 2px 10px !important; border-bottom: 1px solid #1e293b; vertical-align: middle; line-height: 1.3 !important; margin: 0 !important; }
+.scoring-table tr { margin: 0 !important; padding: 0 !important; }
+.scoring-table tr:last-child td { border-bottom: none; }
+.scoring-table td:nth-child(2) { text-align: center; font-weight: 600; color: #fbbf24; white-space: nowrap; }
+
+.big-statement {
+  font-size: 3rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+  width: 100%;
+}
+.big-statement p {
+  font-size: inherit !important;
+  line-height: inherit !important;
+  margin: 0 !important;
+}
+
+.slidev-slide pre,
+.slidev-slide .shiki,
+.slidev-layout pre,
+.slidev-layout .shiki {
+  font-size: 1.3rem !important;
+  line-height: 1.6 !important;
+  border-radius: 10px;
+  padding: 1rem 1.2rem !important;
+}
+
+.pull-quote {
+  border-left: 4px solid #f97316;
+  padding: 0.9rem 1.4rem;
+  margin: 1.2rem 0;
+  font-size: 1.35rem;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #f1f5f9;
+  background: rgba(249, 115, 22, 0.07);
+  border-radius: 0 8px 8px 0;
+}
+
+.hands-up {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  background: rgba(250, 204, 21, 0.12);
+  border: 1px solid rgba(250, 204, 21, 0.4);
+  border-radius: 8px;
+  padding: 0.6rem 1.2rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: #fef08a;
+  margin-top: 1.2rem;
+}
+
+.tag-bad {
+  display: inline-block;
+  background: rgba(239,68,68,0.15);
+  border: 1px solid rgba(239,68,68,0.4);
+  color: #fca5a5;
+  border-radius: 6px;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-family: 'JetBrains Mono', monospace;
+  margin-right: 0.4rem;
+  vertical-align: middle;
+}
+
+.tag-ok {
+  display: inline-block;
+  background: rgba(148,163,184,0.12);
+  border: 1px solid rgba(148,163,184,0.35);
+  color: #94a3b8;
+  border-radius: 6px;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-family: 'JetBrains Mono', monospace;
+  margin-right: 0.4rem;
+  vertical-align: middle;
+}
+
+.deco-quote {
+  font-family: cursive !important;
+  font-size: 14rem;
+  font-weight: 900;
+  line-height: 0.9;
+  position: absolute;
+  top: 0.5rem;
+  left: 1.5rem;
+  user-select: none;
+  pointer-events: none;
+  opacity: 0.13;
+}
+
+.quote-slide {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 0 5rem;
+  position: relative;
+  overflow: hidden;
+}
+
+.quote-text {
+  font-size: 2.6rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #f1f5f9;
+  max-width: 52rem;
+  position: relative;
+  z-index: 10;
+}
+
+.quote-attr {
+  font-size: 1rem;
+  color: #64748b;
+  margin-top: 2rem;
+  font-weight: 400;
+  font-style: normal;
+  position: relative;
+  z-index: 10;
+}
+
+.quote-accent-bar {
+  position: absolute;
+  left: 2.5rem;
+  top: 15%;
+  bottom: 15%;
+  width: 6px;
+  border-radius: 3px;
+  opacity: 0.6;
+}
+
+/* ── light mode overrides ─────────────────────────────────── */
+html:not(.dark) .scoring-table th { color: #475569; border-bottom-color: #cbd5e1; }
+html:not(.dark) .scoring-table td { border-bottom-color: #e2e8f0; }
+html:not(.dark) .scoring-table td:nth-child(2) { color: #d97706; }
+html:not(.dark) .pull-quote { color: #1e293b; background: rgba(249,115,22,0.07); }
+html:not(.dark) .hands-up { color: #854d0e; background: rgba(250,204,21,0.18); border-color: rgba(250,204,21,0.5); }
+html:not(.dark) .tag-bad { background: rgba(239,68,68,0.10); color: #dc2626; }
+html:not(.dark) .tag-ok  { background: rgba(148,163,184,0.12); color: #475569; }
+html:not(.dark) .quote-text { color: #1e293b; }
+html:not(.dark) .quote-attr { color: #475569; }
+
+.ci-config pre, .ci-config .shiki { font-size: 0.92rem !important; line-height: 1.45 !important; }
+
+/* ── Speaker's PowerPoint style (v3, from the exported JFokus / FOSDEM / Instrumenters decks) ──
+   Statement slides: few words, large, centred, LIGHT sans on white. Content slides: small title top-left,
+   plain code on white. Emphasis: big red heavy text. Quotes: Lobster script. */
+.slidev-layout { background: #fff; }
+.slidev-layout h1 {
+  font-family: 'Lato', 'Calibri', 'Aptos', 'Helvetica Neue', Arial, sans-serif !important;
+  font-weight: 400 !important;
+  font-size: 2.1rem !important;
+  line-height: 1.15 !important;
+  color: #111 !important;
+  text-align: left;
+  margin-bottom: 1rem !important;
+}
+html.dark .slidev-layout h1 { color: #f8fafc !important; }
+.slidev-layout p, .slidev-layout li { font-family: 'Lato', sans-serif; font-size: 1.6rem; line-height: 1.4; font-weight: 300; }
+.statement {
+  font-family: 'Lato', 'Calibri', 'Aptos', sans-serif;
+  font-weight: 300;
+  font-size: 4.2rem;
+  line-height: 1.15;
+  text-align: center;
+  color: #111;
+}
+.statement.medium { font-size: 3.3rem; }
+.shout {
+  font-family: 'Arial Black', 'Lato', sans-serif;
+  font-weight: 900;
+  color: #e3001b;
+  font-size: 4.4rem;
+  line-height: 1.05;
+  text-align: center;
+}
+.hand {
+  font-family: 'Lobster', cursive;
+  font-size: 4rem;
+  line-height: 1.2;
+  text-align: center;
+  color: #111;
+}
+.fade-bg { opacity: 0.18; }
+.cmdline {
+  position: absolute; left: 3.5rem; bottom: 1.4rem;
+  font-family: 'JetBrains Mono', monospace; font-size: 1rem; opacity: 0.55;
+}
+.cmdline::before { content: '$ '; }
+.mascot { position: absolute; right: 1.6rem; bottom: 1.2rem; height: 5.5rem; }
+.qr-corner { position: absolute; top: 1.2rem; right: 1.4rem; width: 6.5rem; }
+/* code on white, no grey box, like the pptx code slides */
+.slidev-layout pre, .slidev-layout .shiki {
+  background: transparent !important;
+  font-size: 1.6rem !important; line-height: 1.55 !important;
+  padding: 0.2rem 0 !important;
+}
+.tag-bad { font-size: 1.05rem !important; }
+.guide-code pre, .guide-code .shiki { font-size: 0.9rem !important; line-height: 1.45 !important; }
+.guide-h { font-family: 'Lato', sans-serif; font-weight: 400; font-size: 1.8rem; margin-bottom: 0.4rem; }
+
+/* ── Annotations + thin-line diagrams (v4) ── */
+.callout {
+  position: absolute;
+  color: #e3001b;
+  font-family: 'Lato', sans-serif;
+  font-weight: 700;
+  font-size: 1.3rem;
+  line-height: 1.2;
+  text-align: left;
+}
+.callout.right { text-align: right; }
+.code-md pre, .code-md .shiki { font-size: 1.35rem !important; line-height: 1.6 !important; }
+.code-sm pre, .code-sm .shiki { font-size: 1.1rem !important; line-height: 1.55 !important; }
+.dbox {
+  display: inline-block;
+  border: 2px solid #333;
+  border-radius: 6px;
+  padding: 0.25rem 0.7rem;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 1rem;
+  background: #fff;
+  white-space: nowrap;
+}
+.dbox.red { border-color: #e3001b; color: #e3001b; }
+.dbox.grey { border-color: #bbb; color: #999; }
+.dbox.big { font-size: 1.25rem; padding: 0.4rem 0.9rem; }
+.dbox.dashed { border-style: dashed; }
+.lbl { font-family: 'Lato', sans-serif; font-size: 1.05rem; color: #555; }
+.lbl.red { color: #e3001b; font-weight: 700; }
+.num { font-family: 'Lato', sans-serif; font-weight: 300; font-size: 3.2rem; line-height: 1; }
+.num.red { color: #e3001b; font-weight: 700; }
+html.dark .dbox { background: #111; border-color: #ddd; }
+
+.dbox.sm { font-size: 0.85rem; padding: 0.2rem 0.5rem; }
+.tool-card { display: flex; gap: 1.2rem; align-items: center; text-align: left; border: 2px solid #333; border-radius: 10px; padding: 1rem 1.2rem; }
+.guide-code pre, .guide-code .shiki { font-size: 1.05rem !important; line-height: 1.5 !important; }
+.takeaways li { font-size: 2.1rem !important; line-height: 1.9 !important; font-weight: 300; }
+.takeaways li strong { font-weight: 700; }
+
+/* ── v9 style pass: use the whole slide ── */
+/* one-liner commands: big, in the optical centre, annotation under the part that matters */
+.hero { position: absolute; left: 56px; right: 56px; top: 205px; }
+.hero pre, .hero .shiki { font-size: 1.8rem !important; line-height: 1.5 !important; }
+/* a red note directly under the code line it explains (anchored by position, no arrow needed) */
+.note { font-family: 'Lato', sans-serif; color: #e3001b; font-weight: 700; font-size: 1.35rem; line-height: 1.25; margin: 0.1rem 0 1.3rem; }
+.slidev-layout .note p { font-size: inherit; font-weight: inherit; line-height: inherit; margin: 0; }
+.mono { font-family: 'JetBrains Mono', monospace; font-weight: 400; }
+/* shout over a faded background, centred on the slide */
+.stage { position: absolute; left: 56px; right: 56px; top: 110px; bottom: 80px; display: flex; align-items: center; justify-content: center; }
+.shout.xl { font-size: 7.5rem; }
+.fade-bg.big pre, .fade-bg.big .shiki { font-size: 1.75rem !important; }
+.code-lg pre, .code-lg .shiki { font-size: 1.4rem !important; line-height: 1.55 !important; }
+.code-xl pre, .code-xl .shiki { font-size: 1.9rem !important; line-height: 1.5 !important; }
+/* typeset tool output (instead of an unreadable screenshot) */
+.out { font-family: 'Lato', sans-serif; font-weight: 300; font-size: 1.75rem; line-height: 1.45; color: #111; }
+.out .mono { font-size: 0.92em; }
+.out .red { color: #e3001b; font-weight: 700; }
+.out .tag { font-family: 'Lato', sans-serif; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.08em; color: #e3001b; border: 1.5px solid #e3001b; border-radius: 4px; padding: 0.05rem 0.4rem; vertical-align: 0.25em; margin-right: 0.5rem; }
+.out .src { font-size: 1rem; color: #888; margin-top: 1.2rem; }
+/* bytes drawn to scale (8 bytes of data, 24+ bytes of memory) */
+.bytes { display: flex; flex-direction: column; gap: 1.6rem; }
+.brow { display: flex; align-items: center; gap: 0; font-family: 'JetBrains Mono', monospace; }
+.bname { width: 150px; font-size: 1.15rem; }
+.seg { display: inline-flex; align-items: center; justify-content: center; height: 54px; border: 1.5px solid #333; margin-left: -1.5px; font-size: 1rem; color: #555; }
+.seg.hdr { color: #e3001b; border-color: #e3001b; background: #fdeced; position: relative; z-index: 1; }
+.seg.pad { color: #aaa; border-style: dashed; border-color: #aaa; }
+.seg.val { color: #111; font-weight: 700; }
+.seg.ref { color: #777; }
+.brow .arrow { margin: 0 14px; font-size: 1.6rem; }
+.btot { white-space: nowrap; margin-left: 18px; font-family: 'Lato', sans-serif; font-size: 1.6rem; font-weight: 300; }
+.btot.red { color: #e3001b; font-weight: 700; }
+/* command → result table */
+.steps { display: grid; grid-template-columns: auto 1fr; column-gap: 2.2rem; row-gap: 1.1rem; align-items: baseline; }
+.steps .cmd { font-family: 'JetBrains Mono', monospace; font-size: 1.35rem; color: #2d6a2f; }
+.steps .res { font-family: 'Lato', sans-serif; font-size: 1.9rem; font-weight: 300; }
+.steps .res.red { color: #e3001b; font-weight: 700; }
+.slidev-layout .text-block pre { color: #111 !important; }
+/* scale a whole diagram up without re-laying it out (keeps Arrow/SVG geometry) */
+.zoom-120 { zoom: 1.2; }
+.zoom-130 { zoom: 1.3; }
+.zoom-140 { zoom: 1.4; }
+.zoom-110 { zoom: 1.1; }
+.zoom-115 { zoom: 1.15; }
+
+/* ── v5 style pass ── */
+/* callout that brackets a block of code lines from the right (no arrow across the code) */
+.callout.bracket { border-left: 3px solid #e3001b; padding-left: 12px; display: flex; align-items: center; }
+/* caption under a big statement number */
+.sub { font-family: 'Lato', sans-serif; font-weight: 300; font-size: 1.6rem; text-align: center; margin-top: 0.8rem; color: #444; }
+.lbl .red, .lbl span.red { color: #e3001b; font-weight: 700; }
+/* takeaways: light and large, like the statement slides — weight 400, not 700 */
+.takeaways li { font-size: 2.6rem !important; line-height: 2 !important; }
+.takeaways li strong { font-weight: 400 !important; }
+/* screenshots of web pages: hairline frame, soft shadow */
+.shot { border: 1px solid #ddd; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,0.08); }
+/* detect-secrets counts */
+.secret-cols .srow { display: flex; justify-content: space-between; font-family: 'Lato', sans-serif; font-weight: 300; font-size: 1.55rem; line-height: 1.75; border-bottom: 1px solid #eee; }
+.secret-cols .srow b { font-weight: 700; color: #e3001b; font-variant-numeric: tabular-nums; }
+/* quotes and references from the research: light, small, grey source line */
+.cite { font-family: 'Lato', sans-serif; font-weight: 300; font-size: 1.35rem; line-height: 1.35; color: #333; max-width: 640px; text-align: left; border-left: 3px solid #ddd; padding-left: 0.9rem; }
+.cite .who { display: block; font-size: 0.95rem; color: #888; margin-top: 0.35rem; }
+.cite.bottom { position: absolute; left: 3.5rem; bottom: 4.4rem; }
+.cite.center { margin: 2.8rem auto 0; max-width: 760px; text-align: center; border-left: none; padding-left: 0; color: #555; }
+.steps .res .red { color: #e3001b; font-weight: 700; }

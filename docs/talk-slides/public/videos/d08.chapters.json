@@ -1,0 +1,18 @@
+[
+ {
+  "time": 0,
+  "label": "headline"
+ },
+ {
+  "time": 6.04,
+  "label": "threads"
+ },
+ {
+  "time": 11.56,
+  "label": "HTTP-Dispatcher locals"
+ },
+ {
+  "time": 16.62,
+  "label": "copyOfRange frame"
+ }
+]

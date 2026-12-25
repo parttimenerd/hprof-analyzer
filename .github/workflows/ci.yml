@@ -400,6 +400,44 @@ jobs:
             docs/wasm/
           retention-days: 1
 
+  # The conference talk deck (docs/talk-slides, Slidev). Built on every push and
+  # PR so a broken deck fails CI; deploy adds it to Pages under /talk/ only when
+  # the repository variable PUBLISH_TALK is 'true'. The hash router is switched
+  # on for this build only: Pages serves the site-wide 404.html for unknown
+  # paths, so history-mode deep links like /talk/12 would not reach the deck.
+  talk-slides:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs/talk-slides
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/talk-slides/package-lock.json
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Build
+        run: |
+          sed '1a\
+          routerMode: hash' slides.md > pages.md
+          npx slidev build pages.md --base "/${{ github.event.repository.name }}/talk/" --out dist
+          test -f dist/index.html
+
+      - name: Upload deck
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@v7
+        with:
+          name: pages-talk
+          path: docs/talk-slides/dist/
+          retention-days: 1
+
   # End-to-end check of the page pages-wasm built (docs/index.html is the
   # WASM browser shell): click a sample dump, run Analysis, expect a
   # populated report. Deploy waits for it, so a broken page is not published.
@@ -453,7 +491,7 @@ jobs:
           HPROF_WASM64_DIR=$GITHUB_WORKSPACE/docs/wasm64 npx playwright test browser-wasm64-fallback.spec.ts
 
   deploy:
-    needs: [changes, build-test, pages-wasm, browser-shell]
+    needs: [changes, build-test, pages-wasm, browser-shell, talk-slides]
     # Allow deploy to run even when build-test was skipped (docs-only push).
     # 'skipped' counts as success here; a genuine failure still blocks deploy.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.pages-wasm.result == 'success' && needs.browser-shell.result == 'success' && (needs.build-test.result == 'success' || needs.build-test.result == 'skipped') }}
@@ -518,6 +556,16 @@ jobs:
         with:
           name: pages-wasm
           path: docs
+
+      # The talk deck, only once PUBLISH_TALK is switched on (Settings → Secrets
+      # and variables → Actions → Variables). A failed deck build never blocks
+      # the rest of the site: talk-slides is not part of deploy's condition.
+      - name: Download talk deck
+        if: vars.PUBLISH_TALK == 'true' && needs.talk-slides.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pages-talk
+          path: docs/talk
 
       - uses: actions/configure-pages@v6
         with:

@@ -108,6 +108,12 @@ docs/oql/index.html
 # Conference-talk notes, resources and demos: local only, never committed.
 /talk-*
 /docs/talk-*
+# …except the slide deck, which CI builds (and publishes to Pages under /talk/ when the
+# repository variable PUBLISH_TALK is 'true'). Its local install and build stay out.
+!/docs/talk-slides/
+/docs/talk-slides/node_modules
+/docs/talk-slides/dist
+/docs/talk-slides/pages.md
 
 # Internal working notes (design drafts, bug lists, QA records): local only.
 docs/notes/

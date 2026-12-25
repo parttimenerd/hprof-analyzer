@@ -1,0 +1,16 @@
+{
+  "name": "jvm-oom-now-what-slides",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "slidev slides.md --open --port 3034",
+    "build": "slidev build slides.md",
+    "export": "slidev export slides.md --output ../talk-jvm-oom-now-what.pdf"
+  },
+  "dependencies": {
+    "@slidev/cli": "53.0.0",
+    "@slidev/theme-seriph": "0.25.0",
+    "vue": "3.5.43",
+    "vite": "8.3.4"
+  }
+}

@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" font-family="Lato, Helvetica Neue, Arial, sans-serif" role="img" aria-label="DDR4 8 Gb DRAM contract price, Jan 2022 to Nov 2026: from $1.35 in Jan 2025 to $28 in Nov 2026">
+<rect width="1600" height="900" fill="#191919"/>
+<text x="150" y="92" font-size="46" font-weight="400" fill="#efefef">DRAM chips got 20× more expensive in under two years</text>
+<text x="150" y="146" font-size="28" fill="#9c9c9c">DDR4 8 Gb DRAM chip (= 1 GB), monthly contract price in USD</text>
+<line x1="150" x2="1460" y1="770.0" y2="770.0" stroke="#474747" stroke-width="1"/>
+<text x="132" y="779.0" font-size="26" text-anchor="end" fill="#9c9c9c">$0</text>
+<line x1="150" x2="1460" y1="676.7" y2="676.7" stroke="#303030" stroke-width="1"/>
+<text x="132" y="685.7" font-size="26" text-anchor="end" fill="#9c9c9c">$5</text>
+<line x1="150" x2="1460" y1="583.3" y2="583.3" stroke="#303030" stroke-width="1"/>
+<text x="132" y="592.3" font-size="26" text-anchor="end" fill="#9c9c9c">$10</text>
+<line x1="150" x2="1460" y1="490.0" y2="490.0" stroke="#303030" stroke-width="1"/>
+<text x="132" y="499.0" font-size="26" text-anchor="end" fill="#9c9c9c">$15</text>
+<line x1="150" x2="1460" y1="396.7" y2="396.7" stroke="#303030" stroke-width="1"/>
+<text x="132" y="405.7" font-size="26" text-anchor="end" fill="#9c9c9c">$20</text>
+<line x1="150" x2="1460" y1="303.3" y2="303.3" stroke="#303030" stroke-width="1"/>
+<text x="132" y="312.3" font-size="26" text-anchor="end" fill="#9c9c9c">$25</text>
+<line x1="150" x2="1460" y1="210.0" y2="210.0" stroke="#303030" stroke-width="1"/>
+<text x="132" y="219.0" font-size="26" text-anchor="end" fill="#9c9c9c">$30</text>
+<line x1="150.0" x2="150.0" y1="770" y2="780" stroke="#474747" stroke-width="1"/>
+<text x="150.0" y="814" font-size="26" text-anchor="middle" fill="#9c9c9c">2022</text>
+<line x1="421.0" x2="421.0" y1="770" y2="780" stroke="#474747" stroke-width="1"/>
+<text x="421.0" y="814" font-size="26" text-anchor="middle" fill="#9c9c9c">2023</text>
+<line x1="692.1" x2="692.1" y1="770" y2="780" stroke="#474747" stroke-width="1"/>
+<text x="692.1" y="814" font-size="26" text-anchor="middle" fill="#9c9c9c">2024</text>
+<line x1="963.1" x2="963.1" y1="770" y2="780" stroke="#474747" stroke-width="1"/>
+<text x="963.1" y="814" font-size="26" text-anchor="middle" fill="#9c9c9c">2025</text>
+<line x1="1234.1" x2="1234.1" y1="770" y2="780" stroke="#474747" stroke-width="1"/>
+<text x="1234.1" y="814" font-size="26" text-anchor="middle" fill="#9c9c9c">2026</text>
+<polygon points="150.0,770.0 150.0,706.3 172.6,706.3 195.2,706.3 217.8,706.3 240.3,707.5 262.9,707.5 285.5,716.2 308.1,716.8 330.7,716.8 353.3,728.7 375.9,728.7 398.4,728.7 421.0,736.2 443.6,736.2 466.2,736.2 488.8,742.9 511.4,743.9 534.0,744.6 556.6,745.0 579.1,745.7 601.7,745.7 624.3,742.0 646.9,741.1 669.5,739.2 692.1,736.4 714.7,736.4 737.2,736.4 759.8,730.8 782.4,730.8 805.0,730.8 827.6,730.8 850.2,731.7 872.8,738.3 895.3,738.3 917.9,744.8 940.5,744.8 963.1,744.8 985.7,744.8 1008.3,744.8 1030.9,739.2 1053.4,730.8 1076.0,721.5 1098.6,697.2 1121.2,663.6 1143.8,652.4 1166.4,639.3 1189.0,618.8 1211.6,596.4 1234.1,555.3 1256.7,527.3 1279.3,527.3 1301.9,471.3 1324.5,396.7 1347.1,378.0 1369.7,322.0 1392.2,303.3 1414.8,284.7 1437.4,256.7 1460.0,247.3 1460.0,770.0" fill="#ff4d5e" fill-opacity="0.10"/>
+<polyline points="150.0,706.3 172.6,706.3 195.2,706.3 217.8,706.3 240.3,707.5 262.9,707.5 285.5,716.2 308.1,716.8 330.7,716.8 353.3,728.7 375.9,728.7 398.4,728.7 421.0,736.2 443.6,736.2 466.2,736.2 488.8,742.9 511.4,743.9 534.0,744.6 556.6,745.0 579.1,745.7 601.7,745.7 624.3,742.0 646.9,741.1 669.5,739.2 692.1,736.4 714.7,736.4 737.2,736.4 759.8,730.8 782.4,730.8 805.0,730.8 827.6,730.8 850.2,731.7 872.8,738.3 895.3,738.3 917.9,744.8 940.5,744.8 963.1,744.8 985.7,744.8 1008.3,744.8 1030.9,739.2 1053.4,730.8 1076.0,721.5 1098.6,697.2 1121.2,663.6 1143.8,652.4 1166.4,639.3 1189.0,618.8 1211.6,596.4 1234.1,555.3 1256.7,527.3 1279.3,527.3 1301.9,471.3 1324.5,396.7 1347.1,378.0 1369.7,322.0 1392.2,303.3 1414.8,284.7 1437.4,256.7 1460.0,247.3" fill="none" stroke="#ff4d5e" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="150.0" cy="706.3" r="14" fill="transparent"><title>2022-01: $3.41 per 8 Gb chip</title></circle>
+<circle cx="172.6" cy="706.3" r="14" fill="transparent"><title>2022-02: $3.41 per 8 Gb chip</title></circle>
+<circle cx="195.2" cy="706.3" r="14" fill="transparent"><title>2022-03: $3.41 per 8 Gb chip</title></circle>
+<circle cx="217.8" cy="706.3" r="14" fill="transparent"><title>2022-04: $3.41 per 8 Gb chip</title></circle>
+<circle cx="240.3" cy="707.5" r="14" fill="transparent"><title>2022-05: $3.35 per 8 Gb chip</title></circle>
+<circle cx="262.9" cy="707.5" r="14" fill="transparent"><title>2022-06: $3.35 per 8 Gb chip</title></circle>
+<circle cx="285.5" cy="716.2" r="14" fill="transparent"><title>2022-07: $2.88 per 8 Gb chip</title></circle>
+<circle cx="308.1" cy="716.8" r="14" fill="transparent"><title>2022-08: $2.85 per 8 Gb chip</title></circle>
+<circle cx="330.7" cy="716.8" r="14" fill="transparent"><title>2022-09: $2.85 per 8 Gb chip</title></circle>
+<circle cx="353.3" cy="728.7" r="14" fill="transparent"><title>2022-10: $2.21 per 8 Gb chip</title></circle>
+<circle cx="375.9" cy="728.7" r="14" fill="transparent"><title>2022-11: $2.21 per 8 Gb chip</title></circle>
+<circle cx="398.4" cy="728.7" r="14" fill="transparent"><title>2022-12: $2.21 per 8 Gb chip</title></circle>
+<circle cx="421.0" cy="736.2" r="14" fill="transparent"><title>2023-01: $1.81 per 8 Gb chip</title></circle>
+<circle cx="443.6" cy="736.2" r="14" fill="transparent"><title>2023-02: $1.81 per 8 Gb chip</title></circle>
+<circle cx="466.2" cy="736.2" r="14" fill="transparent"><title>2023-03: $1.81 per 8 Gb chip</title></circle>
+<circle cx="488.8" cy="742.9" r="14" fill="transparent"><title>2023-04: $1.45 per 8 Gb chip</title></circle>
+<circle cx="511.4" cy="743.9" r="14" fill="transparent"><title>2023-05: $1.40 per 8 Gb chip</title></circle>
+<circle cx="534.0" cy="744.6" r="14" fill="transparent"><title>2023-06: $1.36 per 8 Gb chip</title></circle>
+<circle cx="556.6" cy="745.0" r="14" fill="transparent"><title>2023-07: $1.34 per 8 Gb chip</title></circle>
+<circle cx="579.1" cy="745.7" r="14" fill="transparent"><title>2023-08: $1.30 per 8 Gb chip</title></circle>
+<circle cx="601.7" cy="745.7" r="14" fill="transparent"><title>2023-09: $1.30 per 8 Gb chip</title></circle>
+<circle cx="624.3" cy="742.0" r="14" fill="transparent"><title>2023-10: $1.50 per 8 Gb chip</title></circle>
+<circle cx="646.9" cy="741.1" r="14" fill="transparent"><title>2023-11: $1.55 per 8 Gb chip</title></circle>
+<circle cx="669.5" cy="739.2" r="14" fill="transparent"><title>2023-12: $1.65 per 8 Gb chip</title></circle>
+<circle cx="692.1" cy="736.4" r="14" fill="transparent"><title>2024-01: $1.80 per 8 Gb chip</title></circle>
+<circle cx="714.7" cy="736.4" r="14" fill="transparent"><title>2024-02: $1.80 per 8 Gb chip</title></circle>
+<circle cx="737.2" cy="736.4" r="14" fill="transparent"><title>2024-03: $1.80 per 8 Gb chip</title></circle>
+<circle cx="759.8" cy="730.8" r="14" fill="transparent"><title>2024-04: $2.10 per 8 Gb chip</title></circle>
+<circle cx="782.4" cy="730.8" r="14" fill="transparent"><title>2024-05: $2.10 per 8 Gb chip</title></circle>
+<circle cx="805.0" cy="730.8" r="14" fill="transparent"><title>2024-06: $2.10 per 8 Gb chip</title></circle>
+<circle cx="827.6" cy="730.8" r="14" fill="transparent"><title>2024-07: $2.10 per 8 Gb chip</title></circle>
+<circle cx="850.2" cy="731.7" r="14" fill="transparent"><title>2024-08: $2.05 per 8 Gb chip</title></circle>
+<circle cx="872.8" cy="738.3" r="14" fill="transparent"><title>2024-09: $1.70 per 8 Gb chip</title></circle>
+<circle cx="895.3" cy="738.3" r="14" fill="transparent"><title>2024-10: $1.70 per 8 Gb chip</title></circle>
+<circle cx="917.9" cy="744.8" r="14" fill="transparent"><title>2024-11: $1.35 per 8 Gb chip</title></circle>
+<circle cx="940.5" cy="744.8" r="14" fill="transparent"><title>2024-12: $1.35 per 8 Gb chip</title></circle>
+<circle cx="963.1" cy="744.8" r="14" fill="transparent"><title>2025-01: $1.35 per 8 Gb chip</title></circle>
+<circle cx="985.7" cy="744.8" r="14" fill="transparent"><title>2025-02: $1.35 per 8 Gb chip</title></circle>
+<circle cx="1008.3" cy="744.8" r="14" fill="transparent"><title>2025-03: $1.35 per 8 Gb chip</title></circle>
+<circle cx="1030.9" cy="739.2" r="14" fill="transparent"><title>2025-04: $1.65 per 8 Gb chip</title></circle>
+<circle cx="1053.4" cy="730.8" r="14" fill="transparent"><title>2025-05: $2.10 per 8 Gb chip</title></circle>
+<circle cx="1076.0" cy="721.5" r="14" fill="transparent"><title>2025-06: $2.60 per 8 Gb chip</title></circle>
+<circle cx="1098.6" cy="697.2" r="14" fill="transparent"><title>2025-07: $3.90 per 8 Gb chip</title></circle>
+<circle cx="1121.2" cy="663.6" r="14" fill="transparent"><title>2025-08: $5.70 per 8 Gb chip</title></circle>
+<circle cx="1143.8" cy="652.4" r="14" fill="transparent"><title>2025-09: $6.30 per 8 Gb chip</title></circle>
+<circle cx="1166.4" cy="639.3" r="14" fill="transparent"><title>2025-10: $7.00 per 8 Gb chip</title></circle>
+<circle cx="1189.0" cy="618.8" r="14" fill="transparent"><title>2025-11: $8.10 per 8 Gb chip</title></circle>
+<circle cx="1211.6" cy="596.4" r="14" fill="transparent"><title>2025-12: $9.30 per 8 Gb chip</title></circle>
+<circle cx="1234.1" cy="555.3" r="14" fill="transparent"><title>2026-01: $11.50 per 8 Gb chip</title></circle>
+<circle cx="1256.7" cy="527.3" r="14" fill="transparent"><title>2026-02: $13.00 per 8 Gb chip</title></circle>
+<circle cx="1279.3" cy="527.3" r="14" fill="transparent"><title>2026-03: $13.00 per 8 Gb chip</title></circle>
+<circle cx="1301.9" cy="471.3" r="14" fill="transparent"><title>2026-04: $16.00 per 8 Gb chip</title></circle>
+<circle cx="1324.5" cy="396.7" r="14" fill="transparent"><title>2026-05: $20.00 per 8 Gb chip</title></circle>
+<circle cx="1347.1" cy="378.0" r="14" fill="transparent"><title>2026-06: $21.00 per 8 Gb chip</title></circle>
+<circle cx="1369.7" cy="322.0" r="14" fill="transparent"><title>2026-07: $24.00 per 8 Gb chip</title></circle>
+<circle cx="1392.2" cy="303.3" r="14" fill="transparent"><title>2026-08: $25.00 per 8 Gb chip</title></circle>
+<circle cx="1414.8" cy="284.7" r="14" fill="transparent"><title>2026-09: $26.00 per 8 Gb chip</title></circle>
+<circle cx="1437.4" cy="256.7" r="14" fill="transparent"><title>2026-10: $27.50 per 8 Gb chip</title></circle>
+<circle cx="1460.0" cy="247.3" r="14" fill="transparent"><title>2026-11: $28.00 per 8 Gb chip</title></circle>
+<circle cx="963.1" cy="744.8" r="8" fill="#ff4d5e" stroke="#191919" stroke-width="3"/>
+<text x="963.1" y="714.8" font-size="28" font-weight="600" text-anchor="middle" fill="#efefef">$1.35</text>
+<text x="963.1" y="678.8" font-size="24" text-anchor="middle" fill="#9c9c9c">Jan 2025</text>
+<circle cx="1460.0" cy="247.3" r="9" fill="#ff4d5e" stroke="#191919" stroke-width="3"/>
+<text x="1480.0" y="257.3" font-size="34" font-weight="700" fill="#efefef">$28</text>
+<text x="1480.0" y="291.3" font-size="24" fill="#9c9c9c">Nov 2026</text>
+<text x="1142.4" y="452.7" font-size="24" text-anchor="end" fill="#9c9c9c">memory makers move wafers</text>
+<text x="1142.4" y="484.7" font-size="24" text-anchor="end" fill="#9c9c9c">to HBM for AI, end DDR4</text>
+<text x="150" y="860" font-size="20" fill="#9c9c9c">Source: DRAMeXchange / TrendForce, DDR4 8Gb (1Gx8) contract price, via siliconanalysts.com (Dec 2026)</text>
+</svg>
