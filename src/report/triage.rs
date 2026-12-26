@@ -691,17 +691,35 @@ fn consolidate(r: &Report, mut signals: Vec<TriageSignal>) -> Vec<TriageSignal> 
         }
         drop.push("heap-composition-skew");
     }
+    // A SubList chain is a linked-list-shaped heap too; the deep-chain advice
+    // ("use an array-backed container like ArrayList") contradicts its fix.
+    if has(&signals, "sublist-backing-leak") {
+        drop.push("deep-retention-chain");
+    }
     signals.retain(|s| !drop.contains(&s.id.as_str()));
-    // A last-straw `oom-thrower` (informational) follows the headline instead of leading.
-    if let Some(i) = signals
-        .iter()
-        .position(|s| s.id == "oom-thrower" && s.severity == TriageSeverity::Info)
-    {
-        if let Some(h) = signals.iter().position(|s| s.id == "headline-retainer") {
-            if h > i {
-                let oom = signals.remove(i);
-                signals.insert(h, oom);
-            }
+    // `oom-thrower` leads only when nothing else says where the heap went. When
+    // another signal at warning or above does (an accumulation filled the heap),
+    // the failed allocation is just the last straw: informational, right after it.
+    if let Some(i) = signals.iter().position(|s| s.id == "oom-thrower") {
+        let explains = |s: &TriageSignal| {
+            s.id != "oom-thrower"
+                && s.id != "gc-waste"
+                && matches!(
+                    s.severity,
+                    TriageSeverity::Warning | TriageSeverity::Critical
+                )
+        };
+        if let (Some(e), Some((who, alloc, called_from))) =
+            (signals.iter().position(explains), oom_chain(r))
+        {
+            let mut oom = signals.remove(i);
+            oom.severity = TriageSeverity::Info;
+            oom.detail = format!(
+                "{who} hit the `OutOfMemoryError` in `{alloc}`{called_from}: the last straw. The heap was already full of what the signals above name; this allocation just did not fit any more."
+            );
+            // `e` indexed the list before the removal.
+            let at = if e > i { e } else { e + 1 };
+            signals.insert(at.min(signals.len()), oom);
         }
     }
     signals
@@ -1843,12 +1861,19 @@ impl Rule for ConstantValueArrays {
             return None;
         }
         let big = Self::counted_rows(r).max_by_key(|row| row.shallow)?;
+        // Zero-filled arrays were allocated but never written (pre-sized buffers,
+        // payload placeholders): a shared constant is the wrong fix for those.
+        let advice = if big.value == 0 {
+            "zero-filled, i.e. allocated but never written (pre-sized buffers or payloads) — allocate them when the data arrives, or size them to it"
+        } else {
+            "replace duplicates with a shared constant (e.g. `static final byte[] EMPTY = new byte[0]`)"
+        };
         Some(signal_cls(
             "constant-value-arrays",
             TriageSeverity::Info,
             "Constant-Value Arrays",
             format!(
-                "{} in single-value primitive arrays; biggest group `{}` × {} instances — replace duplicates with a shared constant (e.g. `static final byte[] EMPTY = new byte[0]`).{}",
+                "{} in single-value primitive arrays; biggest group `{}` × {} instances, {advice}.{}",
                 format_bytes(sum),
                 big.array_class,
                 fmt_count(big.objects),
@@ -2393,7 +2418,14 @@ impl Rule for StaticFieldAnchor {
                 .map_or(s.pretty_class.as_str(), |c| c.class_name.as_str())
         };
         let total = r.leaks.total_shallow;
-        let pct = pct_of(s.retained, total);
+        // The size of what the field holds when known, not the suspect's (a class
+        // loader suspect holds every class, one of which has the static field).
+        let retained = if has_static_owner && s.owner_static_target_retained > 0 {
+            s.owner_static_target_retained
+        } else {
+            s.retained
+        };
+        let pct = pct_of(retained, total);
         if pct < STATIC_ANCHOR_PCT {
             return None;
         }
@@ -2437,7 +2469,7 @@ impl Rule for StaticFieldAnchor {
                 subject,
                 anchor,
                 root_note,
-                format_bytes(s.retained),
+                format_bytes(retained),
                 pct,
             ),
             Some(("leak-suspects", "Leak Suspects")),
@@ -2770,6 +2802,15 @@ impl Rule for SparseObjectArrays {
             || pct_of(wasted, total_heap) < SPARSE_ARRAY_WASTED_PCT
         {
             return None;
+        }
+        // The same bytes as `over-capacity-collections` (a collection's backing
+        // array is also a sparse object array): reported once, there.
+        if OverCapacityCollections.eval(r).is_some() {
+            if let Some(overcap) = OverCapacityCollections.recoverable_bytes(r) {
+                if overcap.abs_diff(wasted) <= wasted / 20 {
+                    return None;
+                }
+            }
         }
         Some(signal(
             "sparse-object-arrays",
@@ -3150,7 +3191,10 @@ impl Rule for EmptyCollectionCemetery {
         if share_pct < EMPTY_COLL_SHARE_PCT && cbs.empty_count < EMPTY_COLL_FLOOR {
             return None;
         }
-        let sentinel_clause = if cbs.singleton_sentinels > 0 {
+        // Only worth a word when they are a noticeable share of the empties.
+        let sentinel_clause = if cbs.singleton_sentinels > 0
+            && cbs.singleton_sentinels.saturating_mul(100) >= cbs.empty_count
+        {
             format!(
                 " ({} additional empties are recognized JDK/Scala singleton \
                  sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — \
@@ -4547,89 +4591,86 @@ impl Rule for ThreadLocalValueRetention {
 /// the heap (a 40-billion-digit `StringBuilder` leaves a 4 MB dump behind).
 /// Reads `threads.threads[*].frames` (rendered, top of stack first).
 struct OomThrower;
-impl Rule for OomThrower {
-    fn eval(&self, r: &Report) -> Option<TriageSignal> {
-        let is_ctor = |f: &str| {
-            [
-                "java.lang.OutOfMemoryError.<init>",
-                "java.lang.VirtualMachineError.<init>",
-                "java.lang.Error.<init>",
-                "java.lang.Throwable.<init>",
-                "java.lang.Throwable.fillInStackTrace",
-            ]
+
+/// `(who, failed allocation frame, ", called from `a` ← `b`")` for the thread
+/// whose top frames are the `OutOfMemoryError` constructor chain.
+fn oom_chain(r: &Report) -> Option<(String, String, String)> {
+    let is_ctor = |f: &str| {
+        [
+            "java.lang.OutOfMemoryError.<init>",
+            "java.lang.VirtualMachineError.<init>",
+            "java.lang.Error.<init>",
+            "java.lang.Throwable.<init>",
+            "java.lang.Throwable.fillInStackTrace",
+        ]
+        .iter()
+        .any(|p| f.starts_with(p))
+    };
+    let (t, alloc_at) = r.threads.threads.iter().find_map(|t| {
+        let oom = t
+            .frames
+            .iter()
+            .take(6)
+            .position(|f| f.starts_with("java.lang.OutOfMemoryError.<init>"))?;
+        // Skip the rest of the exception's constructor chain.
+        let first = oom + t.frames[oom..].iter().take_while(|f| is_ctor(f)).count();
+        (first < t.frames.len()).then_some((t, first))
+    })?;
+    let is_jdk = |f: &str| {
+        ["java.", "javax.", "jdk.", "sun.", "com.sun."]
             .iter()
             .any(|p| f.starts_with(p))
-        };
-        let (t, alloc_at) = r.threads.threads.iter().find_map(|t| {
-            let oom = t
-                .frames
-                .iter()
-                .take(6)
-                .position(|f| f.starts_with("java.lang.OutOfMemoryError.<init>"))?;
-            // Skip the rest of the exception's constructor chain.
-            let first = oom + t.frames[oom..].iter().take_while(|f| is_ctor(f)).count();
-            (first < t.frames.len()).then_some((t, first))
-        })?;
-        let is_jdk = |f: &str| {
-            ["java.", "javax.", "jdk.", "sun.", "com.sun."]
-                .iter()
-                .any(|p| f.starts_with(p))
-        };
-        // The failed allocation, then its callers down to (and including) the
-        // first application frame — capped, so a deep JDK stack stays readable.
-        let mut chain: Vec<&str> = Vec::new();
-        for f in t.frames[alloc_at..].iter().take(6) {
-            chain.push(f.as_str());
-            if !is_jdk(f) {
-                break;
-            }
+    };
+    // The failed allocation, then its callers down to (and including) the
+    // first application frame — capped, so a deep JDK stack stays readable.
+    let mut chain: Vec<&str> = Vec::new();
+    for f in t.frames[alloc_at..].iter().take(6) {
+        chain.push(f.as_str());
+        if !is_jdk(f) {
+            break;
         }
-        let who = t
-            .name
-            .as_deref()
-            .filter(|n| !n.is_empty())
-            .map(|n| format!("Thread `{n}`"))
-            .unwrap_or_else(|| "A thread".to_string());
-        let (alloc, callers) = chain.split_first()?;
-        let called_from = if callers.is_empty() {
-            String::new()
-        } else {
-            format!(
-                ", called from {}",
-                callers
-                    .iter()
-                    .map(|f| format!("`{f}`"))
-                    .collect::<Vec<_>>()
-                    .join(" ← ")
-            )
-        };
-        // When one retainer already holds most of the heap, the failed
-        // allocation is only the last straw (a HashMap table in the millionth
-        // constructor call); the headline tells the story. Otherwise — nothing
-        // dominates, e.g. the one huge allocation never fit — the stack is the
-        // evidence, so it leads.
-        let held_elsewhere = has_dominant_culprit(r);
-        let (severity, detail) = if held_elsewhere {
-            (
-                TriageSeverity::Info,
-                format!(
-                    "{who} hit the `OutOfMemoryError` in `{alloc}`{called_from}: the last straw. The heap was already full of what the headline names; this allocation just did not fit any more."
-                ),
-            )
-        } else {
-            (
-                TriageSeverity::Critical,
-                format!(
-                    "{who} was throwing the `OutOfMemoryError` when the dump was written: the allocation that failed is in `{alloc}`{called_from}. The memory it asked for never made it into the heap ({} reachable), so the stack is the evidence — check what size that code was asked to allocate.",
-                    format_bytes(r.leaks.total_shallow),
-                ),
-            )
-        };
+    }
+    let who = t
+        .name
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .map(|n| format!("Thread `{n}`"))
+        .unwrap_or_else(|| "A thread".to_string());
+    let (alloc, callers) = chain.split_first()?;
+    let called_from = if callers.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ", called from {}",
+            callers
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(" ← ")
+        )
+    };
+    Some((who, alloc.to_string(), called_from))
+}
+
+/// The thread that was throwing the `OutOfMemoryError` when the dump was
+/// written: its top frames are `OutOfMemoryError.<init>` (and the `Throwable`
+/// constructor chain above it). The frames below are the allocation that
+/// failed. Emitted as the lead (critical): the memory that was asked for is
+/// not in the heap, so the stack is the evidence. `consolidate` turns it into
+/// an informational "last straw" when another signal already explains where
+/// the heap went (an accumulation filled it; this allocation just did not fit).
+/// Reads `threads.threads[*].frames` (rendered, top of stack first).
+impl Rule for OomThrower {
+    fn eval(&self, r: &Report) -> Option<TriageSignal> {
+        let (who, alloc, called_from) = oom_chain(r)?;
         Some(signal(
             "oom-thrower",
-            severity,
+            TriageSeverity::Critical,
             "OutOfMemoryError Thrown Here",
-            detail,
+            format!(
+                "{who} was throwing the `OutOfMemoryError` when the dump was written: the allocation that failed is in `{alloc}`{called_from}. The memory it asked for never made it into the heap ({} reachable), so the stack is the evidence — check what size that code was asked to allocate.",
+                format_bytes(r.leaks.total_shallow),
+            ),
             Some(("threads", "Threads")),
         ))
     }
@@ -5641,6 +5682,189 @@ mod tests {
         let h = ids.iter().position(|&x| x == "headline-retainer").unwrap();
         let o = ids.iter().position(|&x| x == "oom-thrower").unwrap();
         assert!(h < o, "the headline leads, the last straw follows: {ids:?}");
+    }
+
+    #[test]
+    fn oom_thrower_is_the_last_straw_whenever_another_signal_explains_the_heap() {
+        // threadlocal-pool / classloader-per-tenant: no single culprit, but a
+        // warning signal says where the memory is (here: 128 MB off-heap).
+        let mut r = base_report();
+        r.leaks.total_shallow = 60_000_000;
+        r.leak_indicators.direct_byte_buffer_capacity_sum = 128 * 1024 * 1024;
+        r.threads.threads = vec![ThreadInfo {
+            name: Some("pool-1-thread-4".into()),
+            frames: vec![
+                "java.lang.OutOfMemoryError.<init> (OutOfMemoryError.java:48)".into(),
+                "java.lang.StringUTF16.compress (StringUTF16.java:160)".into(),
+                "Audit.record (Audit.java:12)".into(),
+            ],
+            ..Default::default()
+        }];
+        let fired = evaluate_triage(&r);
+        let ids: Vec<&str> = fired.iter().map(|s| s.id.as_str()).collect();
+        let oom = fired
+            .iter()
+            .find(|s| s.id == "oom-thrower")
+            .expect("still reported");
+        assert_eq!(oom.severity, TriageSeverity::Info, "{}", oom.detail);
+        assert!(oom.detail.contains("last straw"), "{}", oom.detail);
+        assert!(
+            oom.detail.contains("Audit.record (Audit.java:12)"),
+            "{}",
+            oom.detail
+        );
+        let w = ids.iter().position(|&x| x == "off-heap").unwrap();
+        let o = ids.iter().position(|&x| x == "oom-thrower").unwrap();
+        assert!(w < o, "the explaining signal leads: {ids:?}");
+    }
+
+    #[test]
+    fn oom_thrower_leads_when_every_other_signal_is_informational() {
+        // parse-bomb-huge: a 4 MB baseline heap, the failed allocation is not in it.
+        let mut r = base_report();
+        r.leaks.total_shallow = 4_000_000;
+        r.overview.heap_fragmentation_ratio = 0.49;
+        r.overview.unreachable_shallow = 3_900_000; // gc-waste, informational
+        r.threads.threads = vec![ThreadInfo {
+            name: Some("HTTP-Dispatcher".into()),
+            frames: vec![
+                "java.lang.OutOfMemoryError.<init> (OutOfMemoryError.java:48)".into(),
+                "java.lang.StringBuilder.<init> (StringBuilder.java:119)".into(),
+                "ParseBomb.parse (ParseBomb.java:93)".into(),
+            ],
+            ..Default::default()
+        }];
+        let fired = evaluate_triage(&r);
+        assert_eq!(
+            fired[0].id,
+            "oom-thrower",
+            "{:?}",
+            fired.iter().map(|s| &s.id).collect::<Vec<_>>()
+        );
+        assert_eq!(fired[0].severity, TriageSeverity::Critical);
+        assert!(
+            fired[0].detail.contains("never made it into the heap"),
+            "{}",
+            fired[0].detail
+        );
+    }
+
+    #[test]
+    fn static_field_anchor_states_the_held_objects_own_size() {
+        // heapdump-endpoint: the suspect is a class loader (4.4 MB); the static
+        // field below it holds a 1 MB list. The anchor must not lend the list
+        // the loader's size.
+        let mut r = base_report();
+        r.leaks.total_shallow = 8 * 1024 * 1024;
+        r.leaks.suspects = vec![Suspect {
+            is_single: true,
+            pretty_class: "com.sun.tools.javac.launcher.MemoryClassLoader".into(),
+            instance_count: 1,
+            retained: 4_400_000,
+            owner_static_class: "HeapdumpEndpoint".into(),
+            owner_static_field: "CACHE".into(),
+            owner_static_target_class: "java.util.ArrayList".into(),
+            owner_static_target_retained: 3 * 1024 * 1024,
+            ..Default::default()
+        }];
+        let s = StaticFieldAnchor
+            .eval(&r)
+            .expect("3 MB of 8 MB is held statically");
+        assert!(
+            s.detail.contains("retains 3.0 MB (37.5% of heap)"),
+            "{}",
+            s.detail
+        );
+        // A small held object is not an anchor finding, whatever its owner holds.
+        r.leaks.suspects[0].owner_static_target_retained = 100 * 1024;
+        assert!(StaticFieldAnchor.eval(&r).is_none(), "100 KB must not fire");
+    }
+
+    #[test]
+    fn deep_chain_is_dropped_when_the_sublist_signal_explains_the_chain() {
+        let r = base_report();
+        let mk = |id: &str, sev| signal(id, sev, id, String::new(), None);
+        let out = consolidate(
+            &r,
+            vec![
+                mk("deep-retention-chain", TriageSeverity::Warning),
+                mk("sublist-backing-leak", TriageSeverity::Warning),
+            ],
+        );
+        let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["sublist-backing-leak"],
+            "its ArrayList advice contradicts the SubList fix"
+        );
+    }
+
+    #[test]
+    fn zero_filled_arrays_are_not_told_to_share_a_constant() {
+        let mut r = base_report();
+        r.collections.constant_primitive_arrays.rows = vec![ConstantArrayRow {
+            array_class: "byte[]".into(),
+            length: 2048,
+            value: 0,
+            objects: 28_164,
+            shallow: 58_000_000,
+            ..Default::default()
+        }];
+        let s = ConstantValueArrays
+            .eval(&r)
+            .expect("55 MB of zero-filled arrays");
+        assert!(s.detail.contains("zero-filled"), "{}", s.detail);
+        assert!(!s.detail.contains("static final"), "{}", s.detail);
+        // A real constant (all 7s) keeps the share-a-constant advice.
+        r.collections.constant_primitive_arrays.rows[0].value = 7;
+        let s = ConstantValueArrays.eval(&r).unwrap();
+        assert!(s.detail.contains("static final"), "{}", s.detail);
+    }
+
+    #[test]
+    fn sparse_arrays_stay_silent_when_over_capacity_reports_the_same_bytes() {
+        // swiss-cheese: the names maps' 16-slot tables with one entry are both
+        // "under-filled collections" and "sparse object arrays".
+        let mut r = base_report();
+        r.leaks.total_shallow = 70_000_000;
+        let bucket = |wasted| FillRatioBucket {
+            lower_ratio_bp: 0,
+            upper_ratio_bp: 1_000,
+            objects: 192_770,
+            shallow: 30_000_000,
+            wasted,
+        };
+        r.collections.collection_fill_ratio.tracked = 192_770;
+        r.collections.collection_fill_ratio.buckets = vec![bucket(23_174_000)];
+        r.collections.array_fill_ratio.tracked = 192_766;
+        r.collections.array_fill_ratio.buckets = vec![bucket(23_170_000)];
+        assert!(OverCapacityCollections.eval(&r).is_some());
+        assert!(
+            SparseObjectArrays.eval(&r).is_none(),
+            "same 22 MB, already reported"
+        );
+        // Different arrays (a real sparse structure) are still reported.
+        r.collections.array_fill_ratio.buckets = vec![bucket(9_000_000)];
+        assert!(SparseObjectArrays.eval(&r).is_some());
+    }
+
+    #[test]
+    fn empty_collections_mention_singleton_sentinels_only_when_they_matter() {
+        let mut r = base_report();
+        r.overview.total_shallow = 70_000_000;
+        r.collections.collections_by_size.tracked = 768_542;
+        r.collections.collections_by_size.empty_count = 575_758;
+        r.collections.collections_by_size.empty_shallow = 18_400_000;
+        r.collections.collections_by_size.singleton_sentinels = 1;
+        let s = EmptyCollectionCemetery.eval(&r).unwrap();
+        assert!(
+            !s.detail.contains("sentinel"),
+            "one sentinel is noise: {}",
+            s.detail
+        );
+        r.collections.collections_by_size.singleton_sentinels = 20_000;
+        let s = EmptyCollectionCemetery.eval(&r).unwrap();
+        assert!(s.detail.contains("sentinel"), "{}", s.detail);
     }
 
     #[test]

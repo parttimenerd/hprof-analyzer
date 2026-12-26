@@ -62,6 +62,7 @@ mod tests {
             owner_static_class: String::new(),
             owner_static_field: String::new(),
             owner_static_target_class: String::new(),
+            owner_static_target_retained: 0,
             owner_thread_local_class: String::new(),
         }
     }

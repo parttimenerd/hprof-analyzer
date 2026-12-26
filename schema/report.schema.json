@@ -3967,6 +3967,12 @@
           "description": "The class of the object that static field holds (the probed object on\nthe suspect's path, e.g. `java.util.ArrayList` for `SwissCheese.CATALOG`),\nwhich can differ from the suspect's own class: a transient `Thread` can\ndominate a static-held collection. Empty unless `owner_static_class` is set.",
           "type": "string"
         },
+        "owner_static_target_retained": {
+          "description": "Retained size of that held object (0 = unknown): the anchor's size, which\ncan be far smaller than the suspect's when the suspect is e.g. a class\nloader holding many classes, one of which has the static field.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "owner_thread_local_class": {
           "description": "When the suspect's accumulation point is held alive through a Java\n`ThreadLocal` (the value stored in a `ThreadLocalMap$Entry`), the class\nof that thread-local value — the parallel of [`owner_static_class`] for\nthread-local / pooled-thread leaks, where there is NO static-field owner\nand the dominator is a `Thread`. Names the durable holder an analyst would\notherwise have to trace by hand through the ThreadLocalMap chain. Empty\nwhen the suspect is not held via a ThreadLocal. Only for single suspects.",
           "type": "string"

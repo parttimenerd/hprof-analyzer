@@ -831,6 +831,11 @@ pub struct Suspect {
     /// dominate a static-held collection. Empty unless `owner_static_class` is set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner_static_target_class: String,
+    /// Retained size of that held object (0 = unknown): the anchor's size, which
+    /// can be far smaller than the suspect's when the suspect is e.g. a class
+    /// loader holding many classes, one of which has the static field.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub owner_static_target_retained: u64,
     /// When the suspect's accumulation point is held alive through a Java
     /// `ThreadLocal` (the value stored in a `ThreadLocalMap$Entry`), the class
     /// of that thread-local value — the parallel of [`owner_static_class`] for

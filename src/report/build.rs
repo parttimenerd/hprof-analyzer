@@ -4785,57 +4785,62 @@ pub(crate) fn build_leak_suspects(
             // Probe the suspect object, the accumulation point, and the descent
             // `path` between them — the leaking collection is usually one of
             // these — and take the first static owner found.
-            let (owner_static_class, owner_static_field, owner_static_target_class) =
-                if s.is_single && !g.static_owners.is_empty() {
-                    let mut probes: Vec<u32> = Vec::with_capacity(path.len() + 2);
-                    probes.push(s.obj_idx);
-                    if let Some(ap) = accumulation {
-                        // Only probe if index fits in u32 to avoid truncation bugs
-                        if let Ok(ap_u32) = u32::try_from(ap) {
-                            probes.push(ap_u32);
-                        }
+            let (
+                owner_static_class,
+                owner_static_field,
+                owner_static_target_class,
+                owner_static_target_retained,
+            ) = if s.is_single && !g.static_owners.is_empty() {
+                let mut probes: Vec<u32> = Vec::with_capacity(path.len() + 2);
+                probes.push(s.obj_idx);
+                if let Some(ap) = accumulation {
+                    // Only probe if index fits in u32 to avoid truncation bugs
+                    if let Ok(ap_u32) = u32::try_from(ap) {
+                        probes.push(ap_u32);
                     }
-                    for st in &path {
-                        // Only probe if index fits in u32 to avoid truncation bugs
-                        if let Ok(idx_u32) = u32::try_from(st.object_index) {
-                            probes.push(idx_u32);
-                        }
+                }
+                for st in &path {
+                    // Only probe if index fits in u32 to avoid truncation bugs
+                    if let Ok(idx_u32) = u32::try_from(st.object_index) {
+                        probes.push(idx_u32);
                     }
-                    let mut found = (String::new(), String::new(), String::new());
-                    for p in probes {
-                        // A class mirror's holder is whatever references the
-                        // `Class` object itself (e.g. `LauncherHelper.mainClass`),
-                        // not the class it represents; its statics are reached
-                        // through the next probe on the path.
-                        if g.class_obj_class_idx.contains_key(&p) {
+                }
+                let mut found = (String::new(), String::new(), String::new(), 0u64);
+                for p in probes {
+                    // A class mirror's holder is whatever references the
+                    // `Class` object itself (e.g. `LauncherHelper.mainClass`),
+                    // not the class it represents; its statics are reached
+                    // through the next probe on the path.
+                    if g.class_obj_class_idx.contains_key(&p) {
+                        continue;
+                    }
+                    if let Some(&(class_row, name_idx)) = g.static_owners.get(&p) {
+                        let cls = if (class_row as usize) < g.class_names.len() {
+                            pretty_class_name(&g.class_names[class_row as usize])
+                        } else {
                             continue;
-                        }
-                        if let Some(&(class_row, name_idx)) = g.static_owners.get(&p) {
-                            let cls = if (class_row as usize) < g.class_names.len() {
-                                pretty_class_name(&g.class_names[class_row as usize])
-                            } else {
-                                continue;
-                            };
-                            let field = g
-                                .static_field_names
-                                .get(name_idx as usize)
-                                .cloned()
-                                .unwrap_or_default();
-                            // The class of the object the field holds (the probe).
-                            let target = g
-                                .class_idx
-                                .get(p as usize)
-                                .and_then(|&ci| g.class_names.get(ci as usize))
-                                .map(|n| pretty_class_name(n))
-                                .unwrap_or_default();
-                            found = (cls, field, target);
-                            break;
-                        }
+                        };
+                        let field = g
+                            .static_field_names
+                            .get(name_idx as usize)
+                            .cloned()
+                            .unwrap_or_default();
+                        // The class of the object the field holds (the probe).
+                        let target = g
+                            .class_idx
+                            .get(p as usize)
+                            .and_then(|&ci| g.class_names.get(ci as usize))
+                            .map(|n| pretty_class_name(n))
+                            .unwrap_or_default();
+                        let target_retained = g.retained.get(p as usize).copied().unwrap_or(0);
+                        found = (cls, field, target, target_retained);
+                        break;
                     }
-                    found
-                } else {
-                    (String::new(), String::new(), String::new())
-                };
+                }
+                found
+            } else {
+                (String::new(), String::new(), String::new(), 0)
+            };
 
             // Thread-local owner (parallel to the static-field owner above): when
             // no static owner was found, check whether the suspect / accumulation
@@ -4900,6 +4905,7 @@ pub(crate) fn build_leak_suspects(
                 owner_static_class,
                 owner_static_field,
                 owner_static_target_class,
+                owner_static_target_retained,
                 owner_thread_local_class,
             }
         })
