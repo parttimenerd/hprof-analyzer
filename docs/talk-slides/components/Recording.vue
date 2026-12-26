@@ -5,6 +5,13 @@
     <Recording src="videos/d08.webm" />                video (chapters = videos/d08.chapters.json)
     <Recording src="casts/a.cast, casts/b.cast" />     one button per recording
     <Recording src="…" left />                         bottom-left (when the right corner is taken)
+    <Recording src="…" dump="swiss-cheese.hprof" />    plus a "hprof-analyzer" button: opens the demo's
+                                                       dump (docs/talk-demo/dumps/) in the web tool and
+                                                       runs Full Analysis; needs `./demo.sh mock` (it
+                                                       serves docs/ on 127.0.0.1:8765)
+    <Recording src="…" public-dump="swiss-cheese.hprof.gz" />  the same on GitHub Pages (docs/talk-dumps/,
+                                                       next to the web tool); variant.mjs writes these
+                                                       into the public version
   While open, the keys belong to the player, not to Slidev:
     → ] PageDown  next chapter (the clicker skips chapters)    ← [ PageUp  previous chapter
     Space k  play/pause    1–9  jump to chapter    + −  speed (video)    Esc q  close
@@ -14,6 +21,9 @@
   <div class="rec-btns" :class="{ left }">
     <button v-for="f in files" :key="f" class="rec-btn" :title="`Play the recording (${nameOf(f)})`"
             @click.stop="openPlayer(f)">▶ {{ files.length > 1 ? nameOf(f).replace(/^d\d+[a-z]?-/, '') : 'recording' }}</button>
+    <a v-for="d in dumps" :key="d.file" class="rec-btn" :href="d.url" target="_blank" rel="noopener"
+       :title="`Open ${d.file} in the hprof-analyzer web tool (Full Analysis)${d.local ? '; needs ./demo.sh mock' : ''}`"
+       @click.stop>⧉ {{ dumps.length > 1 ? d.file.replace(/\.hprof(\.gz)?$/, '') : 'hprof-analyzer' }}</a>
   </div>
   <Teleport to="body">
     <div v-if="open" class="rec-overlay" @click.self="close">
@@ -51,7 +61,23 @@ const props = defineProps({
   src: { type: String, required: true },
   idle: { type: Number, default: 2 }, // casts: cap pauses at this many seconds
   left: { type: Boolean, default: false }, // bottom-left instead of bottom-right
+  dump: { type: String, default: '' }, // dump file(s) in docs/talk-demo/dumps/, comma-separated
+  publicDump: { type: String, default: '' }, // the same in docs/talk-dumps/ (GitHub Pages), comma-separated
 })
+
+// The web tool and the dumps come from one local server (`./demo.sh mock` serves docs/ on this
+// port): a page on the public internet may not fetch from localhost, and the dumps never leave
+// the laptop anyway.
+const VIEWER = 'http://127.0.0.1:8765/index.html'
+const list = (s) => s.split(',').map((d) => d.trim()).filter(Boolean)
+// On Pages the deck sits at <site>/talk/, the web tool at <site>/index.html, the dumps at <site>/talk-dumps/.
+const site = () => new URL('../', window.location.origin + base).href
+const dumps = computed(() => [
+  ...list(props.dump).map((file) => ({ file, local: true,
+    url: `${VIEWER}?dump=${encodeURIComponent('talk-demo/dumps/' + file)}&mode=full` })),
+  ...list(props.publicDump).map((file) => ({ file, local: false,
+    url: `${site()}index.html?dump=${encodeURIComponent('talk-dumps/' + file)}&mode=full` })),
+])
 
 const base = import.meta.env.BASE_URL || '/'
 const files = computed(() => props.src.split(',').map((f) => f.trim()).filter(Boolean))
@@ -208,6 +234,7 @@ const fmt = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(
   padding: 2px 8px; cursor: pointer; opacity: 0.55;
 }
 .rec-btn:hover { opacity: 1; color: #e3001b; border-color: #e3001b; }
+a.rec-btn { text-decoration: none; display: inline-block; }
 @media print { .rec-btns { display: none; } }
 </style>
 

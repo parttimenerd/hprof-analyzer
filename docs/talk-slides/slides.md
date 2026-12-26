@@ -36,10 +36,53 @@ background: '#ffffff'
 <!--
 ⏱ 00:00 — Don't talk over the title. Don't introduce yourself yet. Walk to the terminal (already open, font size up, `cd docs/talk-demo`, `./demo.sh setup` ran before the talk).
 
-COLD OPEN, one sentence, then run D1 immediately:
-"This JVM is about to run out of memory — and nothing in it leaks."
+COLD OPEN, two photos and one sentence, then run D1 (next slides).
 
 Why no about-me here: the hook has to land in the first 30 seconds; who you are matters after they care about the problem.
+-->
+
+---
+layout: none
+title: "Swiss cheese"
+---
+
+<img src="/cheese-emmental.jpg" class="absolute inset-0 w-full h-full object-cover" />
+<div class="photo-credit">Emmentaler · Manuel2, CC BY-SA 2.0 DE, Wikimedia Commons</div>
+
+<!--
+⏱ 00:05 · 5 s, say nothing or one word: "Switzerland."
+-->
+
+---
+layout: none
+title: "Cheese shop"
+---
+
+<img src="/cheese-shop.jpg" class="absolute inset-0 w-full h-full object-cover" />
+<div class="photo-credit">Photo: natürli zürioberland ag</div>
+
+<!--
+⏱ 00:10 · 10 s
+"Let's open a cheese shop. Online, of course: 300,000 cheeses from every dairy in the country."
+Point at the labels if you like: "Every cheese has one name — Chilikäse, Weinbergkäse, Bachtelstein. No translations. Remember that."
+Photo: natürli zürioberland ag (naturli-ag.ch), credited on the slide.
+COLD OPEN line, then the code: "This JVM is about to run out of memory — and nothing in it leaks."
+-->
+
+---
+layout: none
+title: "Raclette"
+---
+
+<img src="/cheese-raclette.jpg" class="absolute inset-0 w-full h-full object-cover" />
+<div class="photo-caption">Raclette: Germany's New Year's Eve dinner</div>
+<div class="photo-credit">Photo: natürli zürioberland ag</div>
+
+<!--
+⏱ 00:20 · 10 s, a smile, then move on.
+"And the bestseller? Raclette. In Germany, half the country melts it on New Year's Eve." (Raclette and fondue are the classic German Silvester dinners.)
+Callback for later: Raclette is one of the six varieties in the demo's catalog.
+Photo: natürli zürioberland ag (naturli-ag.ch), credited on the slide.
 -->
 
 ---
@@ -47,45 +90,79 @@ layout: default
 title: "D1 code"
 ---
 
-# A catalog of products
+# A cheese shop
 
 <div class="code-md">
 
 ```java {all|2|3-5|all}
-class Product {
-  Map<Locale, String> translations = new HashMap<>();
-  Map<String, String> attributes   = new HashMap<>();
-  List<String>        tags         = new ArrayList<>();
-  List<Review>        reviews      = new ArrayList<>();
+class Cheese {
+  Map<Locale, String> names    = new HashMap<>();
+  Map<String, String> pairings = new HashMap<>();
+  List<String>        awards   = new ArrayList<>();
+  List<Review>        reviews  = new ArrayList<>();
 }
 ```
 
 </div>
 
-<div v-click="1" class="callout" style="left: 560px; top: 44px">room for 4 languages, holds 1</div>
-<Arrow v-click="1" x1="610" y1="76" x2="500" y2="134" color="#e3001b" width="3" />
+<div v-click="1" class="callout why" style="top: 137px">gets 1 name</div>
+<div v-click="2" class="callout why" style="top: 172px">bestsellers only</div>
+<div v-click="2" class="callout why" style="top: 206px">rarely won</div>
+<div v-click="2" class="callout why" style="top: 241px">rarely written</div>
 
-<div v-click="2" class="callout bracket" style="left: 786px; top: 172px; height: 96px">always created,<br/>rarely used</div>
+<div v-click="1" class="cite bottom">Greyerzer is Gruyère in French, but our demo stores one name per cheese.</div>
 
 <div class="cmdline">./demo.sh swiss-cheese</div>
 
-<Recording src="casts/d01-swiss-cheese.cast" />
 
 <!--
 ⏱ 00:15 · D1 · live · ~45 s including the code walk.
 
-"Here's a product catalog for a Swiss online shop. Every product has a name in the four national languages…"
+"Here's the cheese in our code. A cheese has a name — in Switzerland's four national languages…"
 
-[click] "…German, French, Italian — and Romansh. A map per product, created up front, just in case. And then only the German name ever goes in."
+[click] "…German, French, Italian and Romansh. A map per cheese, created up front. And then our demo fills in one name per cheese. Greyerzer would be Gruyère in French — we ignore that. One entry, every time."
 
-[click] "And attributes, tags, reviews: three more collections. Created in the constructor. Most products never get a single review."
+[click] "Wine pairings — we curate those for the bestsellers. Awards — almost no cheese ever wins one. Reviews — most cheeses are never reviewed. Three more collections, created in the constructor, just in case."
 
-[click] "Let's load 300,000 products into a 64 MB heap."
+[click] "Let's load 300,000 cheeses into a 64 MB heap."
 → switch to the terminal: `./demo.sh swiss-cheese` (PACE=300 makes the counter climb visibly for ~7 s).
-Watch: [catalog] 50'000 … 100'000 … 150'000 products, heap used 61 MB → java.lang.OutOfMemoryError: Java heap space → heap dump 115 MB.
+Watch: [cheese shop] 50'000 … 100'000 … 150'000 cheeses, heap used 60 MB → java.lang.OutOfMemoryError: Java heap space → heap dump 115 MB.
 
 If asked "but 64 MB is tiny": yes, on purpose — say it on the money slide.
 FALLBACK: asciinema play public/casts/d01-swiss-cheese.cast
+-->
+
+---
+layout: default
+title: "Run D1"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run it
+
+<div class="hero">
+
+```bash
+./demo.sh swiss-cheese
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>300,000 cheeses into <span class="mono">-Xmx64m</span>, the counter climbs</li>
+  <li><span class="mono">OutOfMemoryError</span> at about 190,000</li>
+  <li>dump written: <span class="mono">dumps/swiss-cheese.hprof</span> (115 MB)</li>
+</ol>
+
+<Recording src="casts/d01-swiss-cheese.cast" dump="swiss-cheese.hprof" />
+
+<!--
+⏱ 00:45 · D1 live · ~20 s. Switch to the terminal (already in docs/talk-demo, font size up).
+Type `./demo.sh swiss-cheese`. PACE (ms per 10,000 cheeses) defaults to 0, so `export PACE=300` in the stage terminal before the talk: the counter then climbs visibly for ~7 s.
+Watch: [cheese shop] 50'000 … 150'000 cheeses, heap used 60 MB → java.lang.OutOfMemoryError: Java heap space → heap dump 115 MB.
+FALLBACK: the ▶ recording button (bottom right).
 -->
 
 ---
@@ -95,7 +172,7 @@ layout: center
 <div class="statement">Any ideas?</div>
 
 <!--
-⏱ 01:00 · 10–15 s. Really wait. Take two answers. Typical: "a leak", "too many products", "the heap is too small".
+⏱ 01:00 · 10–15 s. Really wait. Take two answers. Typical: "a leak", "too many cheeses", "the heap is too small".
 None of them is quite it — that's the point of the next slide.
 -->
 
@@ -104,15 +181,15 @@ layout: default
 title: "D1 why"
 ---
 
-# What one product costs
+# What one cheese costs
 
 <div class="flex items-center justify-center gap-6 mt-10">
-  <div class="dbox big">Product</div>
+  <div class="dbox big">Cheese</div>
   <div class="flex flex-col gap-3">
-    <div v-click="1" class="dbox">HashMap · translations <span class="lbl">(1 entry)</span></div>
-    <div v-click="2" class="dbox red">HashMap · attributes <span class="lbl red">empty</span></div>
-    <div v-click="2" class="dbox red">ArrayList · tags <span class="lbl red">empty</span></div>
-    <div v-click="2" class="dbox red">ArrayList · reviews <span class="lbl red">empty</span></div>
+    <div v-click="1" class="flex items-center gap-3"><div class="dbox">HashMap · names <span class="lbl">(1 entry)</span></div><span class="lbl">one name</span></div>
+    <div v-click="2" class="flex items-center gap-3"><div class="dbox red">HashMap · pairings <span class="lbl red">empty</span></div><span class="lbl">bestsellers only</span></div>
+    <div v-click="2" class="flex items-center gap-3"><div class="dbox red">ArrayList · awards <span class="lbl red">empty</span></div><span class="lbl">rarely won</span></div>
+    <div v-click="2" class="flex items-center gap-3"><div class="dbox red">ArrayList · reviews <span class="lbl red">empty</span></div><span class="lbl">rarely written</span></div>
   </div>
 </div>
 
@@ -123,13 +200,49 @@ title: "D1 why"
 
 <!--
 ⏱ 01:15 · 45 s
-"Let's draw one product."
-[click] "One map with a single German name in it. Fine."
+"Let's draw one cheese."
+[click] "One map with its one name in it."
 [click] "And three collections that are empty. An empty HashMap or ArrayList is still an object: a header, a size field, a modCount… The backing array is lazy since Java 7u40, but the wrapper isn't."
-[click] Numbers from the hprof-analyzer report on the OOM dump (Empty-Collection Cemetery): 575,182 of 767,719 tracked collections empty; ~32.7 MB of a 72 MB heap in empty/singleton wrappers.
-"The fixed version — lazy fields, Map.of() — loads all 300,000 products in 46 MB."
+[click] Numbers from the hprof-analyzer report on the OOM dump (Empty-Collection Cemetery): 576,153 of 769,069 tracked collections empty (re-measured 2026-12-25 after the cheese rename; same shape); ~32.7 MB of a 72 MB heap in empty/singleton wrappers.
+"The fixed version — lazy fields, Map.of() — loads all 300,000 cheeses in 45 MB."
 Real world, if you want one line: Hadoop's job history server, 21.4% of a 32 GB heap wasted in empty or one-element collections (MAPREDUCE-7150).
 "Hold on to that fix — we'll come back to it."
+-->
+
+---
+layout: default
+title: "Cheese names"
+---
+
+# Do cheese names need translating?
+
+<table class="names-table">
+<thead><tr><th>Deutsch</th><th>Français</th><th>Italiano</th></tr></thead>
+<tbody>
+<tr><td>Greyerzer</td><td>Gruyère</td><td>Groviera</td></tr>
+<tr><td>Emmentaler</td><td>Emmental</td><td>Emmental</td></tr>
+<tr><td>Sbrinz</td><td class="same">Sbrinz</td><td class="same">Sbrinz</td></tr>
+<tr><td>Appenzeller</td><td class="same">Appenzeller</td><td>Appenzell</td></tr>
+<tr><td>Mönchskopf</td><td>Tête de Moine</td><td>Testa di Monaco</td></tr>
+<tr><td>Freiburger Vacherin</td><td>Vacherin fribourgeois</td><td>Vacherin friburghese</td></tr>
+<tr><td>Raclette</td><td class="same">Raclette</td><td class="same">Raclette</td></tr>
+<tr><td>Bündner Bergkäse</td><td>Fromage des Grisons</td><td>Formaggio dei Grigioni</td></tr>
+<tr><td>Glarner Ziger</td><td>Sérac glaronais</td><td>Ricotta glaronese</td></tr>
+<tr><td>Waadtländer Tomme</td><td>Tomme vaudoise</td><td>Tomme vodese</td></tr>
+<tr><td>Berner Alpkäse</td><td>Fromage d'alpage bernois</td><td>Formaggio d'alpe bernese</td></tr>
+<tr><td>Walliser Raclettekäse</td><td>Fromage à raclette du Valais</td><td>Formaggio da raclette vallesano</td></tr>
+</tbody>
+</table>
+
+<div class="lbl absolute" style="right: 56px; top: 52px">grey: the same name</div>
+
+<div v-click class="answer">Yes. Our demo ignores that:<br/><span class="red">one name per cheese.</span></div>
+
+<!--
+⏱ 01:40 · 20 s · why the names map is so empty.
+"Do cheese names need translating? Yes: Greyerzer, Gruyère, Groviera. A few don't: Sbrinz is Sbrinz, Raclette is Raclette."
+[click] "Our demo ignores all of that: every cheese gets exactly one name. A map with room for four languages, holding one entry."
+Names table from the speaker (2026-12-26). In the demo, every cheese stores just its one name.
 -->
 
 ---
@@ -137,24 +250,24 @@ layout: default
 title: "Catalog plot"
 ---
 
-# Why it died at 190,000 products
+# Why it died at 190,000 cheeses
 
 <LineChart class="mt-2"
-  title="Live heap vs number of products, eager collections vs lazy fields, against the demo's 64 MB heap"
+  title="Live heap vs number of cheeses, eager collections vs lazy fields, against the demo's 64 MB heap"
   :series="[
-    { name: 'eager collections', color: '#e3001b', endLabel: 'eager: 343 B / product', points: [[0,0],[50,21.1],[100,38.1],[150,55.6],[200,72.5],[250,89.4],[300,106.4]] },
-    { name: 'lazy + Map.of()', color: '#222222', endLabel: 'lazy: 117 B / product', points: [[0,0],[50,9.9],[100,15.7],[150,22.0],[200,27.6],[250,33.2],[300,39.1]] }
+    { name: 'eager collections', color: '#e3001b', endLabel: 'eager: 343 B / cheese', points: [[0,0],[50,21.1],[100,38.1],[150,55.6],[200,72.5],[250,89.4],[300,106.4]] },
+    { name: 'lazy + Map.of()', color: '#222222', endLabel: 'lazy: 117 B / cheese', points: [[0,0],[50,9.9],[100,15.7],[150,22.0],[200,27.6],[250,33.2],[300,39.1]] }
   ]"
   :yMax="112" :yStep="16" :xMax="300" :xStep="50" yLabel="live heap (MB)" yUnit="MB" xUnit="k"
   :refLine="{ y: 64, label: 'the demo heap: -Xmx64m' }" :width="870" :height="400"
-  source="Measured 2026-12-24, JDK 26, classic headers; live bytes from the JVM's class histogram (x: thousands of products)." />
+  source="Measured 2026-12-24, JDK 26, classic headers; live bytes from the JVM's class histogram (x: thousands of cheeses)." />
 
 <!--
 ⏱ 01:45 · 30 s · our own measurement, explains the crash exactly.
-"Each eager product costs 343 bytes. The line crosses the 64 MB heap at about 180,000 products — and the demo died at 190,000."
-"The lazy version costs 117 bytes per product: all 300,000 fit in 39 MB."
+"Each eager cheese costs 343 bytes. The line crosses the 64 MB heap at about 180,000 cheeses — and the demo died at 190,000."
+"The lazy version costs 117 bytes per cheese: all 300,000 fit in 39 MB."
 "Same data. The only difference is four collections created just in case."
-Data: target/review/eval/catalog.csv (Eval.java products / lean-products, 50k–300k).
+Data: target/review/eval/catalog.csv (Eval.java products / lean-products, 50k–300k; same object shape as Cheese / LeanCheese).
 -->
 
 ---
@@ -182,13 +295,13 @@ title: "D2 code"
 String raw   = query.substring("number=".length());
 ```
 
-<div v-click="1" class="note"><span class="mono">"1E40000000"</span>, from the request</div>
+<div v-click="1" class="note"><span class="mono">"1E50000000"</span>, from the request</div>
 
 ```java
 String plain = new BigDecimal(raw).toPlainString();
 ```
 
-<div v-click="2" class="note">40,000,000 digits</div>
+<div v-click="2" class="note">50,000,000 digits</div>
 
 ```java
 reply(exchange, 200, plain);
@@ -200,14 +313,13 @@ reply(exchange, 200, plain);
 
 <div class="cmdline">./demo.sh parse-bomb</div>
 
-<Recording src="casts/d02-parse-bomb.cast, casts/d02b-parse-bomb-huge.cast" />
 
 <!--
 ⏱ 02:15 · D2 · live · ~40 s with the code.
-"And it doesn't even take a million products. Here's a tiny service that normalises numbers."
-[click] "It takes a number from the query string. As a string: 1E40000000 — ten characters."
+"And it doesn't even take a million cheeses. Here's a tiny service that normalises numbers."
+[click] "It takes a number from the query string. As a string: 1E50000000 — ten characters."
 [click] "And it turns it into a plain decimal string. toPlainString() has to write out every digit: one followed by forty million zeros. It pre-sizes a StringBuilder for all of them."
-→ terminal: `./demo.sh parse-bomb` — one normal request (12.5) answers, then the bomb → "(connection closed: the server is gone)", dump 48 MB.
+→ terminal: `./demo.sh parse-bomb` — one normal request (12.5) answers, then the bomb → "(connection closed: the server is gone)", dump 59 MB.
 "Unlike the catalog, this one kills any heap size: the attacker picks the exponent."
 The JDK's own BigDecimal javadoc warns: a compact value can have "a toPlainString() result with over one billion characters".
 FALLBACK: public/casts/d02-parse-bomb.cast
@@ -215,19 +327,50 @@ FALLBACK: public/casts/d02-parse-bomb.cast
 
 ---
 layout: default
+title: "Run D2"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run it
+
+<div class="hero">
+
+```bash
+./demo.sh parse-bomb
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li><span class="mono">?number=12.5</span> answers normally</li>
+  <li><span class="mono">?number=1E50000000</span>: the server is gone</li>
+  <li>dump written: <span class="mono">dumps/parse-bomb.hprof</span> (59 MB)</li>
+</ol>
+
+<Recording src="casts/d02-parse-bomb.cast, casts/d02b-parse-bomb-huge.cast" dump="parse-bomb.hprof, parse-bomb-huge.hprof" />
+
+<!--
+⏱ 02:45 · D2 live · ~20 s. → terminal: `./demo.sh parse-bomb` — one normal request (12.5) answers, then the bomb → "(connection closed: the server is gone)", dump 59 MB.
+FALLBACK: the ▶ recording button (two casts: the normal bomb, and the huge exponent that dies before the buffer exists).
+-->
+
+---
+layout: default
 title: "D2 why"
 ---
 
-# 10 characters in, 40 MB out
+# 10 characters in, 50 MB out
 
 <div class="flex items-center justify-center gap-5 mt-14">
-  <div class="dbox big">1E40000000</div>
+  <div class="dbox big">1E50000000</div>
   <div class="lbl">10 bytes</div>
   <div class="text-4xl">→</div>
   <div v-click="1" class="dbox big red">1000000000000000000000000000…</div>
 </div>
 
-<div v-click="1" class="mt-6 lbl red">40,000,001 digits · one byte[] of 40 MB on a 64 MB heap</div>
+<div v-click="1" class="mt-6 lbl red">50,000,001 digits · one 50 MB byte[] on a 64 MB heap</div>
 
 <div v-click="2" class="statement medium mt-12">Ten characters.</div>
 
@@ -236,9 +379,9 @@ title: "D2 why"
 <!--
 ⏱ 03:00
 "Ten bytes in the request."
-[click] "Forty megabytes in one array. That's an amplification of four million."
+[click] "Fifty megabytes in one array. That's an amplification of five million."
 Real world: Jackson had exactly this (jackson-core #315, WRITE_BIGDECIMAL_AS_PLAIN); Jackson 2.15 added StreamReadConstraints with a 1,000-character number limit; JSON-java CVE-2026-59171 (2026) is the same bug.
-[click] "A million products of nothing. Ten characters. Neither of them was a leak."
+[click] "Hundreds of thousands of cheeses with nothing in them. Ten characters. Neither of them was a leak."
 Optional one-liner: openhtmltopdf, December 2026: "the attack is 311 bytes" — it's not always your code.
 -->
 
@@ -322,6 +465,38 @@ Container rule: -Xmx must leave room for everything else. Default MaxRAMPercenta
 
 ---
 layout: default
+title: "Run D4"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run it
+
+<div class="hero" style="top: 205px">
+
+```bash
+./demo.sh direct-oom
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>1 MB direct buffers, kept in a list</li>
+  <li><span class="mono">-XX:MaxDirectMemorySize=64m</span>, <span class="mono">HeapDumpOnOutOfMemoryError</span> on</li>
+  <li>dies: <span class="mono">Cannot reserve … direct buffer memory</span></li>
+  <li><span class="mono">ls dumps/</span>: look for the dump</li>
+</ol>
+
+<Recording src="casts/d04-direct-oom.cast" />
+
+<!--
+⏱ 06:40 · D4 live · ~20 s. → terminal: `./demo.sh direct-oom`. Then `ls dumps/ | grep direct-oom` — nothing. Next slide reveals "No dump."
+FALLBACK: the ▶ recording.
+-->
+
+---
+layout: default
 title: "No dump"
 ---
 
@@ -343,7 +518,6 @@ OutOfMemoryError: Cannot reserve 1048576 bytes
 
 <div class="cite bottom">Direct buffer memory, with a healthy heap<span class="who">eBay SRE case study: “Triaging a Non-Heap JVM Out of Memory Issue”, 2018</span></div>
 
-<Recording src="casts/d04-direct-oom.cast" />
 
 <!--
 ⏱ 06:45 · D4 · live · 30 s
@@ -352,7 +526,7 @@ OutOfMemoryError: Cannot reserve 1048576 bytes
 [click] "— no dump. HeapDumpOnOutOfMemoryError only fires for errors the VM throws; this one is thrown by Java code in java.nio.Bits, after it tried System.gc() and nine retries."
 Same for "unable to create native thread" and, of course, the OOM killer.
 eBay's SRE team hit exactly this with a healthy heap (2018).
-"So sometimes the dump can't help. And sometimes it has nothing in it: with a big enough exponent, the parse bomb dies before the buffer exists — then only the stack trace has the answer."
+"So sometimes the dump can't help. And sometimes it has nothing in it: with a big enough exponent, the parse bomb dies before the buffer exists — a 4 MB dump. Then only the stack has the answer, and hprof-analyzer leads with it: 'OutOfMemoryError Thrown Here — thread HTTP-Dispatcher, in StringBuilder.<init> ← BigDecimal.toPlainString ← ParseBomb.parse'." (casts/d02b-parse-bomb-huge.cast; signal oom-thrower, needs a CI build after the 2026-12-26 push.)
 FALLBACK: public/casts/d04-direct-oom.cast
 -->
 
@@ -388,6 +562,40 @@ title: "Capture"
 
 ---
 layout: default
+title: "Catch it?"
+---
+
+# Can I catch it?
+
+<div class="quote-block">“There are a number of scenarios where you may wish to catch an OutOfMemoryError and in my experience (on Windows and Solaris JVMs), only very infrequently is OutOfMemoryError the death-knell to a JVM.<br/><br/>There is only one good reason to catch an OutOfMemoryError and that is to close down gracefully, cleanly releasing resources and logging the reason for the failure best you can (if it is still possible to do so).”</div>
+<div class="lbl mt-1">— Chris, <a href="https://stackoverflow.com/a/2680784">accepted answer on Stack Overflow</a></div>
+
+<div v-click class="code-sm mt-3 ml-14 tight-code">
+
+```java
+for (Item item : batch) {
+  try {
+    process(item);
+  } catch (OutOfMemoryError e) {
+    log.error("item {} too large, skipped", item.id());
+  }
+}
+```
+
+</div>
+
+<!--
+⏱ 40 s · right after the flags: it's the obvious question.
+"Can't I just catch it? The accepted answer on the classic Stack Overflow question —" read the quote, slowly; stress "close down gracefully".
+"Why so careful? An OutOfMemoryError can hit any thread, including threads you don't own: they die, and whatever waits on them hangs. Tomcat keeps running after an OOM on a servlet thread and has been known to go catatonic." (answer 2679410)
+[click] "If you do catch it, keep it to what Chris says: report it, release, skip the item — don't retry, don't limp on. This only works when one oversized allocation failed and nothing else was touched." (answer 4745520: a single multi-gigabyte array; answer 2679906: IntelliJ catches it, asks you to raise its memory, then exits.)
+"For everything else: ExitOnOutOfMemoryError, on every thread."
+Error Javadoc, if asked: "serious problems that a reasonable application should not try to catch".
+Source (downloaded copy in ~/Downloads): https://stackoverflow.com/questions/2679330/catching-java-lang-outofmemoryerror — accepted answer by Chris: https://stackoverflow.com/a/2680784
+-->
+
+---
+layout: default
 title: "jcmd"
 ---
 
@@ -406,7 +614,6 @@ jcmd $PID GC.heap_dump -gz=1 heap.hprof.gz
 
 <div class="cmdline">./demo.sh jcmd-dump</div>
 
-<Recording src="casts/d03-jcmd-dump.cast" />
 
 <!--
 ⏱ 08:00 · D3 · live · 30 s
@@ -414,6 +621,38 @@ jcmd $PID GC.heap_dump -gz=1 heap.hprof.gz
 "jcmd talks to the running JVM. Without -all it runs a full GC first and dumps only live objects."
 [click] "-gz=1 compresses while it writes. Level 1, not 9: deflate is slow, and level 1 already gets most of the gain."
 FALLBACK: public/casts/d03-jcmd-dump.cast
+-->
+
+---
+layout: default
+title: "Run D3"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run it
+
+<div class="hero" style="top: 205px">
+
+```bash
+./demo.sh jcmd-dump
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>starts the shop in the background</li>
+  <li><span class="mono">jcmd -l</span> finds its pid</li>
+  <li><span class="mono">jcmd $PID GC.heap_dump -gz=1 …</span></li>
+  <li><span class="mono">dumps/jcmd-dump.hprof.gz</span>: 3.5 MB instead of 12 MB</li>
+</ol>
+
+<Recording src="casts/d03-jcmd-dump.cast" dump="jcmd-dump.hprof.gz" />
+
+<!--
+⏱ 08:10 · D3 live · ~20 s. → terminal: `./demo.sh jcmd-dump` (starts the shop, jcmd -l, GC.heap_dump -gz=1, stops the shop).
+FALLBACK: the ▶ recording.
 -->
 
 ---
@@ -560,7 +799,7 @@ title: "gzip is faster"
 [click] "Three and a half times faster, three times smaller."
 Why: the JVM compresses on several threads in parallel (it took in 1.65 GB/s at 16 GB; single-threaded `gzip -1` manages ~0.11 GB/s), so the bottleneck is the disk — and the compressed dump writes a third of the bytes.
 Caveat (Q&A): synthetic heap (records, strings, small maps, random byte[]); the 16 GB run had compressed oops off (-Xmx49g), so its dump is 1.26× the heap instead of ~1.7×.
-Real dumps compress better: VS Code 1.09 GB → 292 MB (3.7×), naive-bayes 1.31 GB → 300 MB (4.4×), hyperalloc 11 GB → 549 MB (20×, mostly zeros).
+Real dumps compress better: VS Code 1.09 GB → 292 MB (3.7×), naive-bayes 1.31 GB → 300 MB (4.4×), a 34 GB production dump → 8.1 GB (4.4×), hyperalloc 11 GB → 549 MB (20×, mostly zeros).
 -->
 
 ---
@@ -627,7 +866,6 @@ cf java heap-dump my-app
 
 <div class="cmdline">./demo.sh heapdump-endpoint</div>
 
-<Recording src="casts/d05-heapdump-endpoint.cast" />
 
 <!--
 ⏱ 09:45 · D5 · live · 30 s
@@ -640,6 +878,38 @@ FALLBACK: public/casts/d05-heapdump-endpoint.cast
 -->
 
 ---
+layout: default
+title: "Run D5"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run it
+
+<div class="hero" style="top: 205px">
+
+```bash
+./demo.sh heapdump-endpoint
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>a tiny server with a heap dump endpoint (port 8090)</li>
+  <li><span class="mono">curl …/heapdump -o …</span>: one GET</li>
+  <li><span class="mono">dumps/heapdump-endpoint.hprof</span>: 17 MB of its memory</li>
+</ol>
+
+<Recording src="casts/d05-heapdump-endpoint.cast" dump="heapdump-endpoint.hprof" />
+
+<!--
+⏱ 09:55 · D5 live · ~20 s. → terminal: `./demo.sh heapdump-endpoint`; port taken? `PORT=8091 ./demo.sh heapdump-endpoint`.
+"No password, no auth. One GET, and you have its memory." (Planted for §8.)
+FALLBACK: the ▶ recording.
+-->
+
+---
 layout: center
 ---
 
@@ -647,6 +917,35 @@ layout: center
 
 <!--
 ⏱ 11:00 · §3 starts (target end 17:15) · switch to MAT. `./demo.sh setup` pre-indexed dumps/swiss-cheese.hprof — unless you re-ran D1, then MAT parses again (4 s).
+-->
+
+---
+layout: default
+title: "Open in MAT"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Open the dump in Eclipse MAT
+
+<ol class="cue-steps big" style="top: 120px">
+  <li><b>File → Open Heap Dump…</b> → <span class="mono">dumps/swiss-cheese.hprof</span></li>
+  <li>Getting Started wizard: <b>Leak Suspects Report</b> → Finish</li>
+  <li>Problem Suspect 1 → Details → <b>Shortest Paths To the Accumulation Point</b></li>
+  <li>toolbar: <b>Dominator Tree</b>, sorted by Retained Heap</li>
+  <li><b>Java Collections → Collection Fill Ratio</b>: almost all at 0%</li>
+</ol>
+
+<div class="lbl absolute" style="left: 3.5rem; bottom: 1.4rem">pre-indexed by <span class="mono">./demo.sh setup</span>: opens in seconds</div>
+
+<Recording src="videos/d06.webm" dump="swiss-cheese.hprof" />
+
+<!--
+⏱ 11:10 · switch to MAT (/Applications/MemoryAnalyzer.app, already open, window maximised, font zoomed).
+`./demo.sh setup` writes MAT's index files next to dumps/swiss-cheese.hprof, so step 1 doesn't parse. If you re-ran D1 on stage, the index is stale: MAT re-parses (a few seconds) — or rerun `./demo.sh setup` before the talk.
+The next slides recap what you showed (MAT's suspect text, GC model, dominators, retained size).
+FALLBACK: the ▶ recording (video d06.webm: Leak Suspects → Problem Suspect 1 → path to the accumulation point).
 -->
 
 ---
@@ -664,7 +963,7 @@ title: "D6 MAT"
 
 <div v-click class="callout" style="left: 56px; top: 400px">suspect: keeps &gt;10% of the heap alive</div>
 
-<Recording src="videos/d06.webm" />
+<Recording src="videos/d06.webm" dump="swiss-cheese.hprof" />
 
 <!--
 ⏱ 11:15 · D6 · live in the MAT GUI · 3 min. FALLBACK: video public/videos/d06.webm (MAT's Leak Suspects HTML report: pie → Problem Suspect 1 → shortest path to the accumulation point), else this slide's screenshot.
@@ -673,7 +972,7 @@ Click path, say each step:
    MAT 1.17 says "One instance of java.util.ArrayList … occupies 95%" or "The class SwissCheese … 95%" (varies by dump).
    "MAT calls anything over 10% of the heap a suspect."
 2. Right-click the suspect → Path to GC Roots → exclude all phantom/weak/soft etc. references.
-   Path on screen: SwissCheese.CATALOG → ArrayList → Object[] → Product → HashMap (empty).
+   Path on screen: SwissCheese.CATALOG → ArrayList → Object[] → SwissCheese$Cheese → HashMap (empty).
 3. Dominator tree, sorted by retained heap: the catalog on top.
 4. Java Collections → Collection Fill Ratio: almost everything at 0%. "MAT's team called this 'Memory for nothing' — in 2007."
 Next slides recap the GC model and retained size on the projector after you come back from MAT.
@@ -694,7 +993,7 @@ title: "GC model"
   <div class="text-2xl">→</div>
   <div class="dbox sm">ArrayList</div>
   <div class="text-2xl">→</div>
-  <div class="dbox sm">Product ×190k</div>
+  <div class="dbox sm">Cheese ×190k</div>
   <div class="text-2xl">→</div>
   <div class="dbox sm red">empty HashMap</div>
 </div>
@@ -737,7 +1036,7 @@ title: "Retained"
 ---
 
 <div class="grid grid-cols-2 gap-24">
-  <div><div class="statement medium">48 bytes</div><div class="sub">one <span class="mono">Product</span> itself</div></div>
+  <div><div class="statement medium">48 bytes</div><div class="sub">one <span class="mono">Cheese</span> itself</div></div>
   <div v-click><div class="statement medium" style="color:#e3001b">68 MB</div><div class="sub">what <span class="mono">CATALOG</span> keeps alive</div></div>
 </div>
 
@@ -745,13 +1044,46 @@ title: "Retained"
 
 <!--
 ⏱ 15:00 · 1 min
-"Shallow size: the object itself. A Product is 48 bytes."
+"Shallow size: the object itself. A Cheese is 48 bytes."
 [click] "Retained size: everything that would be freed if this object were collected. The catalog retains 68 MB."
 "That's why you sort by retained size, not by the histogram: the histogram names the type — HashMap, Object[] — the dominator tree names the owner."
 Caveat if asked: retained sizes don't add up; shared objects count only for their common dominator. And a dominator path proves reachability now, not a leak — growth needs two dumps.
 30-second diagnosis, say it: "What fills the heap? Who holds it? Why is it alive? Does it grow?"
 "We know who holds the memory. How do we fix it? Hold that thought."
 SEGUE: "Case 2 is different: one request, one thread. Let's see it in the report."
+-->
+
+---
+layout: default
+title: "Open the report"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Open the dump in hprof-analyzer
+
+<div class="hero" style="top: 150px">
+
+```bash
+hprof-analyzer dumps/parse-bomb.hprof \
+               dumps/parse-bomb-report.html
+open dumps/parse-bomb-report.html
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 340px">
+  <li><b>Memory Triage</b>: read the headline</li>
+  <li><b>Threads</b> → <span class="mono">HTTP-Dispatcher</span> → its stack locals</li>
+  <li>the stack: <span class="mono">toPlainString → … → Arrays.copyOfRange</span></li>
+</ol>
+
+<Recording src="videos/d08.webm" dump="parse-bomb.hprof" />
+
+<!--
+⏱ 17:10 · `./demo.sh setup` already wrote dumps/parse-bomb-report.html: on stage just `open dumps/parse-bomb-report.html` (browser tab can be pre-opened). Show the command anyway — it's the whole "how".
+FALLBACK: the ▶ recording (video d08.webm).
 -->
 
 ---
@@ -764,20 +1096,21 @@ title: "D8"
 <img src="/qr-hprof-analyzer.svg" class="qr-corner" />
 
 <div class="out mt-20" style="font-size: 2.3rem">
-  <span class="tag">CRITICAL</span>Thread <span class="mono">HTTP-Dispatcher</span>: <span class="red">90%</span> of the heap<br/>
-  <span class="mono">byte[]</span> <span class="red">38 MB</span> in <span class="mono">Arrays.copyOfRange</span>
+  <span class="tag">CRITICAL</span>Thread <span class="mono">HTTP-Dispatcher</span>: <span class="red">92%</span> of the heap<br/>
+  one <span class="mono">byte[]</span> of <span class="red">48 MB</span> in <span class="mono">Arrays.copyOfRange</span>
   <div class="src">hprof-analyzer report, Memory Triage (shortened)</div>
 </div>
 
-<div class="cmdline">hprof-analyzer dumps/parse-bomb.hprof report.html</div>
+<div class="cmdline">hprof-analyzer dumps/parse-bomb.hprof dumps/parse-bomb-report.html</div>
 
-<Recording src="videos/d08.webm" />
+<Recording src="videos/d08.webm" dump="parse-bomb.hprof" />
 
 <!--
 ⏱ 17:15 · §4 (target end 22:15) · D8 · live in the browser: dumps/parse-bomb-report.html (pre-built by setup). FALLBACK: video public/videos/d08.webm (~25 s: headline → Threads → HTTP-Dispatcher locals → copyOfRange), else this slide.
-Read the headline aloud: "java.lang.Thread retains 38 MB — 90% of the heap. On thread HTTP-Dispatcher, the largest stack local is a byte[] of 38 MB in Arrays.copyOfRange."
+Read the headline aloud: "java.lang.Thread retains 47.7 MB — 92% of the heap. On thread HTTP-Dispatcher, the largest stack local is a byte[] of 47.7 MB in Arrays.copyOfRange."
+Next signal (hprof-analyzer with the 2026-12-26 rules, i.e. a CI build after that push — re-run `./demo.sh setup` to fetch it): "One Array Dominates the Heap: one byte[] of 47.7 MB (50,000,001 elements) is 92.1% of the reachable heap, held by StringBuilder#value, a stack local of thread HTTP-Dispatcher in Arrays.copyOfRange — bound the input before building it." And, as a last-straw note: the OutOfMemoryError was thrown in Arrays.copyOfRange ← String.<init> ← StringBuilder.toString ← BigDecimal.toPlainString ← ParseBomb.parse.
 Then: the Threads section → the stack: ParseBomb.parse → BigDecimal.toPlainString → StringBuilder.toString → Arrays.copyOfRange.
-"Humongous: anything at least half a G1 region goes straight into old-gen regions; on a 64 MB heap regions are 1 MB, so this array spans 38 of them."
+"Humongous: anything at least half a G1 region goes straight into old-gen regions; on a 64 MB heap regions are 1 MB, so this array spans 48 of them."
 Fix: cap the number length or exponent before parsing — Jackson's StreamReadConstraints does exactly that.
 -->
 
@@ -855,7 +1188,6 @@ Quote quote(String sku, long requestId) { … }
 
 <div class="cmdline">./demo.sh memo-cache</div>
 
-<Recording src="casts/d10-memo-cache.cast" />
 
 <!--
 ⏱ 23:00 · D10 · live · 75 s
@@ -867,6 +1199,40 @@ Report signal: map-entry-dominance — "797,000 map-entry objects are 32.6% of a
 Fix: a real cache with a bound and an expiry (Caffeine maximumSize + expireAfterWrite), and a key without the request id.
 Real world: Apicurio Registry #9733 (2026), auth caches keyed by a credential hash grew forever.
 FALLBACK: public/casts/d10-memo-cache.cast · screenshot public/report-memo-cache.png
+-->
+
+---
+layout: default
+title: "Run D10"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run it, then open the report
+
+<div class="hero sm" style="top: 150px">
+
+```bash
+./demo.sh memo-cache
+hprof-analyzer dumps/memo-cache.hprof memo.html
+open memo.html
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>OOM after about 790,000 requests</li>
+  <li>Memory Triage: <b>map entries</b> are a third of all objects</li>
+  <li>the holder: the cache map, the key: the request id</li>
+</ol>
+
+<Recording src="casts/d10-memo-cache.cast" dump="memo-cache.hprof" />
+
+<!--
+⏱ 23:30 · D10 live · ~40 s. → terminal: `./demo.sh memo-cache` → OOM after ~790,000 requests, dump in dumps/memo-cache.hprof.
+Report: setup warmed the cache, so the HTML report takes seconds. Signal: map-entry-dominance — "797,000 map-entry objects are 32.6% of all live objects".
+FALLBACK: the ▶ recording, or public/report-memo-cache.png.
 -->
 
 ---
@@ -933,7 +1299,6 @@ title: "#4 why"
 
 <div class="cite bottom">“developers often forget to call remove, so per-thread data is often retained for longer than necessary”<span class="who">JEP 506, Scoped Values (final in JDK 25)</span></div>
 
-<Recording src="casts/d11a-threadlocal-pool.cast, casts/d11b-threadlocal-pool-fixed.cast" />
 
 <!--
 ⏱ 25:00 · 30 s, then the live demo
@@ -945,6 +1310,41 @@ Narrate the meter: "1,500 requests a second. Watch old-gen: young GCs clean up e
 Then `./demo.sh start threadlocal-pool-fixed` + generate-load: old-gen flat at 12 MB. "One line."
 Report signal: thread-local-pool-accumulation — "8 threads each pin a thread-local footprint, 60 MB, 95% of the heap".
 FALLBACK: casts/d11a-threadlocal-pool.cast, d11b-threadlocal-pool-fixed.cast
+-->
+
+---
+layout: default
+title: "Run D11"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run it under load
+
+<div class="hero" style="top: 170px">
+
+```bash
+./demo.sh start threadlocal-pool
+./demo.sh generate-load --status
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>1,500 requests a second, a live heap meter</li>
+  <li>old-gen only climbs: OOM after ~19 s, dump written</li>
+  <li>then: <span class="mono">./demo.sh start threadlocal-pool-fixed</span> + the same load: flat</li>
+</ol>
+
+<Recording src="casts/d11a-threadlocal-pool.cast, casts/d11b-threadlocal-pool-fixed.cast" dump="threadlocal-pool-load.hprof" />
+
+<!--
+⏱ 25:15 · D11 live · ~60 s. Port taken? PORT=8091.
+Narrate the meter: "Young GCs clean up each request; old-gen only climbs — that's the leak." OOM after ~19 s, dump 71 MB.
+Then `./demo.sh start threadlocal-pool-fixed` + `./demo.sh generate-load --status`: old-gen flat at 12 MB. `./demo.sh stop` afterwards.
+Report signal: thread-local-pool-accumulation — "8 threads each pin a thread-local footprint, 60 MB, 95% of the heap".
+FALLBACK: the ▶ recordings (leaky, fixed).
 -->
 
 ---
@@ -1129,7 +1529,6 @@ PENDING_UPLOADS.add(ByteBuffer.allocateDirect(1024 * 1024));
 
 <div class="cmdline">./demo.sh direct-buffers</div>
 
-<Recording src="casts/d12-direct-buffers.cast" />
 
 <!--
 ⏱ 29:00 · D12 · live · 60 s
@@ -1139,6 +1538,39 @@ PENDING_UPLOADS.add(ByteBuffer.allocateDirect(1024 * 1024));
 → terminal: `./demo.sh direct-buffers` (it dumps itself before the limit). Report signal: off-heap — "128 MB of app-attributable native memory is held by live DirectByteBuffers" (it subtracts the JDK's own boot image buffer).
 Fix: pool and release buffers, watch NMT (-XX:NativeMemoryTracking=summary), or FFM Arena for deterministic release.
 FALLBACK: casts/d12-direct-buffers.cast
+-->
+
+---
+layout: default
+title: "Run D12"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run it, then open the report
+
+<div class="hero sm" style="top: 150px">
+
+```bash
+./demo.sh direct-buffers
+hprof-analyzer dumps/direct-buffers.hprof direct.html
+open direct.html
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>it dumps itself before the 128 MB limit</li>
+  <li>the heap looks harmless: tiny objects</li>
+  <li>Memory Triage: <b>128 MB native memory</b> held by DirectByteBuffers</li>
+</ol>
+
+<Recording src="casts/d12-direct-buffers.cast" dump="direct-buffers.hprof" />
+
+<!--
+⏱ 29:40 · D12 live · ~40 s. Report signal: off-heap — "128 MB of app-attributable native memory is held by live DirectByteBuffers" (it subtracts the JDK's own boot image buffer).
+FALLBACK: the ▶ recording, or public/report-direct-buffers.png.
 -->
 
 ---
@@ -1189,6 +1621,39 @@ void add(long t, double v) {
 
 ---
 layout: default
+title: "Run D13"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run both, then open the reports
+
+<div class="hero sm" style="top: 150px">
+
+```bash
+./demo.sh boxed-numbers
+./demo.sh tiny-objects
+hprof-analyzer dumps/boxed-numbers.hprof boxed.html
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>boxed-numbers: <b>78.5%</b> of the heap is <span class="mono">Long</span> and <span class="mono">Double</span> boxes</li>
+  <li>tiny-objects: <b>57.6%</b> is object headers</li>
+  <li>same report for <span class="mono">dumps/tiny-objects.hprof</span>, then <span class="mono">open</span> both</li>
+</ol>
+
+<Recording src="casts/d13a-boxed-numbers.cast, casts/d13b-tiny-objects.cast" dump="boxed-numbers.hprof, tiny-objects.hprof" />
+
+<!--
+⏱ 30:50 · D13 live · ~60 s. Signals: boxed-primitive-bloat (2,001,169 boxes, 78.5%), fixed-per-object-overhead (57.6%, computed with 12-byte headers).
+FALLBACK: the ▶ recordings, or public/report-boxed-numbers.png / report-tiny-objects.png.
+-->
+
+---
+layout: default
 title: "#10 why"
 ---
 
@@ -1210,7 +1675,6 @@ title: "#10 why"
   <div><div class="num red">13.5%</div><div class="lbl">duplicate Strings</div></div>
 </div>
 
-<Recording src="casts/d13a-boxed-numbers.cast, casts/d13b-tiny-objects.cast" />
 
 <!--
 ⏱ 31:15 · 75 s · #10, #11 and #12 together.
@@ -1236,7 +1700,7 @@ title: "Compact headers plot"
   :series="[{ name: 'classic headers (12 B)', color: '#bdbdbd' }, { name: 'compact headers (8 B)', color: '#222222' }]"
   :rows="[
     { label: '1M boxed Long + Double', values: [60.1, 44.6] },
-    { label: '250k products, eager', values: [89.4, 81.5] },
+    { label: '250k cheeses, eager', values: [89.4, 81.5] },
     { label: '1M Pixel(byte,byte,byte)', values: [24.2, 24.5] },
     { label: 'long[] + double[]', values: [20.1, 20.4] }
   ]"
@@ -1247,7 +1711,7 @@ title: "Compact headers plot"
 ⏱ act 3 · 60 s · OPTIONAL (cut if behind the 33:00 checkpoint; keep one sentence: "compact headers help boxed numbers by a quarter, but don't fix the design") · our own evaluation (target/review/eval/Eval.java).
 "JDK 25 made compact object headers a product feature — 8 instead of 12 bytes per object — and JDK 27 turns them on by default. SapMachine 26 already has them on."
 "Boxed numbers: minus 26% — a Long goes from 24 to 16 bytes."
-"The eager product catalog: minus 9%."
+"The eager cheese catalog: minus 9%."
 "But look at the Pixel: three bytes of data. 12 + 3 and 8 + 3 both round up to 16, because objects are 8-byte aligned. No gain at all."
 "And primitive arrays don't care: one header for a million values."
 "So compact headers help, but they don't fix the design. long[] still beats List<Long> by 2 to 3×."
@@ -1267,6 +1731,37 @@ layout: center
 
 ---
 layout: default
+title: "Start D14"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Ask the assistant
+
+<div class="hero" style="top: 170px">
+
+```bash
+claude mcp add hprof -- hprof-analyzer mcp
+claude
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>once, before the talk: register the MCP server</li>
+  <li>start <span class="mono">claude</span> in <span class="mono">docs/talk-demo</span></li>
+  <li>type: <i>Why does the catalog use so much memory? Fix it.</i></li>
+  <li>let it run: load_dump → dominator path → edit the code</li>
+</ol>
+
+<!--
+⏱ 33:25 · D14 live · start Claude Code in docs/talk-demo. Register the MCP server BEFORE the talk (use the setup build: `claude mcp add hprof -- $PWD/.analyzer/current/hprof-analyzer mcp`) and check `claude mcp list` shows it connected.
+If it stalls: say so, and switch to the D7 run on the next slides (the fix itself).
+-->
+
+---
+layout: default
 title: "D14"
 ---
 
@@ -1278,23 +1773,53 @@ title: "D14"
 > Why does the catalog use so much memory? Fix it.
 
   load_dump(swiss-cheese.hprof)   → 74.9% empty collections
-  get_dominator_path(…)           → SwissCheese.CATALOG → Product
-  edit Product.java               → lazy fields, Map.of(DE, name)
+  get_dominator_path(…)           → SwissCheese.CATALOG → Cheese
+  edit SwissCheese.java           → lazy fields, Map.of(DE, name)
 ```
 
 </div>
 
-<Recording src="casts/d07-swiss-cheese-fixed.cast" />
 
 <!--
 ⏱ 33:30 · D14 · live with recorded fallback · 2 min · Claude Code with the hprof MCP server (it runs .analyzer/current from setup).
 Type the prompt. While it works, narrate the tool calls:
 [click] "It loads the dump through the MCP server — the model never sees the dump, only a compact verdict: 74.9% of the collections are empty."
-[click] "It asks for the path to the root: the catalog holds the products."
-[click] "And it opens Product.java and makes the fields lazy — Map.of for the one German name."
-[click] Then D7: `./demo.sh swiss-cheese-fixed` → all 300,000 products in 45 MB. FALLBACK: casts/d07-swiss-cheese-fixed.cast
+[click] "It asks for the path to the root: the catalog holds the cheeses."
+[click] "And it opens the code and makes the fields lazy — Map.of for the one name."
+[click] Then D7: `./demo.sh swiss-cheese-fixed` → all 300,000 cheeses in 45 MB. FALLBACK: casts/d07-swiss-cheese-fixed.cast
 Point at one tool-log line where a customer email came back from a query result: "That crossed the boundary." (Plants §8.)
 Fairness: "MAT found the owner. With the code open you'd have found this fix too. The agent connects the two in one step."
+-->
+
+---
+layout: default
+title: "Run D7"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Run the fix
+
+<div class="hero" style="top: 205px">
+
+```bash
+./demo.sh swiss-cheese-fixed
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 330px">
+  <li>the same 300,000 cheeses, lazy collections</li>
+  <li><span class="mono">Map.of(DE, name)</span> for the one name</li>
+  <li>all of them fit: <b>45 MB</b> of the 64 MB heap</li>
+</ol>
+
+<Recording src="casts/d07-swiss-cheese-fixed.cast" dump="swiss-cheese-fixed.hprof" />
+
+<!--
+⏱ 35:30 · D7 live · ~15 s. → terminal: `./demo.sh swiss-cheese-fixed` → "300'000 cheeses loaded, heap used 45 MB".
+FALLBACK: the ▶ recording.
 -->
 
 ---
@@ -1305,17 +1830,17 @@ title: "Fix plot"
 # Case 1, closed
 
 <HBarChart class="mt-10"
-  title="Live heap of 250,000 products: eager collections vs lazy fields with Map.of"
+  title="Live heap of 250,000 cheeses: eager collections vs lazy fields with Map.of"
   :series="[{ name: 'live heap', color: '#222222' }]"
   :rows="[ { label: 'eager collections', values: [89.4], color: '#e3001b' }, { label: 'lazy fields + Map.of()', values: [33.2] } ]"
   unit=" MB" :max="100" :tickStep="20" :barH="52" :rowGap="34" :decimals="0" :width="870"
-  source="250,000 products, JDK 26, classic headers; live bytes from the JVM's class histogram." />
+  source="250,000 cheeses, JDK 26, classic headers; live bytes from the JVM's class histogram." />
 
 <div v-click class="statement medium mt-6" style="font-size: 2.4rem">2.7× less memory. Same data.</div>
 
 <!--
 ⏱ after D7 · 30 s · the payoff of hook 1.
-"Same 250,000 products, same names. Eager collections: 89 MB. Lazy fields and Map.of for the one translation: 33 MB."
+"Same 250,000 cheeses, same names. Eager collections: 89 MB. Lazy fields and Map.of for the one name: 33 MB."
 [click] "2.7 times less memory, same data. And in the demo: the whole catalog now fits in the 64 MB heap — 45 MB."
 -->
 
@@ -1410,6 +1935,8 @@ layout: default
 title: "D15 mock upload"
 ---
 
+<div class="cue-tag">▶ demo</div>
+
 # Free. No signup. 60 seconds.
 
 <img src="/mock-upload.png" class="shot absolute" style="height: 375px; left: 56px; top: 96px" />
@@ -1418,7 +1945,7 @@ title: "D15 mock upload"
 
 <div class="cmdline">./demo.sh mock  →  drop docs/talk-demo/dumps/secrets.hprof</div>
 
-<Recording src="videos/d15.webm" />
+<Recording src="videos/d15.webm" dump="secrets.hprof" />
 
 <!--
 ⏱ 39:25 · D15 · live · 60 s · the mock "online analyzer" HeapAnalyzer.io (docs/mock-hprof-upload, fake SaaS).
@@ -1485,6 +2012,8 @@ layout: default
 title: "detect-secrets"
 ---
 
+<div class="cue-tag">▶ demo</div>
+
 # Ask it first
 
 <div class="grid grid-cols-2 gap-16 mt-8 secret-cols">
@@ -1541,7 +2070,6 @@ title: "Format"
 
 </div>
 
-<Recording src="videos/d16.webm" />
 
 <!--
 ⏱ 42:00 · §10 (target end 48:30) · CHECKPOINT: late? skip the walk, go straight to the HPROF structure slide.
@@ -1549,6 +2077,39 @@ Live, ~1.5 min: heapDumper.cpp in the IDE or on GitHub (permalink in talk-struct
 "The format your production data is written in has no spec document — just a comment in HotSpot."
 [click] "And it was copied from a demo agent that was deleted in JDK 9."
 Stops: the header "JAVA PROFILE 1.0.2" → HPROF_UTF8, the symbol table: names AND string literals → INSTANCE_DUMP: primitive fields → PRIM_ARRAY_DUMP: every String's bytes (compact strings, byte[] since JDK 9).
+-->
+
+---
+layout: default
+title: "Show D16"
+demoCue: true
+---
+
+<div class="cue-tag">▶ demo</div>
+
+# Read the format
+
+<div class="hero" style="top: 170px">
+
+```bash
+src/hotspot/share/services/heapDumper.cpp:78
+```
+
+</div>
+
+<ol class="cue-steps" style="top: 300px">
+  <li>open it on GitHub (permalink in the notes)</li>
+  <li>the header: <span class="mono">JAVA PROFILE 1.0.2</span></li>
+  <li><span class="mono">HPROF_UTF8</span>: names <i>and</i> string literals</li>
+  <li><span class="mono">INSTANCE_DUMP</span>: raw field bytes</li>
+  <li><span class="mono">PRIM_ARRAY_DUMP</span>: every String's bytes</li>
+</ol>
+
+<Recording src="videos/d16.webm" />
+
+<!--
+⏱ 42:15 · D16 live · ~90 s · heapDumper.cpp, lines 78–339 (permalink in talk-structure.md §9: https://github.com/openjdk/jdk/blob/d686f9ca18243cc500e9ec7eb620b7a7c6c095ff/src/hotspot/share/services/heapDumper.cpp#L78-L339). Open in the browser or IDE, zoom in, scroll through the four stops.
+FALLBACK: the ▶ recording (video d16.webm).
 -->
 
 ---
@@ -1595,6 +2156,8 @@ layout: default
 title: "D18"
 ---
 
+<div class="cue-tag">▶ demo</div>
+
 # Forget the secrets, keep the leak
 
 <div class="steps mt-8">
@@ -1607,7 +2170,7 @@ title: "D18"
 
 <div class="cmdline">./demo.sh redact</div>
 
-<Recording src="casts/d18-redact.cast" />
+<Recording src="casts/d18-redact.cast" dump="secrets.hprof, secrets-lean.hprof" />
 
 <!--
 ⏱ 44:30 · D18 · live · 60 s (53 s with setup's 30,000-customer dump; NOT the 150k one — 4 min)
@@ -1757,7 +2320,7 @@ jfr view allocation-by-site \
 
 <img src="/sapmachine.svg" class="mascot" />
 
-<Recording src="casts/bonus-hash-collisions.cast" left />
+<Recording src="casts/bonus-hash-collisions.cast" dump="hash-collisions.hprof" left />
 
 <!--
 ⏱ 49:45 · the last slide; it stays up during Q&A.

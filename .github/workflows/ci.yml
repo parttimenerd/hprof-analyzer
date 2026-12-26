@@ -402,9 +402,10 @@ jobs:
 
   # The conference talk deck (docs/talk-slides, Slidev). Built on every push and
   # PR so a broken deck fails CI; deploy adds it to Pages under /talk/ only when
-  # the repository variable PUBLISH_TALK is 'true'. The hash router is switched
-  # on for this build only: Pages serves the site-wide 404.html for unknown
-  # paths, so history-mode deep links like /talk/12 would not reach the deck.
+  # the repository variable PUBLISH_TALK is 'true'. It builds the public version
+  # (variant.mjs: the demo cue slides hidden) with the hash router on: Pages
+  # serves the site-wide 404.html for unknown paths, so history-mode deep links
+  # like /talk/12 would not reach the deck.
   talk-slides:
     runs-on: ubuntu-latest
     defaults:
@@ -423,11 +424,11 @@ jobs:
       - name: Install
         run: npm ci --ignore-scripts
 
+      # The public version: demo cue slides hidden (variant.mjs), hash router on.
       - name: Build
         run: |
-          sed '1a\
-          routerMode: hash' slides.md > pages.md
-          npx slidev build pages.md --base "/${{ github.event.repository.name }}/talk/" --out dist
+          node variant.mjs slides.public.md --hash
+          npx slidev build slides.public.md --base "/${{ github.event.repository.name }}/talk/" --out dist
           test -f dist/index.html
 
       - name: Upload deck
@@ -566,6 +567,12 @@ jobs:
         with:
           name: pages-talk
           path: docs/talk
+
+      # docs/talk-dumps (the deck's demo dumps, opened by its "hprof-analyzer" buttons
+      # through index.html?dump=…) is published together with the deck, not before.
+      - name: Keep the talk dumps unpublished until the deck is
+        if: vars.PUBLISH_TALK != 'true' || needs.talk-slides.result != 'success'
+        run: rm -rf docs/talk-dumps
 
       - uses: actions/configure-pages@v6
         with:

@@ -4,8 +4,11 @@
   "private": true,
   "scripts": {
     "dev": "slidev slides.md --open --port 3034",
-    "build": "slidev build slides.md",
-    "export": "slidev export slides.md --output ../talk-jvm-oom-now-what.pdf"
+    "dev:public": "node variant.mjs && slidev slides.public.md --open --port 3035",
+    "build": "node variant.mjs && slidev build slides.public.md",
+    "build:stage": "slidev build slides.md",
+    "export": "node variant.mjs && slidev export slides.public.md --output ../talk-jvm-oom-now-what.pdf",
+    "export:stage": "slidev export slides.md --output ../talk-jvm-oom-now-what-stage.pdf"
   },
   "dependencies": {
     "@slidev/cli": "53.0.0",
