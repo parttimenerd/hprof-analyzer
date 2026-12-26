@@ -820,8 +820,13 @@ Total reachable heap: {}_\n\n",
         }
         out.push_str("\n</details>\n");
     }
+    out.push_str(TRIAGE_FEEDBACK_MD);
     out.push('\n');
 }
+
+/// Closing line of the triage list: where to report a wrong or missing signal,
+/// and how to share the dump safely (the web tool's Redact mode runs locally).
+const TRIAGE_FEEDBACK_MD: &str = "\n<sub>Signal wrong or missing? [Open an issue](https://github.com/parttimenerd/hprof-analyzer/issues), ideally with a dump you redact first ([in the browser](https://parttimenerd.github.io/hprof-analyzer/), Redact mode, or `hprof-analyzer redact`).</sub>\n";
 
 /// Format one triage signal as a Markdown bullet. `detail` may contain backtick
 /// code spans, which Markdown renders verbatim, so it is emitted as-is.
@@ -5813,7 +5818,13 @@ mod thread_and_triage_render_tests {
             );
         }
         assert!(rest.contains("4 more signals</summary>"), "{rest}");
-        assert!(rest.trim_end().ends_with("</details>"));
+        // The details block closes the signal list; only the feedback line follows.
+        let (signals, after) = rest.split_once("</details>").expect("details block");
+        assert!(!signals.is_empty());
+        assert!(
+            after.trim().starts_with("<sub>Signal wrong or missing?"),
+            "{after}"
+        );
     }
 
     #[test]
@@ -5833,6 +5844,26 @@ mod thread_and_triage_render_tests {
         let mut out = String::new();
         render_oom_triage(&r, &mut out);
         assert!(out.contains("1 more signal</summary>"), "{out}");
+    }
+
+    #[test]
+    fn triage_ends_with_where_to_report_a_wrong_signal() {
+        let mut r = Report::default();
+        for i in 0..8 {
+            r.triage.push(signal(i, TriageSeverity::Warning));
+        }
+        let mut out = String::new();
+        render_oom_triage(&r, &mut out);
+        let tail = out.trim_end().lines().last().unwrap_or_default();
+        assert!(
+            tail.contains("https://github.com/parttimenerd/hprof-analyzer/issues"),
+            "last line must point to the issue tracker: {tail}"
+        );
+        assert!(
+            tail.contains("https://parttimenerd.github.io/hprof-analyzer/")
+                && tail.contains("redact"),
+            "and to redacting the dump first: {tail}"
+        );
     }
 }
 

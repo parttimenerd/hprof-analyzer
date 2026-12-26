@@ -1011,6 +1011,11 @@ function OomTriage({ report }: { report: Report }) {
           <ul>{more.map((s, i) => renderSignal(s, i))}</ul>
         </details>
       )}
+      <p className="triage-feedback" style={{ marginTop: "0.5rem", fontSize: "0.8rem", color: "var(--muted)" }}>
+        Signal wrong or missing?{" "}
+        <a href="https://github.com/parttimenerd/hprof-analyzer/issues" target="_blank" rel="noopener">Open an issue</a>,
+        ideally with a dump you redact first (<a href="https://parttimenerd.github.io/hprof-analyzer/" target="_blank" rel="noopener">in the browser</a>, Redact mode, or <code>hprof-analyzer redact</code>).
+      </p>
       <LeakScoreDashboard report={report} />
     </div>
   );
