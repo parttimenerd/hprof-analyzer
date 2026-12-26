@@ -825,6 +825,12 @@ pub struct Suspect {
     /// name is not. Meaningless unless `owner_static_class` is set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner_static_field: String,
+    /// The class of the object that static field holds (the probed object on
+    /// the suspect's path, e.g. `java.util.ArrayList` for `SwissCheese.CATALOG`),
+    /// which can differ from the suspect's own class: a transient `Thread` can
+    /// dominate a static-held collection. Empty unless `owner_static_class` is set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner_static_target_class: String,
     /// When the suspect's accumulation point is held alive through a Java
     /// `ThreadLocal` (the value stored in a `ThreadLocalMap$Entry`), the class
     /// of that thread-local value — the parallel of [`owner_static_class`] for

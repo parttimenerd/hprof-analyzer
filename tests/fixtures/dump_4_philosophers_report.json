@@ -59435,6 +59435,7 @@
         ],
         "owner_static_class": "scala.runtime.LazyVals$",
         "owner_static_field": "monitors",
+        "owner_static_target_class": "java.lang.Object[]",
         "path": [
           {
             "depth": 0,

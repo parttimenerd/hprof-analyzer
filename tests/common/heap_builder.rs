@@ -165,10 +165,14 @@ fn make_obj_array(obj_id: u64, elem_class_id: u64, elem_ids: &[u64]) -> Vec<u8> 
 
 /// ROOT_THREAD_OBJ: `obj_id + thread_serial(4) + stack_trace_serial(4)`.
 fn make_root_thread_obj(obj_id: u64, thread_serial: u32) -> Vec<u8> {
+    make_root_thread_obj_with_trace(obj_id, thread_serial, 0)
+}
+
+fn make_root_thread_obj_with_trace(obj_id: u64, thread_serial: u32, trace_serial: u32) -> Vec<u8> {
     let mut rec = vec![0x08u8];
     write_id(&mut rec, obj_id);
     rec.extend_from_slice(&thread_serial.to_be_bytes());
-    rec.extend_from_slice(&0u32.to_be_bytes()); // stack_trace_serial
+    rec.extend_from_slice(&trace_serial.to_be_bytes());
     rec
 }
 
@@ -195,6 +199,11 @@ pub struct HeapBuilder {
     class_dumps: Vec<u8>,
     heap_subrecords: Vec<u8>,
     next_class_serial: u32,
+    /// Top-level STACK_FRAME (0x04) / STACK_TRACE (0x05) records.
+    stack_records: Vec<u8>,
+    /// Class serial per class name, for frames of classes that have no CLASS_DUMP.
+    frame_class_serials: HashMap<String, u32>,
+    next_trace_serial: u32,
     /// `java/lang/Object`'s class id, lazily created on first use and reused
     /// as every other declared class's `super_id`. Required because
     /// `calculate_size_recursive` (pass2::sizing) treats `super_id == 0` as
@@ -217,6 +226,9 @@ impl HeapBuilder {
             class_dumps: Vec::new(),
             heap_subrecords: Vec::new(),
             next_class_serial: 1,
+            stack_records: Vec::new(),
+            frame_class_serials: HashMap::new(),
+            next_trace_serial: 1,
             object_class_id: None,
         }
     }
@@ -430,6 +442,65 @@ impl HeapBuilder {
         serial
     }
 
+    /// Add a `ROOT_THREAD_OBJ` GC root whose thread has a stack trace:
+    /// `frames` are `(class, method, source file, line)`, top of stack first,
+    /// classes in slash notation (a LOAD_CLASS is emitted for each new class).
+    /// Returns the thread_serial used.
+    pub fn thread_root_with_stack(
+        &mut self,
+        thread_obj_id: u64,
+        frames: &[(&str, &str, &str, i32)],
+    ) -> u32 {
+        static NEXT_SERIAL: std::sync::atomic::AtomicU32 =
+            std::sync::atomic::AtomicU32::new(10_000);
+        let thread_serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let trace_serial = self.next_trace_serial;
+        self.next_trace_serial += 1;
+        let mut frame_ids = Vec::with_capacity(frames.len());
+        for &(class, method, source, line) in frames {
+            let class_serial = match self.frame_class_serials.get(class) {
+                Some(&s) => s,
+                None => {
+                    let class_id = self.alloc();
+                    let name_id = self.intern(class);
+                    let serial = self.next_class_serial;
+                    self.next_class_serial += 1;
+                    self.load_classes
+                        .extend_from_slice(&make_load_class(serial, class_id, name_id));
+                    self.frame_class_serials.insert(class.to_string(), serial);
+                    serial
+                }
+            };
+            let frame_id = self.alloc();
+            let mut body = Vec::new();
+            write_id(&mut body, frame_id);
+            write_id(&mut body, self.intern(method));
+            write_id(&mut body, self.intern("()V"));
+            write_id(&mut body, self.intern(source));
+            body.extend_from_slice(&class_serial.to_be_bytes());
+            body.extend_from_slice(&line.to_be_bytes());
+            self.stack_records
+                .extend_from_slice(&make_record(0x04, &body));
+            frame_ids.push(frame_id);
+        }
+        let mut body = Vec::new();
+        body.extend_from_slice(&trace_serial.to_be_bytes());
+        body.extend_from_slice(&thread_serial.to_be_bytes());
+        body.extend_from_slice(&(frame_ids.len() as u32).to_be_bytes());
+        for id in frame_ids {
+            write_id(&mut body, id);
+        }
+        self.stack_records
+            .extend_from_slice(&make_record(0x05, &body));
+        self.heap_subrecords
+            .extend_from_slice(&make_root_thread_obj_with_trace(
+                thread_obj_id,
+                thread_serial,
+                trace_serial,
+            ));
+        thread_serial
+    }
+
     /// Finalize into raw `.hprof` bytes.
     pub fn build(self) -> Vec<u8> {
         let mut out = hprof_header();
@@ -437,6 +508,7 @@ impl HeapBuilder {
             out.extend_from_slice(&make_string(*id, text));
         }
         out.extend_from_slice(&self.load_classes);
+        out.extend_from_slice(&self.stack_records);
         let mut heap = Vec::new();
         heap.extend_from_slice(&self.class_dumps);
         heap.extend_from_slice(&self.heap_subrecords);

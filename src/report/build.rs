@@ -4785,7 +4785,7 @@ pub(crate) fn build_leak_suspects(
             // Probe the suspect object, the accumulation point, and the descent
             // `path` between them — the leaking collection is usually one of
             // these — and take the first static owner found.
-            let (owner_static_class, owner_static_field) =
+            let (owner_static_class, owner_static_field, owner_static_target_class) =
                 if s.is_single && !g.static_owners.is_empty() {
                     let mut probes: Vec<u32> = Vec::with_capacity(path.len() + 2);
                     probes.push(s.obj_idx);
@@ -4801,7 +4801,7 @@ pub(crate) fn build_leak_suspects(
                             probes.push(idx_u32);
                         }
                     }
-                    let mut found = (String::new(), String::new());
+                    let mut found = (String::new(), String::new(), String::new());
                     for p in probes {
                         // A class mirror's holder is whatever references the
                         // `Class` object itself (e.g. `LauncherHelper.mainClass`),
@@ -4821,13 +4821,20 @@ pub(crate) fn build_leak_suspects(
                                 .get(name_idx as usize)
                                 .cloned()
                                 .unwrap_or_default();
-                            found = (cls, field);
+                            // The class of the object the field holds (the probe).
+                            let target = g
+                                .class_idx
+                                .get(p as usize)
+                                .and_then(|&ci| g.class_names.get(ci as usize))
+                                .map(|n| pretty_class_name(n))
+                                .unwrap_or_default();
+                            found = (cls, field, target);
                             break;
                         }
                     }
                     found
                 } else {
-                    (String::new(), String::new())
+                    (String::new(), String::new(), String::new())
                 };
 
             // Thread-local owner (parallel to the static-field owner above): when
@@ -4892,6 +4899,7 @@ pub(crate) fn build_leak_suspects(
                 },
                 owner_static_class,
                 owner_static_field,
+                owner_static_target_class,
                 owner_thread_local_class,
             }
         })

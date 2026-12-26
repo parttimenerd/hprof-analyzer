@@ -31,6 +31,7 @@
 mod heap_builder;
 
 use heap_builder::HeapBuilder;
+use heap_builder::{T_BYTE, T_OBJECT};
 use hprof_analyzer::report::Report;
 use hprof_analyzer::{AnalyzeOptions, HprofSource};
 
@@ -366,6 +367,23 @@ fn check_static_cache_owner(report: &Report) {
     assert_eq!(
         s.owner_static_field, "CACHE",
         "owner_static_field must name the real static field"
+    );
+    assert!(
+        s.owner_static_target_class.contains("CachedEntry"),
+        "owner_static_target_class must name what CACHE holds, got {:?}",
+        s.owner_static_target_class
+    );
+    // The static field holds the CachedEntry head, not the transient Thread that
+    // dominates it: the anchor signal must name what the field holds.
+    let anchor = report
+        .triage
+        .iter()
+        .find(|t| t.id == "static-field-anchor")
+        .expect("static-field-anchor must fire for a static-held cache");
+    assert!(
+        anchor.detail.starts_with("`scenarios.CachedEntry`"),
+        "static-field-anchor must name the object the static field holds, got: {}",
+        anchor.detail
     );
     // Issue-2: this scenario is a static-field-held, collection-shaped dominant
     // retainer — exactly the cache shape we cannot distinguish from a leak in a
@@ -1338,6 +1356,156 @@ fn default_opts() -> AnalyzeOptions {
     AnalyzeOptions::default()
 }
 
+// ---------------------------------------------------------------------------
+// Scenario: oom_thrower (the thread that threw the OutOfMemoryError)
+// ---------------------------------------------------------------------------
+
+/// A dump written while a thread is inside `OutOfMemoryError.<init>`: the
+/// allocation that failed (a 40-billion-digit StringBuilder) is not in the
+/// heap at all — only the stack says what happened. Mirrors the talk's
+/// `parse-bomb-huge` dump (`1E999999999`).
+fn build_oom_thrower() -> Vec<u8> {
+    let mut b = HeapBuilder::new();
+    let thread_class = b.class("java/lang/Thread", &[("target", T_OBJECT)]);
+    let mut tdata = Vec::new();
+    heap_builder::obj_field(&mut tdata, 0);
+    let thread = b.instance(thread_class, &tdata);
+    b.thread_root_with_stack(
+        thread,
+        &[
+            (
+                "java/lang/OutOfMemoryError",
+                "<init>",
+                "OutOfMemoryError.java",
+                48,
+            ),
+            (
+                "java/lang/AbstractStringBuilder",
+                "<init>",
+                "AbstractStringBuilder.java",
+                101,
+            ),
+            (
+                "java/lang/StringBuilder",
+                "<init>",
+                "StringBuilder.java",
+                119,
+            ),
+            (
+                "java/math/BigDecimal",
+                "toPlainString",
+                "BigDecimal.java",
+                3445,
+            ),
+            ("ParseBomb", "parse", "ParseBomb.java", 92),
+            ("java/lang/Thread", "run", "Thread.java", 1516),
+        ],
+    );
+    // A little unrelated, diffuse baseline heap (six classes, nothing dominates).
+    for k in 0..6 {
+        let small = b.class(&format!("scenarios/Baseline{k}"), &[("next", T_OBJECT)]);
+        for _ in 0..40 {
+            let mut d = Vec::new();
+            heap_builder::obj_field(&mut d, 0);
+            let o = b.instance(small, &d);
+            b.thread_root(o);
+        }
+    }
+    b.build()
+}
+
+fn check_oom_thrower(report: &Report) {
+    use hprof_analyzer::report::TriageSeverity;
+    // Nothing may dominate this heap: like parse-bomb-huge, the memory that was
+    // asked for is not in it, so the thrower must lead (not be a "last straw").
+    assert!(
+        report.primary_culprits.is_empty(),
+        "fixture must be diffuse, got culprits {:#?}",
+        report.primary_culprits
+    );
+    assert_signal_severity(report, "oom-thrower", TriageSeverity::Critical);
+    let first = report.triage.first().expect("triage is empty");
+    assert_eq!(
+        first.id, "oom-thrower",
+        "the thrower must lead the triage: {:#?}",
+        report.triage
+    );
+    for needle in [
+        "java.lang.AbstractStringBuilder.<init>",
+        "java.math.BigDecimal.toPlainString",
+        "ParseBomb.parse (ParseBomb.java:92)",
+    ] {
+        assert!(
+            first.detail.contains(needle),
+            "detail must name {needle:?}: {}",
+            first.detail
+        );
+    }
+    assert!(
+        !first.detail.contains("Thread.run"),
+        "the caller chain stops at the first application frame: {}",
+        first.detail
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenario: dominant_prim_array (one byte[] is most of the heap)
+// ---------------------------------------------------------------------------
+
+/// One 9 MB `byte[]` behind a `StringBuilder` that a thread holds, next to a
+/// small baseline: the array is most of the heap. Mirrors the talk's
+/// `parse-bomb` dump. The thread's stack has no OOM frame.
+fn build_dominant_prim_array() -> Vec<u8> {
+    let mut b = HeapBuilder::new();
+    let big = b.prim_array(T_BYTE, &vec![b'0'; 9 * 1024 * 1024]);
+    let sb_class = b.class("java/lang/StringBuilder", &[("value", T_OBJECT)]);
+    let mut sb = Vec::new();
+    heap_builder::obj_field(&mut sb, big);
+    let builder = b.instance(sb_class, &sb);
+    let thread_class = b.class("java/lang/Thread", &[("target", T_OBJECT)]);
+    let mut tdata = Vec::new();
+    heap_builder::obj_field(&mut tdata, builder);
+    let thread = b.instance(thread_class, &tdata);
+    b.thread_root_with_stack(
+        thread,
+        &[
+            ("java/util/Arrays", "copyOfRange", "Arrays.java", 3843),
+            (
+                "java/lang/StringBuilder",
+                "toString",
+                "StringBuilder.java",
+                453,
+            ),
+            ("ParseBomb", "parse", "ParseBomb.java", 92),
+        ],
+    );
+    b.build()
+}
+
+fn check_dominant_prim_array(report: &Report) {
+    use hprof_analyzer::report::TriageSeverity;
+    assert_signal_severity(report, "dominant-primitive-array", TriageSeverity::Warning);
+    let s = report
+        .triage
+        .iter()
+        .find(|t| t.id == "dominant-primitive-array")
+        .unwrap();
+    assert!(
+        s.detail.contains("`byte[]`"),
+        "must name the array type: {}",
+        s.detail
+    );
+    assert!(
+        s.detail.contains("of the reachable heap"),
+        "must state the heap share: {}",
+        s.detail
+    );
+    // The G1 "humongous" note restates the same array with a less useful angle.
+    assert_signal_silent(report, "humongous-object-allocation");
+    // A normal stack: nobody was throwing an OutOfMemoryError.
+    assert_signal_silent(report, "oom-thrower");
+}
+
 const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "self_referential_tree",
@@ -1708,6 +1876,18 @@ const SCENARIOS: &[Scenario] = &[
         build: build_hash_map_plain_nodes,
         check: check_hash_map_plain_nodes,
     },
+    Scenario {
+        name: "oom_thrower",
+        opts: default_opts,
+        build: build_oom_thrower,
+        check: check_oom_thrower,
+    },
+    Scenario {
+        name: "dominant_prim_array",
+        opts: default_opts,
+        build: build_dominant_prim_array,
+        check: check_dominant_prim_array,
+    },
 ];
 
 #[test]
@@ -2055,6 +2235,16 @@ fn scenario_hash_map_plain_nodes() {
     run_scenario(&SCENARIOS[47]);
 }
 
+#[test]
+fn scenario_oom_thrower() {
+    run_scenario(&SCENARIOS[48]);
+}
+
+#[test]
+fn scenario_dominant_prim_array() {
+    run_scenario(&SCENARIOS[49]);
+}
+
 /// Sanity check that the table and the explicit `#[test]` fns stay in sync
 /// (every table row has a dedicated test above) — catches "added a row,
 /// forgot the #[test]" at compile-adjacent time rather than silently never
@@ -2063,7 +2253,7 @@ fn scenario_hash_map_plain_nodes() {
 fn all_scenarios_have_a_dedicated_test() {
     assert_eq!(
         SCENARIOS.len(),
-        48,
+        50,
         "update this test when adding scenarios"
     );
 }

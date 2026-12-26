@@ -21,6 +21,12 @@ const DBB_FLOOR_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Unreachable-shallow share of total heap at which the GC-waste rule fires.
 const GC_WASTE_RATIO: f64 = 0.10;
+/// Below this much unreachable garbage, GC Waste is informational only: a few
+/// MB of not-yet-collected objects in a small dump are normal, not a lead.
+const GC_WASTE_WARN_MIN_BYTES: u64 = 32 * 1024 * 1024;
+/// One primitive array at or above this share of the reachable heap is the
+/// story of the dump (`dominant-primitive-array`), not a G1 sizing footnote.
+const DOMINANT_PRIM_ARRAY_PCT: f64 = 50.0;
 /// A single thread retaining at least this share of the heap flags pinning.
 const THREAD_PIN_PCT: f64 = 20.0;
 /// …or a thread holding at least this many live thread-local roots, provided it
@@ -385,7 +391,9 @@ impl WasteCategory {
 /// Ordered rule registry. **Order here is the render order** (show-all-that-fire).
 fn rules() -> Vec<Box<dyn Rule>> {
     vec![
+        Box::new(OomThrower),
         Box::new(HeadlineRetainer),
+        Box::new(DominantPrimArray),
         Box::new(Concentration),
         Box::new(DominantGcRootType),
         Box::new(Shape),
@@ -684,6 +692,18 @@ fn consolidate(r: &Report, mut signals: Vec<TriageSignal>) -> Vec<TriageSignal> 
         drop.push("heap-composition-skew");
     }
     signals.retain(|s| !drop.contains(&s.id.as_str()));
+    // A last-straw `oom-thrower` (informational) follows the headline instead of leading.
+    if let Some(i) = signals
+        .iter()
+        .position(|s| s.id == "oom-thrower" && s.severity == TriageSeverity::Info)
+    {
+        if let Some(h) = signals.iter().position(|s| s.id == "headline-retainer") {
+            if h > i {
+                let oom = signals.remove(i);
+                signals.insert(h, oom);
+            }
+        }
+    }
     signals
 }
 
@@ -1729,9 +1749,15 @@ impl Rule for GcWaste {
             } else {
                 format_bytes(o.unreachable_shallow)
             };
+        let severity =
+            if o.unreachable_shallow.max(o.unreachable_retained) >= GC_WASTE_WARN_MIN_BYTES {
+                TriageSeverity::Warning
+            } else {
+                TriageSeverity::Info
+            };
         Some(signal(
             "gc-waste",
-            TriageSeverity::Warning,
+            severity,
             "GC Waste",
             format!(
                 "{:.1}% of the heap is unreachable ({}){}; the GC has not yet collected it. Trigger a full GC (`jcmd <pid> GC.run`) and re-dump — if the count drops sharply, the dump was taken mid-collection.",
@@ -2355,11 +2381,17 @@ impl Rule for StaticFieldAnchor {
         // Name what the headline names: when the resolved culprit is this
         // suspect's container (a `HashMap` below a thread or class mirror), say
         // `HashMap`, not the thread/class the suspect object happens to be.
-        let subject = r
-            .primary_culprits
-            .first()
-            .filter(|c| c.suspect_index == 0)
-            .map_or(s.pretty_class.as_str(), |c| c.class_name.as_str());
+        // Best of all: the object the static field actually holds (a transient
+        // `Thread` can dominate a static-held collection when the dump catches
+        // it mid-update; the field still holds the collection).
+        let subject = if has_static_owner && !s.owner_static_target_class.is_empty() {
+            s.owner_static_target_class.as_str()
+        } else {
+            r.primary_culprits
+                .first()
+                .filter(|c| c.suspect_index == 0)
+                .map_or(s.pretty_class.as_str(), |c| c.class_name.as_str())
+        };
         let total = r.leaks.total_shallow;
         let pct = pct_of(s.retained, total);
         if pct < STATIC_ANCHOR_PCT {
@@ -4508,6 +4540,163 @@ impl Rule for ThreadLocalValueRetention {
     }
 }
 
+/// The thread that was throwing the `OutOfMemoryError` when the dump was
+/// written: its top frames are `OutOfMemoryError.<init>` (and the `Throwable`
+/// constructor chain above it). The frames below are the allocation that
+/// failed — often the only evidence, because a failed allocation is never in
+/// the heap (a 40-billion-digit `StringBuilder` leaves a 4 MB dump behind).
+/// Reads `threads.threads[*].frames` (rendered, top of stack first).
+struct OomThrower;
+impl Rule for OomThrower {
+    fn eval(&self, r: &Report) -> Option<TriageSignal> {
+        let is_ctor = |f: &str| {
+            [
+                "java.lang.OutOfMemoryError.<init>",
+                "java.lang.VirtualMachineError.<init>",
+                "java.lang.Error.<init>",
+                "java.lang.Throwable.<init>",
+                "java.lang.Throwable.fillInStackTrace",
+            ]
+            .iter()
+            .any(|p| f.starts_with(p))
+        };
+        let (t, alloc_at) = r.threads.threads.iter().find_map(|t| {
+            let oom = t
+                .frames
+                .iter()
+                .take(6)
+                .position(|f| f.starts_with("java.lang.OutOfMemoryError.<init>"))?;
+            // Skip the rest of the exception's constructor chain.
+            let first = oom + t.frames[oom..].iter().take_while(|f| is_ctor(f)).count();
+            (first < t.frames.len()).then_some((t, first))
+        })?;
+        let is_jdk = |f: &str| {
+            ["java.", "javax.", "jdk.", "sun.", "com.sun."]
+                .iter()
+                .any(|p| f.starts_with(p))
+        };
+        // The failed allocation, then its callers down to (and including) the
+        // first application frame — capped, so a deep JDK stack stays readable.
+        let mut chain: Vec<&str> = Vec::new();
+        for f in t.frames[alloc_at..].iter().take(6) {
+            chain.push(f.as_str());
+            if !is_jdk(f) {
+                break;
+            }
+        }
+        let who = t
+            .name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .map(|n| format!("Thread `{n}`"))
+            .unwrap_or_else(|| "A thread".to_string());
+        let (alloc, callers) = chain.split_first()?;
+        let called_from = if callers.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", called from {}",
+                callers
+                    .iter()
+                    .map(|f| format!("`{f}`"))
+                    .collect::<Vec<_>>()
+                    .join(" ← ")
+            )
+        };
+        // When one retainer already holds most of the heap, the failed
+        // allocation is only the last straw (a HashMap table in the millionth
+        // constructor call); the headline tells the story. Otherwise — nothing
+        // dominates, e.g. the one huge allocation never fit — the stack is the
+        // evidence, so it leads.
+        let held_elsewhere = has_dominant_culprit(r);
+        let (severity, detail) = if held_elsewhere {
+            (
+                TriageSeverity::Info,
+                format!(
+                    "{who} hit the `OutOfMemoryError` in `{alloc}`{called_from}: the last straw. The heap was already full of what the headline names; this allocation just did not fit any more."
+                ),
+            )
+        } else {
+            (
+                TriageSeverity::Critical,
+                format!(
+                    "{who} was throwing the `OutOfMemoryError` when the dump was written: the allocation that failed is in `{alloc}`{called_from}. The memory it asked for never made it into the heap ({} reachable), so the stack is the evidence — check what size that code was asked to allocate.",
+                    format_bytes(r.leaks.total_shallow),
+                ),
+            )
+        };
+        Some(signal(
+            "oom-thrower",
+            severity,
+            "OutOfMemoryError Thrown Here",
+            detail,
+            Some(("threads", "Threads")),
+        ))
+    }
+}
+
+/// One primitive array is most of the reachable heap: usually a single
+/// oversized value (a request body, a file, a number written out in full)
+/// rather than an accumulation. Names the array, its holder and, when a
+/// thread holds it as a stack local, the frame. Reads
+/// `collections.top_prim_arrays` and `threads.threads[*].significant_frames`.
+struct DominantPrimArray;
+impl Rule for DominantPrimArray {
+    fn eval(&self, r: &Report) -> Option<TriageSignal> {
+        let top = r.collections.top_prim_arrays.top_individual.first()?;
+        if top.shallow < HUMONGOUS_ARRAY_FLOOR {
+            return None;
+        }
+        let pct = pct_of(top.shallow, r.leaks.total_shallow);
+        if pct < DOMINANT_PRIM_ARRAY_PCT {
+            return None;
+        }
+        let owner_note = match &top.owner {
+            Some(o) => format!(", held by `{o}`"),
+            None => String::new(),
+        };
+        // A stack local of the same type and (within 1%) the same size.
+        let local_note = r
+            .threads
+            .threads
+            .iter()
+            .find_map(|t| {
+                t.significant_frames.iter().find_map(|f| {
+                    f.locals
+                        .iter()
+                        .any(|l| {
+                            l.display_class == top.array_class
+                                && l.retained.abs_diff(top.shallow) <= top.shallow / 100
+                        })
+                        .then(|| {
+                            let who = t
+                                .name
+                                .as_deref()
+                                .filter(|n| !n.is_empty())
+                                .map(|n| format!("thread `{n}`"))
+                                .unwrap_or_else(|| "a thread".to_string());
+                            format!(", a stack local of {who} in `{}`", f.frame)
+                        })
+                })
+            })
+            .unwrap_or_default();
+        Some(signal_cls(
+            "dominant-primitive-array",
+            TriageSeverity::Warning,
+            "One Array Dominates the Heap",
+            format!(
+                "One `{}` of {} ({} elements) is {:.1}% of the reachable heap{owner_note}{local_note}. A single array this size is usually one oversized value — a request body, a file, a number written out in full — not an accumulation: bound the input before building it.",
+                top.array_class,
+                format_bytes(top.shallow),
+                fmt_count(top.length),
+                pct,
+            ),
+            Some(("collections", "Collections")),
+            top.array_class.clone(),
+        ))
+    }
+}
+
 /// Humongous primitive-array allocation.
 ///
 /// Reads `collections.top_prim_arrays.top_individual`. Fires when the single
@@ -4527,6 +4716,10 @@ impl Rule for HumongousObjectAllocation {
     fn eval(&self, r: &Report) -> Option<TriageSignal> {
         let top = r.collections.top_prim_arrays.top_individual.first()?;
         if top.shallow < HUMONGOUS_ARRAY_FLOOR {
+            return None;
+        }
+        // `dominant-primitive-array` tells this array's story when it is most of the heap.
+        if pct_of(top.shallow, r.leaks.total_shallow) >= DOMINANT_PRIM_ARRAY_PCT {
             return None;
         }
         let owner_note = match &top.owner {
@@ -5399,6 +5592,102 @@ mod tests {
             finalizer_classes: Vec::new(),
             pool_snapshots: Vec::new(),
         }
+    }
+
+    #[test]
+    fn oom_thrower_is_only_the_last_straw_when_something_else_holds_the_heap() {
+        // swiss-cheese: the catalog holds 95% of the heap; the allocation that
+        // failed (a HashMap table in Cheese.<init>) is just the last one.
+        let mut r = base_report();
+        r.leaks.total_shallow = 70_000_000;
+        r.leaks.suspects = vec![Suspect {
+            is_single: true,
+            pretty_class: "java.util.ArrayList".into(),
+            instance_count: 1,
+            retained: 66_000_000,
+            ..Default::default()
+        }];
+        r.primary_culprits = vec![CulpritRef {
+            class_name: "java.util.ArrayList".into(),
+            suspect_index: 0,
+            retained: 66_000_000,
+            retained_pct: 94.3,
+            ..Default::default()
+        }];
+        r.threads.threads = vec![ThreadInfo {
+            name: Some("main".into()),
+            frames: vec![
+                "java.lang.OutOfMemoryError.<init> (OutOfMemoryError.java:48)".into(),
+                "java.util.HashMap.resize (HashMap.java:711)".into(),
+                "java.util.HashMap.put (HashMap.java:619)".into(),
+                "SwissCheese$Cheese.<init> (SwissCheese.java:75)".into(),
+            ],
+            ..Default::default()
+        }];
+        let fired = evaluate_triage(&r);
+        let ids: Vec<&str> = fired.iter().map(|s| s.id.as_str()).collect();
+        let oom = fired
+            .iter()
+            .find(|s| s.id == "oom-thrower")
+            .expect("still reported");
+        assert_eq!(oom.severity, TriageSeverity::Info, "{}", oom.detail);
+        assert!(oom.detail.contains("last straw"), "{}", oom.detail);
+        assert!(
+            oom.detail
+                .contains("SwissCheese$Cheese.<init> (SwissCheese.java:75)"),
+            "{}",
+            oom.detail
+        );
+        let h = ids.iter().position(|&x| x == "headline-retainer").unwrap();
+        let o = ids.iter().position(|&x| x == "oom-thrower").unwrap();
+        assert!(h < o, "the headline leads, the last straw follows: {ids:?}");
+    }
+
+    #[test]
+    fn static_field_anchor_names_what_the_field_holds_not_the_dominating_thread() {
+        // swiss-cheese dumped mid-grow: the Thread dominates the catalog, no
+        // culprit resolved, the static owner was found for the ArrayList below it.
+        let mut r = base_report();
+        r.leaks.total_shallow = 70_000_000;
+        r.leaks.suspects = vec![Suspect {
+            is_single: true,
+            pretty_class: "java.lang.Thread".into(),
+            instance_count: 1,
+            retained: 68_000_000,
+            owner_static_class: "SwissCheese".into(),
+            owner_static_field: "CATALOG".into(),
+            owner_static_target_class: "java.util.ArrayList".into(),
+            ..Default::default()
+        }];
+        let s = StaticFieldAnchor
+            .eval(&r)
+            .expect("static-held 97% of the heap");
+        assert!(
+            s.detail.starts_with(
+                "`java.util.ArrayList` is anchored via static field `SwissCheese.CATALOG`"
+            ),
+            "{}",
+            s.detail
+        );
+        assert_eq!(s.nav_class.as_deref(), Some("java.util.ArrayList"));
+    }
+
+    #[test]
+    fn gc_waste_is_a_warning_only_for_a_meaningful_amount_of_garbage() {
+        let mut r = base_report();
+        r.overview.heap_fragmentation_ratio = 0.489;
+        // parse-bomb-huge: 3.9 MB of garbage in a tiny heap is not worth a warning.
+        r.overview.unreachable_shallow = 3_900_000;
+        let s = GcWaste.eval(&r).expect("still reported");
+        assert_eq!(
+            s.severity,
+            TriageSeverity::Info,
+            "3.9 MB of garbage: {}",
+            s.detail
+        );
+        r.overview.unreachable_shallow = 200 * 1024 * 1024;
+        let s = GcWaste.eval(&r).expect("200 MB of garbage");
+        assert_eq!(s.severity, TriageSeverity::Warning);
     }
 
     #[test]
