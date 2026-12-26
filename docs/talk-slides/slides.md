@@ -126,7 +126,7 @@ class Cheese {
 
 [click] "Let's load 300,000 cheeses into a 64 MB heap."
 → switch to the terminal: `./demo.sh swiss-cheese` (PACE=300 makes the counter climb visibly for ~7 s).
-Watch: [cheese shop] 50'000 … 100'000 … 150'000 cheeses, heap used 60 MB → java.lang.OutOfMemoryError: Java heap space → heap dump 115 MB.
+Watch: [cheese shop] 50'000 … 100'000 … 150'000 cheeses, heap used 24 / 38 / 54 MB → java.lang.OutOfMemoryError: Java heap space → heap dump ~115 MB.
 
 If asked "but 64 MB is tiny": yes, on purpose — say it on the money slide.
 FALLBACK: asciinema play public/casts/d01-swiss-cheese.cast
@@ -161,7 +161,7 @@ demoCue: true
 <!--
 ⏱ 00:45 · D1 live · ~20 s. Switch to the terminal (already in docs/talk-demo, font size up).
 Type `./demo.sh swiss-cheese`. PACE (ms per 10,000 cheeses) defaults to 0, so `export PACE=300` in the stage terminal before the talk: the counter then climbs visibly for ~7 s.
-Watch: [cheese shop] 50'000 … 150'000 cheeses, heap used 60 MB → java.lang.OutOfMemoryError: Java heap space → heap dump 115 MB.
+Watch: [cheese shop] 50'000 … 150'000 cheeses, heap used 24 … 54 MB → java.lang.OutOfMemoryError: Java heap space → heap dump ~115 MB.
 FALLBACK: the ▶ recording button (bottom right).
 -->
 
@@ -204,7 +204,7 @@ title: "D1 why"
 [click] "One map with its one name in it."
 [click] "And three collections that are empty. An empty HashMap or ArrayList is still an object: a header, a size field, a modCount… The backing array is lazy since Java 7u40, but the wrapper isn't."
 [click] Numbers from the hprof-analyzer report on the OOM dump (Empty-Collection Cemetery): 576,153 of 769,069 tracked collections empty (re-measured 2026-12-25 after the cheese rename; same shape); ~32.7 MB of a 72 MB heap in empty/singleton wrappers.
-"The fixed version — lazy fields, Map.of() — loads all 300,000 cheeses in 45 MB."
+"The fixed version — lazy fields, Map.of() — loads all 300,000 cheeses in about 44 MB."
 Real world, if you want one line: Hadoop's job history server, 21.4% of a 32 GB heap wasted in empty or one-element collections (MAPREDUCE-7150).
 "Hold on to that fix — we'll come back to it."
 -->
@@ -304,7 +304,7 @@ String plain = new BigDecimal(raw).toPlainString();
 <div v-click="2" class="note">50,000,000 digits</div>
 
 ```java
-reply(exchange, 200, plain);
+reply(exchange, 200, plain.length() + " digits");
 ```
 
 </div>
@@ -318,8 +318,8 @@ reply(exchange, 200, plain);
 ⏱ 02:15 · D2 · live · ~40 s with the code.
 "And it doesn't even take a million cheeses. Here's a tiny service that normalises numbers."
 [click] "It takes a number from the query string. As a string: 1E50000000 — ten characters."
-[click] "And it turns it into a plain decimal string. toPlainString() has to write out every digit: one followed by forty million zeros. It pre-sizes a StringBuilder for all of them."
-→ terminal: `./demo.sh parse-bomb` — one normal request (12.5) answers, then the bomb → "(connection closed: the server is gone)", dump 59 MB.
+[click] "And it turns it into a plain decimal string. toPlainString() has to write out every digit: one followed by fifty million zeros. It pre-sizes a StringBuilder for all of them."
+→ terminal: `./demo.sh parse-bomb` — one normal request (12.5) answers, then the bomb → "(connection closed: the server is gone)", dump ~58 MB.
 "Unlike the catalog, this one kills any heap size: the attacker picks the exponent."
 The JDK's own BigDecimal javadoc warns: a compact value can have "a toPlainString() result with over one billion characters".
 FALLBACK: public/casts/d02-parse-bomb.cast
@@ -346,13 +346,13 @@ demoCue: true
 <ol class="cue-steps" style="top: 330px">
   <li><span class="mono">?number=12.5</span> answers normally</li>
   <li><span class="mono">?number=1E50000000</span>: the server is gone</li>
-  <li>dump written: <span class="mono">dumps/parse-bomb.hprof</span> (59 MB)</li>
+  <li>dump written: <span class="mono">dumps/parse-bomb.hprof</span> (~58 MB)</li>
 </ol>
 
 <Recording src="casts/d02-parse-bomb.cast, casts/d02b-parse-bomb-huge.cast" dump="parse-bomb.hprof, parse-bomb-huge.hprof" />
 
 <!--
-⏱ 02:45 · D2 live · ~20 s. → terminal: `./demo.sh parse-bomb` — one normal request (12.5) answers, then the bomb → "(connection closed: the server is gone)", dump 59 MB.
+⏱ 02:45 · D2 live · ~20 s. → terminal: `./demo.sh parse-bomb` — one normal request (12.5) answers, then the bomb → "(connection closed: the server is gone)", dump ~58 MB.
 FALLBACK: the ▶ recording button (two casts: the normal bomb, and the huge exponent that dies before the buffer exists).
 -->
 
@@ -617,7 +617,7 @@ jcmd $PID GC.heap_dump -gz=1 heap.hprof.gz
 
 <!--
 ⏱ 08:00 · D3 · live · 30 s
-→ terminal: `./demo.sh jcmd-dump` (starts the shop, jcmd -l, GC.heap_dump -gz=1) — 12.2 MB uncompressed would be, 3.5 MB written.
+→ terminal: `./demo.sh jcmd-dump` (starts the shop, jcmd -l, GC.heap_dump -gz=1) — ~12 MB uncompressed, ~3.7 MB written.
 "jcmd talks to the running JVM. Without -all it runs a full GC first and dumps only live objects."
 [click] "-gz=1 compresses while it writes. Level 1, not 9: deflate is slow, and level 1 already gets most of the gain."
 FALLBACK: public/casts/d03-jcmd-dump.cast
@@ -645,7 +645,7 @@ demoCue: true
   <li>starts the shop in the background</li>
   <li><span class="mono">jcmd -l</span> finds its pid</li>
   <li><span class="mono">jcmd $PID GC.heap_dump -gz=1 …</span></li>
-  <li><span class="mono">dumps/jcmd-dump.hprof.gz</span>: 3.5 MB instead of 12 MB</li>
+  <li><span class="mono">dumps/jcmd-dump.hprof.gz</span>: 3.7 MB instead of 12 MB</li>
 </ol>
 
 <Recording src="casts/d03-jcmd-dump.cast" dump="jcmd-dump.hprof.gz" />
@@ -869,7 +869,7 @@ cf java heap-dump my-app
 
 <!--
 ⏱ 09:45 · D5 · live · 30 s
-→ terminal: `./demo.sh heapdump-endpoint` (PORT=<free> if 8090 is taken) — a tiny server hands out its own heap dump over HTTP, 17 MB.
+→ terminal: `./demo.sh heapdump-endpoint` (a busy 8090 is fine: demo.sh picks the next free port and says so) — a tiny server hands out its own heap dump over HTTP, 17 MB.
 "Spring Boot's Actuator has a heapdump endpoint. It's not exposed over HTTP by default — exposing it is a misconfiguration."
 [click] "Remember this endpoint." (Planted for §8.)
 [click] Cloud Foundry in one breath: "On Cloud Foundry, `cf java heap-dump my-app` — and since plugin 4.0.3 with --redact: it streams the download through the redactor, so the unredacted dump is never written to your disk." (Planted for §10.)
@@ -904,7 +904,7 @@ demoCue: true
 <Recording src="casts/d05-heapdump-endpoint.cast" dump="heapdump-endpoint.hprof" />
 
 <!--
-⏱ 09:55 · D5 live · ~20 s. → terminal: `./demo.sh heapdump-endpoint`; port taken? `PORT=8091 ./demo.sh heapdump-endpoint`.
+⏱ 09:55 · D5 live · ~20 s. → terminal: `./demo.sh heapdump-endpoint`; a busy 8090 is fine: demo.sh picks the next free port and prints it.
 "No password, no auth. One GET, and you have its memory." (Planted for §8.)
 FALLBACK: the ▶ recording.
 -->
@@ -1184,6 +1184,8 @@ Quote quote(String sku, long requestId) { … }
 
 </div>
 
+<div class="lbl absolute" style="left: 3.5rem; bottom: 3.2rem">the demo, without Spring: <span class="mono">memo.computeIfAbsent(new QuoteKey(sku, requestId), …)</span></div>
+
 <div class="cite bottom">“…not really recommended for production usage”<span class="who">Spring Boot docs, on the default cache provider</span></div>
 
 <div class="cmdline">./demo.sh memo-cache</div>
@@ -1194,7 +1196,7 @@ Quote quote(String sku, long requestId) { … }
 "Which box? … The heap. What grows?"
 [click] "@Cacheable without a cache library: Spring uses a plain ConcurrentHashMap — Spring's own docs say: not for production. No size limit, no eviction."
 [click] "And the key contains the request id. Every call is a miss. Every call adds an entry. Forever."
-→ terminal: `./demo.sh memo-cache` → OOM after ~790,000 requests.
+→ terminal: `./demo.sh memo-cache` → OOM after ~800,000 requests.
 Report signal: map-entry-dominance — "797,000 map-entry objects are 32.6% of all live objects".
 Fix: a real cache with a bound and an expiry (Caffeine maximumSize + expireAfterWrite), and a key without the request id.
 Real world: Apicurio Registry #9733 (2026), auth caches keyed by a credential hash grew forever.
@@ -1222,7 +1224,7 @@ open memo.html
 </div>
 
 <ol class="cue-steps" style="top: 330px">
-  <li>OOM after about 790,000 requests</li>
+  <li>OOM after about 800,000 requests</li>
   <li>Memory Triage: <b>map entries</b> are a third of all objects</li>
   <li>the holder: the cache map, the key: the request id</li>
 </ol>
@@ -1230,7 +1232,7 @@ open memo.html
 <Recording src="casts/d10-memo-cache.cast" dump="memo-cache.hprof" />
 
 <!--
-⏱ 23:30 · D10 live · ~40 s. → terminal: `./demo.sh memo-cache` → OOM after ~790,000 requests, dump in dumps/memo-cache.hprof.
+⏱ 23:30 · D10 live · ~40 s. → terminal: `./demo.sh memo-cache` → OOM after ~800,000 requests, dump in dumps/memo-cache.hprof.
 Report: setup warmed the cache, so the HTML report takes seconds. Signal: map-entry-dominance — "797,000 map-entry objects are 32.6% of all live objects".
 FALLBACK: the ▶ recording, or public/report-memo-cache.png.
 -->
@@ -1305,7 +1307,7 @@ title: "#4 why"
 "Every thread has a ThreadLocalMap. The key — the ThreadLocal — is a weak reference."
 [click] "But the value is strong. As long as the thread lives, the list lives. And pool threads live forever."
 [click] "Here eight threads. Tomcat's default is 200 — 200 copies." JEP 506 (Scoped Values, final in 25): "developers often forget to call remove".
-→ LIVE D11: `./demo.sh start threadlocal-pool` then `./demo.sh generate-load --status` (PORT=<free> if 8090 is taken).
+→ LIVE D11: `./demo.sh start threadlocal-pool` then `./demo.sh generate-load --status` (a busy 8090 is fine: demo.sh picks the next free port and says so).
 Narrate the meter: "1,500 requests a second. Watch old-gen: young GCs clean up each request's garbage, but old-gen only climbs — that's the leak." OOM after ~19 s, dump 71 MB.
 Then `./demo.sh start threadlocal-pool-fixed` + generate-load: old-gen flat at 12 MB. "One line."
 Report signal: thread-local-pool-accumulation — "8 threads each pin a thread-local footprint, 60 MB, 95% of the heap".
@@ -1340,7 +1342,7 @@ demoCue: true
 <Recording src="casts/d11a-threadlocal-pool.cast, casts/d11b-threadlocal-pool-fixed.cast" dump="threadlocal-pool-load.hprof" />
 
 <!--
-⏱ 25:15 · D11 live · ~60 s. Port taken? PORT=8091.
+⏱ 25:15 · D11 live · ~60 s. A busy 8090 is fine: demo.sh picks the next free port and prints it.
 Narrate the meter: "Young GCs clean up each request; old-gen only climbs — that's the leak." OOM after ~19 s, dump 71 MB.
 Then `./demo.sh start threadlocal-pool-fixed` + `./demo.sh generate-load --status`: old-gen flat at 12 MB. `./demo.sh stop` afterwards.
 Report signal: thread-local-pool-accumulation — "8 threads each pin a thread-local footprint, 60 MB, 95% of the heap".
@@ -1486,7 +1488,7 @@ Class<?> plugin = new TenantClassLoader(bytes)
 <div v-click="1" class="note">per tenant: a copy of every class</div>
 
 ```java
-PLUGINS.put(tenant, plugin.getConstructor().newInstance());
+PLUGINS.put(tenant, plugin.getConstructor(String.class).newInstance(tenant));
 ```
 
 <div v-click="2" class="note">a static map: never unloads</div>
@@ -1786,7 +1788,7 @@ Type the prompt. While it works, narrate the tool calls:
 [click] "It loads the dump through the MCP server — the model never sees the dump, only a compact verdict: 74.9% of the collections are empty."
 [click] "It asks for the path to the root: the catalog holds the cheeses."
 [click] "And it opens the code and makes the fields lazy — Map.of for the one name."
-[click] Then D7: `./demo.sh swiss-cheese-fixed` → all 300,000 cheeses in 45 MB. FALLBACK: casts/d07-swiss-cheese-fixed.cast
+[click] Then D7: `./demo.sh swiss-cheese-fixed` → all 300,000 cheeses in ~44 MB. FALLBACK: casts/d07-swiss-cheese-fixed.cast
 Point at one tool-log line where a customer email came back from a query result: "That crossed the boundary." (Plants §8.)
 Fairness: "MAT found the owner. With the code open you'd have found this fix too. The agent connects the two in one step."
 -->
@@ -1812,13 +1814,13 @@ demoCue: true
 <ol class="cue-steps" style="top: 330px">
   <li>the same 300,000 cheeses, lazy collections</li>
   <li><span class="mono">Map.of(DE, name)</span> for the one name</li>
-  <li>all of them fit: <b>45 MB</b> of the 64 MB heap</li>
+  <li>all of them fit: <b>~44 MB</b> of the 64 MB heap</li>
 </ol>
 
 <Recording src="casts/d07-swiss-cheese-fixed.cast" dump="swiss-cheese-fixed.hprof" />
 
 <!--
-⏱ 35:30 · D7 live · ~15 s. → terminal: `./demo.sh swiss-cheese-fixed` → "300'000 cheeses loaded, heap used 45 MB".
+⏱ 35:30 · D7 live · ~15 s. → terminal: `./demo.sh swiss-cheese-fixed` → "300'000 cheeses loaded, heap used 44 MB" (heap used includes garbage; the plot's 39 MB is live data only).
 FALLBACK: the ▶ recording.
 -->
 
@@ -1841,7 +1843,7 @@ title: "Fix plot"
 <!--
 ⏱ after D7 · 30 s · the payoff of hook 1.
 "Same 250,000 cheeses, same names. Eager collections: 89 MB. Lazy fields and Map.of for the one name: 33 MB."
-[click] "2.7 times less memory, same data. And in the demo: the whole catalog now fits in the 64 MB heap — 45 MB."
+[click] "2.7 times less memory, same data. And in the demo: the whole catalog now fits in the 64 MB heap — about 44 MB."
 -->
 
 ---
