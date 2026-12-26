@@ -672,7 +672,44 @@ const SAMPLE_DUMPS = [
       .catch(() => { item.classList.add('sample-item-offline'); item.title = 'Not available in this build'; });
   });
 
+  autoLoadFromUrl();
 })();
+
+// ── Deep link: load a dump by URL and start a mode automatically ─────────────
+//   index.html?dump=<url>[&mode=full|analysis|shell]
+// <url> is fetched like a sample dump (relative URLs resolve against this page;
+// another origin must send CORS headers). The default mode is `full`: Full
+// Analysis, which ends on the full interactive report. Used by the talk slides
+// to open each demo's dump with one click.
+async function autoLoadFromUrl() {
+  // Inside the function: autoLoadFromUrl() runs from initUploadScreen above, before a
+  // top-level const below that IIFE would be initialised.
+  const DEEP_LINK_MODES = { full: 'btn-full-analysis', analysis: 'btn-analyze-report', shell: 'btn-oql-shell' };
+  const params = new URLSearchParams(window.location.search);
+  const url = params.get('dump');
+  if (!url) return;
+  const statusEl = document.getElementById('wasm-load-status');
+  const mode = params.get('mode') || 'full';
+  const buttonId = DEEP_LINK_MODES[mode];
+  if (!buttonId) {
+    if (statusEl) {
+      statusEl.textContent = `Unknown mode "${mode}" in the link: use ${Object.keys(DEEP_LINK_MODES).join(', ')}.`;
+      statusEl.style.display = '';
+    }
+    return;
+  }
+  if (!wasmReady) {
+    if (statusEl) {
+      statusEl.textContent = 'This link opens a heap dump automatically, but WebAssembly failed to load in this browser.';
+      statusEl.style.display = '';
+    }
+    return;
+  }
+  const base = decodeURIComponent(url.split(/[?#]/)[0].split('/').pop() || 'dump');
+  const name = base.replace(/\.hprof(\.gz|\.zip)?$/i, '');
+  if (!(await loadSampleDump({ name, path: url }))) return;
+  document.getElementById(buttonId).click();
+}
 
 // ── WASM session loading ───────────────────────────────────────────────────────
 
@@ -799,7 +836,8 @@ function _askRedactMode(file) {
   });
 }
 
-// Fetch a sample fixture by URL and open a mode-selection popup
+// Fetch a sample fixture by URL and open a mode-selection popup.
+// Returns true once the dump is selected, false if the fetch failed.
 async function loadSampleDump(sample) {
   const statusEl = document.getElementById('wasm-load-status');
   const modeButtons = document.getElementById('mode-buttons');
@@ -814,7 +852,7 @@ async function loadSampleDump(sample) {
     bytes = new Uint8Array(buf);
   } catch (e) {
     if (statusEl) { statusEl.textContent = `Failed to fetch ${sample.name}: ${e.message}`; }
-    return;
+    return false;
   }
   if (statusEl) statusEl.style.display = 'none';
 
@@ -826,6 +864,7 @@ async function loadSampleDump(sample) {
   document.getElementById('drop-zone-text').innerHTML =
     `<strong>${escHtml(file.name)}</strong> (${(file.size / 1024 / 1024).toFixed(1)} MB) — choose a mode below`;
   modeButtons.style.display = 'flex';
+  return true;
 }
 
 // ── File format preparation ───────────────────────────────────────────────────

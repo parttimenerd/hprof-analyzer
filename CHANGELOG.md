@@ -6,6 +6,7 @@ All notable changes to hprof-analyzer are documented here.
 
 ### Added
 
+- **Web tool: open a heap dump from a link** — `index.html?dump=<url>` fetches the dump (`.hprof`, `.hprof.gz`, `.hprof.zip`; relative to the page, or another origin with CORS) and starts Full Analysis without a click, ending on the full interactive report. `&mode=analysis` or `&mode=shell` pick the other modes. A missing file or an unknown mode is reported on the upload screen.
 - **Empty collections state their cost** — the Empty-Collection Cemetery signal now says how much of the heap the empty wrappers take ("using 17.6 MB (25.6% of the heap) in the empty wrapper objects alone") and is a warning from 15% of the heap (and 8 MB) instead of always info. New `collections_by_size.empty_shallow` field in the JSON report.
 - **Boxed numbers and tiny objects surface at demo scale** — Boxed-Primitive Bloat states its heap share and is a warning from 15% of the heap (and 8 MB). Fixed per-Object Header Overhead also fires when headers are an anomalous share of the heap (≥ 45%, i.e. average objects under ~27 B, and ≥ 16 MB), not only above 1 GiB; normal heaps (20–30% headers) stay silent.
 - **`heap report --find-duplicates` and `heap load --find-duplicates`** — the duplicate-String / primitive-array analysis was only reachable from the top-level command. A report cached without it is discarded and the dump re-analyzed instead of silently serving "no duplicates".
