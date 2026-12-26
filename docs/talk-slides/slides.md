@@ -1182,9 +1182,9 @@ Quote quote(String sku, long requestId) { … }
 
 <div v-click="2" class="note">request id in the key: every call adds one</div>
 
-</div>
+<div class="lbl">the demo, without Spring: <span class="mono">memo.computeIfAbsent(new QuoteKey(sku, requestId), …)</span></div>
 
-<div class="lbl absolute" style="left: 3.5rem; bottom: 3.2rem">the demo, without Spring: <span class="mono">memo.computeIfAbsent(new QuoteKey(sku, requestId), …)</span></div>
+</div>
 
 <div class="cite bottom">“…not really recommended for production usage”<span class="who">Spring Boot docs, on the default cache provider</span></div>
 
@@ -1488,7 +1488,8 @@ Class<?> plugin = new TenantClassLoader(bytes)
 <div v-click="1" class="note">per tenant: a copy of every class</div>
 
 ```java
-PLUGINS.put(tenant, plugin.getConstructor(String.class).newInstance(tenant));
+PLUGINS.put(tenant,
+    plugin.getConstructor(String.class).newInstance(tenant));
 ```
 
 <div v-click="2" class="note">a static map: never unloads</div>
