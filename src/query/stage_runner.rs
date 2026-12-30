@@ -1994,26 +1994,37 @@ fn pred_is_subquery_only(p: &Predicate) -> bool {
 }
 
 /// A predicate made only of comparisons the scan already applied (plain instance
-/// fields, `@objectId` ..., see the Compare arm of `eval_late_pred_tri`) and
-/// subquery terms, joined by AND / OR / NOT.
+/// fields, `@objectId` ..., see the Compare arm of `eval_late_pred_tri`), constant
+/// comparisons next to them, and subquery terms, joined by AND / OR / NOT, with at
+/// least one scan-applied leaf (a purely constant term is not "applied by the scan":
+/// it is evaluated here, correctly).
 fn pred_is_scan_applied_only(p: &Predicate) -> bool {
-    match p {
-        Predicate::And(a, b) | Predicate::Or(a, b) => {
-            pred_is_scan_applied_only(a) && pred_is_scan_applied_only(b)
-        }
-        Predicate::Not(a) => pred_is_scan_applied_only(a),
-        Predicate::InSubquery { .. } | Predicate::Exists { .. } => true,
-        Predicate::Compare { .. } => {
-            pred_has_attr_dyn(p, &|a| matches!(a, Attr::Field(_)))
-                && !pred_has_attr_dyn(p, &|a| {
+    // Some(true): all leaves are scan-applied or constant and one is scan-applied;
+    // Some(false): all leaves are constant; None: a late leaf is present.
+    fn walk(p: &Predicate) -> Option<bool> {
+        match p {
+            Predicate::And(a, b) | Predicate::Or(a, b) => {
+                let (l, r) = (walk(a)?, walk(b)?);
+                Some(l || r)
+            }
+            Predicate::Not(a) => walk(a),
+            Predicate::InSubquery { .. } | Predicate::Exists { .. } => Some(true),
+            Predicate::Compare { .. } => {
+                if pred_has_attr_dyn(p, &|a| {
                     !matches!(
                         a,
                         Attr::Field(_) | Attr::ObjectId | Attr::ObjectAddress | Attr::UsedHeapSize
                     )
-                })
+                }) {
+                    None
+                } else {
+                    Some(pred_has_attr_dyn(p, &|_| true))
+                }
+            }
+            _ => None,
         }
-        _ => false,
     }
+    walk(p) == Some(true)
 }
 
 fn eval_late_pred_impl(
@@ -3218,13 +3229,19 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
                     _ => {
                         // Non-aggregate: find this item's position in the GROUP BY keys.
                         let col_name = crate::query::execute::column_name(it);
-                        let gb_match = group_by_exprs.iter().enumerate().find(|(_, ge)| {
-                            let ge_name = crate::query::execute::expr_name(ge);
-                            ge_name == col_name
-                                || match (ge, it) {
-                                    (Expr::Attr(ga), SelectItem::Attr(a)) => ga == a,
-                                    _ => false,
-                                }
+                        // An exact structural match wins over a name match (two keys
+                        // such as `COALESCE(x, -2)` and `COALESCE(3, 14)` must not
+                        // be confused with each other).
+                        let exact = group_by_exprs.iter().position(|ge| match (ge, it) {
+                            (Expr::Attr(ga), SelectItem::Attr(a)) => ga == a,
+                            (ge, SelectItem::Expr(e)) => ge == e.as_ref(),
+                            _ => false,
+                        });
+                        let gb_match = exact.map(|j| (j, &group_by_exprs[j])).or_else(|| {
+                            group_by_exprs
+                                .iter()
+                                .enumerate()
+                                .find(|(_, ge)| crate::query::execute::expr_name(ge) == col_name)
                         });
                         match gb_match {
                             Some((j, _)) => key.get(j).cloned().unwrap_or(QueryValue::Null),

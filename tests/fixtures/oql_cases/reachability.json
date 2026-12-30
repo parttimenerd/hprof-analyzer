@@ -460,6 +460,52 @@
      "null"
     ]
    ]
+  },
+  {
+   "id": "not_or_constant_compare_next_to_tostring",
+   "query": "SELECT i.price AS k, toString(i.name) AS n FROM app.Item i WHERE NOT ((i.qty BETWEEN 7 AND 13) OR (33 BETWEEN 12 AND 20))",
+   "unordered": true,
+   "rows": [
+    [
+     "0",
+     "beta"
+    ],
+    [
+     "7",
+     "null"
+    ]
+   ],
+   "rows_all": [
+    [
+     "0",
+     "beta"
+    ],
+    [
+     "7",
+     "null"
+    ],
+    [
+     "2",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "group_by_path_key_and_constant_key",
+   "query": "SELECT COALESCE(i.next.qty, -2) AS a, COALESCE(3, 14) AS b FROM app.Item i WHERE i.next.next.qty > 0 GROUP BY COALESCE(i.next.qty, -2), COALESCE(3, 14)",
+   "unordered": true,
+   "rows": [
+    [
+     "10",
+     "3"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10",
+     "3"
+    ]
+   ]
   }
  ]
 }
