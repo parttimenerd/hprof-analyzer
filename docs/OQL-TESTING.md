@@ -1,8 +1,8 @@
 # OQL testing: corpus, oracles, SQLite reference
 
-Layers 1-4 of `bug-hunt/adversarial/REGIMEN.md`, cheapest first. Everything runs on synthetic
-dumps built from JSON specs (`tests/common/llm_dump.rs`), no JVM needed. Build and run on the
-ThinkStation (see CLAUDE.md), e.g.
+The first four layers of the OQL testing regimen, cheapest first. Everything runs on synthetic
+dumps built from JSON specs (`tests/common/llm_dump.rs`), no JVM needed. Build and run with the
+`fast` profile, e.g.
 
 ```
 cargo test --profile fast --features native --test oql_oracles
