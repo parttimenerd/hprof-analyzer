@@ -6,7 +6,6 @@
 //! Used by the adversarial OQL test harness (`bug-hunt/adversarial`) to let a
 //! model craft small dumps of its own.
 
-#[allow(dead_code)]
 #[path = "../tests/common/heap_builder.rs"]
 mod heap_builder;
 #[allow(dead_code)]
@@ -42,7 +41,7 @@ fn warn_dangling_refs(spec: &serde_json::Value) {
     let objs = spec["objects"].as_array().cloned().unwrap_or_default();
     let ids: std::collections::HashSet<&str> =
         objs.iter().filter_map(|o| o["id"].as_str()).collect();
-    let mut check = |what: &str, owner: &str, id: &str| {
+    let check = |what: &str, owner: &str, id: &str| {
         if !ids.contains(id) {
             eprintln!("warning: {owner}: {what} `{id}` names no object (becomes null)");
         }
