@@ -3049,9 +3049,13 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                         }
                         // Arithmetic over plain fields (`n.count * 2`): the late
                         // phase has no blob, so it would read Null.
+                        // A NULL result is a real value here (`NULLIF(COALESCE(n.f, 6), 3)`):
+                        // not storing it makes the late phase re-evaluate the expression on
+                        // missing fields (COALESCE(NULL, 6) = 6).
                         SelectItem::Expr(e) if crate::query::plan::expr_is_scan_fields_only(e) => {
                             match self.eval_expr(e, src_idx, class_id, blob) {
-                                QueryValue::Null | QueryValue::ObjRef { .. } => None,
+                                QueryValue::ObjRef { .. } => None,
+                                QueryValue::Null if crate::query::plan::expr_has_method(e) => None,
                                 v => Some((col, v)),
                             }
                         }
@@ -3066,7 +3070,8 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                 for (ki, e) in &self.late_sort_keys {
                     if crate::query::plan::expr_is_scan_fields_only(e) {
                         match self.eval_expr(e, src_idx, class_id, blob) {
-                            QueryValue::Null | QueryValue::ObjRef { .. } => {}
+                            QueryValue::ObjRef { .. } => {}
+                            QueryValue::Null if crate::query::plan::expr_has_method(e) => {}
                             v => vals.push((n_sel + ki, v)),
                         }
                     }
@@ -3076,7 +3081,7 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                     match slot {
                         crate::query::plan::LateSlot::Val(e) => {
                             match self.eval_expr(e, src_idx, class_id, blob) {
-                                QueryValue::Null => {}
+                                QueryValue::Null if crate::query::plan::expr_has_method(e) => {}
                                 v => vals.push((col, v)),
                             }
                         }
@@ -3729,10 +3734,8 @@ pub(crate) fn cast_query_value(
             // matching Float→Bool's NaN→NULL rule (OQL-63).
             QueryValue::Float(f) => {
                 // Out of the 64-bit INT range: NULL (not a silent saturation).
-                if f.is_finite()
-                    && f >= -9.223_372_036_854_775_808e18
-                    && f < 9.223_372_036_854_775_808e18
-                {
+                // [-2^63, 2^63): both bounds are exact in f64.
+                if f.is_finite() && (-(2f64.powi(63))..2f64.powi(63)).contains(&f) {
                     QueryValue::Int(f as i64)
                 } else {
                     QueryValue::Null

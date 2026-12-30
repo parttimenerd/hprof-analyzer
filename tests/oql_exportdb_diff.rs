@@ -22,7 +22,6 @@ mod oracle_model;
 #[allow(dead_code)]
 #[path = "common/oracle_run.rs"]
 mod oracle_run;
-#[allow(dead_code)]
 #[path = "common/table_matcher.rs"]
 mod table_matcher;
 

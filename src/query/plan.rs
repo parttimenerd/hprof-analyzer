@@ -680,6 +680,25 @@ fn expr_has_aggregate(e: &Expr) -> bool {
     }
 }
 
+/// True if the expression tree contains any method call (`s.length()`, ...). The
+/// scan cannot evaluate those (they need decoded values), so a NULL it computes
+/// for such an expression is "not known yet", not a real NULL.
+pub(crate) fn expr_has_method(e: &Expr) -> bool {
+    match e {
+        Expr::Method { .. } => true,
+        Expr::Attr(_) | Expr::Lit(_) | Expr::Aggregate { .. } => false,
+        Expr::Binary { lhs, rhs, .. } => expr_has_method(lhs) || expr_has_method(rhs),
+        Expr::Unary { arg, .. } => expr_has_method(arg),
+        Expr::Case { branches, else_ } => {
+            branches.iter().any(|(_, ex)| expr_has_method(ex))
+                || else_.as_ref().is_some_and(|e| expr_has_method(e))
+        }
+        Expr::Coalesce(args) => args.iter().any(expr_has_method),
+        Expr::NullIf { lhs, rhs } => expr_has_method(lhs) || expr_has_method(rhs),
+        Expr::Cast { expr, .. } => expr_has_method(expr),
+    }
+}
+
 /// Returns true if the expression tree contains a `get(n)` method call.
 /// Used to set `needs.array_index` so the P2 late window is armed.
 fn expr_has_get_method(e: &Expr) -> bool {
@@ -877,7 +896,7 @@ fn check_method_arity_in_expr(e: &Expr, check: &mut impl FnMut(&str, &Expr, &[Ex
             name,
             args,
         } => {
-            check(name.as_str(), &**receiver, args.as_slice());
+            check(name.as_str(), receiver, args.as_slice());
             check_method_arity_in_expr(receiver, check);
             for a in args {
                 check_method_arity_in_expr(a, check);
@@ -2428,6 +2447,26 @@ fn reject_virtual_table_inner(inner_plan: &QueryPlan, site: &str) -> Result<(), 
 fn plan_joins(q: &Query) -> Result<Vec<JoinPlan>, QueryError> {
     use crate::query::ast::JoinSource;
     let mut plans = Vec::new();
+    // The join with a virtual table is applied to the scan's rows after the query has been
+    // evaluated, so an aggregate / GROUP BY would be computed BEFORE the join (and the join
+    // would then find no row to match). Say so instead of returning no rows.
+    if q.joins
+        .iter()
+        .any(|j| matches!(j.source, JoinSource::VirtualTable { .. }))
+        && (!q.group_by.is_empty()
+            || q.select
+                .iter()
+                .any(|s| matches!(s, SelectItem::Aggregate { .. })))
+    {
+        return Err(QueryError(
+            "aggregates and GROUP BY over a JOIN with a virtual table (`__classes__`, \
+             `__gc_roots__`, `__threads__`) are not supported: the join runs after the \
+             heap query. Select the joined columns as plain rows (`SELECT i.f, c.instance_count \
+             FROM C i JOIN __classes__ c ON ...`) and aggregate the result, or aggregate \
+             the virtual table itself (`SELECT COUNT(*) FROM __classes__ WHERE ...`)"
+                .into(),
+        ));
+    }
     for jc in &q.joins {
         match &jc.source {
             JoinSource::Values { .. }

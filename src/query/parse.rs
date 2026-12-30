@@ -1033,7 +1033,16 @@ where
                 .clone()
                 .then_ignore(ident_ci("INSTANCEOF"))
                 .then(any_ident())
-                .map(|(_lhs, cname)| Predicate::InstanceOf(cname));
+                .try_map(|(lhs, cname), span| match lhs {
+                    // `x INSTANCEOF C` tests the row object itself. A path or field on
+                    // the left used to be dropped silently (the row was tested instead).
+                    Attr::Field(n) if !n.contains('.') => Ok(Predicate::InstanceOf(cname)),
+                    _ => Err(Rich::custom(
+                        span,
+                        "INSTANCEOF supports only the FROM alias on its left side \
+                         (`x INSTANCEOF C`); `x.field INSTANCEOF C` is not supported",
+                    )),
+                });
             let in_subquery = attr
                 .clone()
                 .then(
@@ -2204,10 +2213,17 @@ where
                 //     parens is a genuine per-branch limit and is left untouched
                 //     (we only lift when the last branch was NOT parenthesized).
                 let last_was_paren = union_tail.last().map(|(_, p, _)| *p).unwrap_or(false);
-                // If ANY branch uses UNION ALL, treat the whole chain as UNION ALL
-                // (standard SQL: all branches must be consistent).
-                head.union_all = union_tail.iter().any(|(_, _, is_all)| *is_all);
-                head.union_branches = union_tail.into_iter().map(|(q, _, _)| q).collect();
+                // `A UNION ALL B UNION C` is `(A UNION ALL B) UNION C`: each branch
+                // remembers the operator in front of it (`Query::union_all` of a
+                // branch); the head flag means "every operator is ALL".
+                head.union_all = union_tail.iter().all(|(_, _, is_all)| *is_all);
+                head.union_branches = union_tail
+                    .into_iter()
+                    .map(|(mut q, _, is_all)| {
+                        q.union_all = is_all;
+                        q
+                    })
+                    .collect();
                 if !head.union_branches.is_empty() {
                     if let Some(n) = trailing {
                         head.union_limit = Some(n);

@@ -2870,10 +2870,32 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
         match arg {
             SelectItem::Star => QueryValue::Int(1),
             SelectItem::Attr(crate::query::ast::Attr::Field(f)) => {
-                if let Some(pos) = col_names.iter().position(|c| c == f) {
-                    row.get(pos).cloned().unwrap_or(QueryValue::Null)
-                } else {
-                    QueryValue::Null
+                let pos = col_names.iter().position(|c| c == f).or_else(|| {
+                    f.rsplit_once('.')
+                        .and_then(|(_, bare)| col_names.iter().position(|c| c == bare))
+                });
+                match pos {
+                    Some(pos) => row.get(pos).cloned().unwrap_or(QueryValue::Null),
+                    None => QueryValue::Null,
+                }
+            }
+            // `COUNT(v.tag)` / `SUM(v.k)` over a joined VALUES column: `v.tag` is a
+            // one-hop path whose head is the VALUES alias.
+            SelectItem::Attr(crate::query::ast::Attr::RefPath { hops, tail, .. })
+                if hops.len() == 1 =>
+            {
+                match tail.as_ref() {
+                    crate::query::ast::Attr::Field(col) => {
+                        let qualified = format!("{}.{}", hops[0], col);
+                        col_names
+                            .iter()
+                            .position(|c| *c == qualified)
+                            .or_else(|| col_names.iter().position(|c| c == col))
+                            .and_then(|p| row.get(p))
+                            .cloned()
+                            .unwrap_or(QueryValue::Null)
+                    }
+                    _ => QueryValue::Null,
                 }
             }
             SelectItem::Expr(expr) => eval_expr_on_row(expr, col_names, row),
@@ -5987,6 +6009,9 @@ pub struct UnionGroup {
     /// `true` when the original query used `UNION ALL`; `false` for plain `UNION`
     /// (which deduplicates rows). Ignored when `count == 1`.
     pub union_all: bool,
+    /// For a chain that mixes `UNION` and `UNION ALL`: per branch, whether the operator in
+    /// front of it was `ALL`. Empty when every operator is the same (`union_all` decides).
+    pub branch_all: Vec<bool>,
     pub limit: Option<u64>,
     /// Rows to skip after sorting/dedup, before applying LIMIT.
     pub offset: Option<u64>,
@@ -6120,6 +6145,14 @@ pub fn expand_union_queries(
             union_limit: plan.union_limit,
             distinct: q.distinct,
             union_all: q.union_all,
+            branch_all: {
+                let flags: Vec<bool> = q.union_branches.iter().map(|b| b.union_all).collect();
+                if flags.iter().any(|f| *f) && flags.iter().any(|f| !*f) {
+                    flags
+                } else {
+                    Vec::new()
+                }
+            },
             // The per-query LIMIT was cleared from the scan plan for DISTINCT queries;
             // capture it here from the AST so collapse can apply it post-dedup.
             limit: q.limit,
@@ -6218,7 +6251,8 @@ pub fn collapse_union_results(
             .collect();
         // `SELECT DISTINCT a UNION ALL SELECT b`: DISTINCT belongs to the head
         // SELECT only, not to the whole union (plain UNION dedups it all anyway).
-        let head_only_distinct = g.count > 1 && g.union_all;
+        let mixed = !g.branch_all.is_empty();
+        let head_only_distinct = g.count > 1 && (g.union_all || mixed);
         if head_only_distinct && g.distinct {
             let head = branch_results.remove(0);
             branch_results.insert(0, stable_dedup(head));
@@ -6244,7 +6278,21 @@ pub fn collapse_union_results(
                     None => crate::query::OVERALL_UNION_CAP,
                 }
             };
-            concat_union(branch_results, cap)
+            if mixed {
+                // Left to right, as SQL: `(A UNION ALL B) UNION C` removes the
+                // duplicates of everything before `C`, `A UNION B UNION ALL C` only of `A, B`.
+                let mut it = branch_results.into_iter();
+                let mut acc = it.next().expect("a union has a head");
+                for (k, b) in it.enumerate() {
+                    acc = concat_union(vec![acc, b], cap);
+                    if !g.branch_all.get(k).copied().unwrap_or(false) {
+                        acc = stable_dedup(acc);
+                    }
+                }
+                acc
+            } else {
+                concat_union(branch_results, cap)
+            }
         };
         // Re-sort the merged UNION result so the global ORDER BY is honoured.
         // Each branch was sorted independently; concatenation breaks the global
@@ -6254,7 +6302,7 @@ pub fn collapse_union_results(
         }
         // Plain UNION (not UNION ALL) deduplicates rows across branches.
         // UNION ALL keeps all rows; SELECT DISTINCT deduplicates the final result.
-        if g.count > 1 && !g.union_all {
+        if g.count > 1 && !g.union_all && !mixed {
             result = stable_dedup(result);
         }
         // DISTINCT: stable first-occurrence dedup on the full row tuple, then
@@ -8316,6 +8364,7 @@ mod tests {
                     union_limit: None,
                     distinct: false,
                     union_all: false,
+                    branch_all: Vec::new(),
                     limit: None,
                     offset: None,
                     intersect_count: 0,
@@ -8329,6 +8378,7 @@ mod tests {
                     union_limit: None,
                     distinct: false,
                     union_all: false,
+                    branch_all: Vec::new(),
                     limit: None,
                     offset: None,
                     intersect_count: 0,
@@ -8358,6 +8408,7 @@ mod tests {
                 union_limit: None,
                 distinct: false,
                 union_all: false,
+                branch_all: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8371,6 +8422,7 @@ mod tests {
                 union_limit: None,
                 distinct: false,
                 union_all: false,
+                branch_all: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8399,6 +8451,7 @@ mod tests {
             union_limit: Some(3),
             distinct: false,
             union_all: false,
+            branch_all: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8426,6 +8479,7 @@ mod tests {
             union_limit: Some(99),
             distinct: false,
             union_all: false,
+            branch_all: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8448,6 +8502,7 @@ mod tests {
             union_limit: Some(0),
             distinct: false,
             union_all: false,
+            branch_all: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8471,6 +8526,7 @@ mod tests {
             union_limit: None,
             distinct: false,
             union_all: false,
+            branch_all: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8494,6 +8550,7 @@ mod tests {
             union_limit: Some(3),
             distinct: false,
             union_all: false,
+            branch_all: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8548,6 +8605,7 @@ mod tests {
                 union_limit: None,
                 distinct: false,
                 union_all: false,
+                branch_all: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8561,6 +8619,7 @@ mod tests {
                 union_limit: None,
                 distinct: false,
                 union_all: false,
+                branch_all: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8586,6 +8645,7 @@ mod tests {
                 union_limit: None,
                 distinct: true,
                 union_all: false,
+                branch_all: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8655,6 +8715,7 @@ mod tests {
             union_limit: None,
             distinct: true,
             union_all: false,
+            branch_all: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8704,6 +8765,7 @@ mod tests {
             union_limit: None,
             distinct: true,
             union_all: false,
+            branch_all: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,

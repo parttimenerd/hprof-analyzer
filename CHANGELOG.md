@@ -25,6 +25,8 @@ All notable changes to hprof-analyzer are documented here.
 
 ### Fixed
 
+- OQL: a scan-evaluated expression that is NULL (`NULLIF(COALESCE(x.f, 6), 3)` for `f = 3`) is kept as NULL instead of being re-evaluated late on missing fields; a chain mixing `UNION` and `UNION ALL` is folded left to right (`A UNION ALL B UNION C` dedups, `A UNION B UNION ALL C` keeps the last branch's duplicates); `COUNT(v.tag)` / `SUM(v.k)` / `MAX(v.tag)` over a `JOIN (VALUES ...)` column no longer read NULL.
+- OQL: `x.f INSTANCEOF C` (a path or field on the left) is a parse error instead of silently testing the row itself; aggregates / `GROUP BY` over a `JOIN` with `__classes__` / `__gc_roots__` / `__threads__` are a plan error instead of returning no rows.
 - OQL: `WHERE NOT (A OR <constant comparison>)` / `NOT (field AND <constant>)` next to a late column returned no rows; a late `GROUP BY` with a path key and a constant key (`GROUP BY COALESCE(x.next.q, -2), COALESCE(3, 14)`) repeated the first key in the second column.
 - OQL: `WHERE NOT (<plain field comparison>)` returned no rows when the query also carried a late column (`toString(x.f)`, a path, a window, ...): the late phase passed the scan-applied comparison through as TRUE and then negated it. Also fixes the wrong set-operation / window / aggregate results that had such a `NOT` in a branch.
 - OQL: `INTERSECT` / `EXCEPT` branches now get the same path/field lowering as `UNION` branches (`A INTERSECT B` with a `path < field` comparison in the second branch returned nothing); `JOIN __classes__ ON classof(i) = c.class_name` (a non-field heap-side join key) returns its rows on the scan path.

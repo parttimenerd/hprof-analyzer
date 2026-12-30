@@ -7,7 +7,6 @@ use heap_builder::{HeapBuilder, T_BYTE, T_OBJECT, obj_field};
 
 #[path = "common/heap_builder.rs"]
 mod heap_builder;
-#[allow(dead_code)]
 #[path = "common/table_matcher.rs"]
 mod table_matcher;
 use table_matcher::query_table;

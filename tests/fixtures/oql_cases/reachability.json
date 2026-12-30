@@ -506,6 +506,121 @@
      "3"
     ]
    ]
+  },
+  {
+   "id": "null_expression_result_is_kept_by_the_scan",
+   "query": "SELECT DISTINCT NULLIF(COALESCE(i.qty, 6), 5) AS v FROM app.Item i WHERE i.qty > 0 OR i.next.next.qty < 22",
+   "unordered": true,
+   "rows": [
+    [
+     "10"
+    ],
+    [
+     "null"
+    ],
+    [
+     "-3"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10"
+    ],
+    [
+     "null"
+    ],
+    [
+     "-3"
+    ],
+    [
+     "99"
+    ]
+   ]
+  },
+  {
+   "id": "union_all_then_union_dedups_everything_before",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.qty = 10 UNION ALL SELECT i.qty AS q FROM app.Item i WHERE i.qty > 9 UNION SELECT i.qty AS q FROM app.Item i WHERE i.qty < 0",
+   "unordered": true,
+   "rows": [
+    [
+     "10"
+    ],
+    [
+     "-3"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10"
+    ],
+    [
+     "99"
+    ],
+    [
+     "-3"
+    ]
+   ]
+  },
+  {
+   "id": "union_then_union_all_keeps_the_last_branch",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.qty = 10 UNION SELECT i.qty AS q FROM app.Item i WHERE i.qty > 9 UNION ALL SELECT i.qty AS q FROM app.Item i WHERE i.qty = 10",
+   "unordered": true,
+   "rows": [
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10"
+    ],
+    [
+     "99"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "aggregates_over_joined_values_columns",
+   "query": "SELECT COUNT(*) AS n, COUNT(v.tag) AS t, SUM(v.k) AS s FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(k,tag) ON i.qty = v.k",
+   "rows": [
+    [
+     "3",
+     "3",
+     "25"
+    ]
+   ],
+   "rows_all": [
+    [
+     "4",
+     "4",
+     "35"
+    ]
+   ]
+  },
+  {
+   "id": "instanceof_on_a_path_is_rejected",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.next INSTANCEOF app.Item",
+   "error": "INSTANCEOF supports only the FROM alias"
+  },
+  {
+   "id": "aggregate_over_virtual_table_join_is_rejected",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i JOIN __classes__ c ON classof(i) = c.class_name",
+   "error": "aggregates and GROUP BY over a JOIN with a virtual table"
   }
  ]
 }

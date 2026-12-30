@@ -16,7 +16,6 @@ use serde_json::Value;
 mod heap_builder;
 #[path = "common/llm_dump.rs"]
 mod llm_dump;
-#[allow(dead_code)]
 #[path = "common/table_matcher.rs"]
 mod table_matcher;
 use llm_dump::build_dump;
