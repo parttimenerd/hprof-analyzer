@@ -1,0 +1,1 @@
+# Known OQL-vs-SQLite differences: none.

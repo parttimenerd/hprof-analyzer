@@ -1,0 +1,7 @@
+# Known failures of tests/oql_oracles.rs: `<spec>::<oracle>::<query>` (ENGINE BUGS: the work-list for the next fixer round). The test fails when a line starts passing or a new failure appears; regenerate with ORACLE_REGEN=1 (see docs/OQL-TESTING.md).
+
+# H. @retainedHeapSize in a single query-only scan is a documented soft error (needs the full pipeline); it works when batched or cached.
+# (3 entries)
+reachability::diff::SELECT i.price AS k, @usedHeapSize AS u, @retainedHeapSize AS r FROM app.Item i ORDER BY i.price
+items::batch_inv::SELECT i.price AS k, @usedHeapSize AS u, @retainedHeapSize AS r FROM app.Item i ORDER BY i.price
+rich8::batch_inv::SELECT i.price AS k, @usedHeapSize AS u, @retainedHeapSize AS r FROM app.Item i ORDER BY i.price

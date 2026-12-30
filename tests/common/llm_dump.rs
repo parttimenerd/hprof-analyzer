@@ -267,6 +267,7 @@ pub fn build_dump(ds: &Value) -> tempfile::NamedTempFile {
 /// order (`seed` 0 = reversed). Reference ids are symbolic, so the object graph is
 /// identical; only the heap order (and therefore dense indices / addresses)
 /// changes. Query results must not depend on it.
+#[allow(dead_code)]
 pub fn build_dump_shuffled(ds: &Value, seed: u64) -> tempfile::NamedTempFile {
     let mut ds = ds.clone();
     if let Some(objs) = ds["objects"].as_array_mut() {

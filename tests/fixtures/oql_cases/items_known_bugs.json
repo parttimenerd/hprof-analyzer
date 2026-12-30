@@ -216,8 +216,7 @@
      "2"
     ]
    ],
-   "unordered": true,
-   "xfail": "HAVING with a subquery"
+   "unordered": true
   },
   {
    "id": "having_in_subquery",
@@ -232,8 +231,7 @@
      "2"
     ]
    ],
-   "unordered": true,
-   "xfail": "HAVING with a subquery"
+   "unordered": true
   },
   {
    "id": "filter_reference_path",
@@ -242,8 +240,7 @@
     [
      "17"
     ]
-   ],
-   "xfail": "FILTER over a reference path never matches"
+   ]
   },
   {
    "id": "distinct_head_union_all",
@@ -271,8 +268,7 @@
      "10"
     ]
    ],
-   "unordered": true,
-   "xfail": "DISTINCT on first UNION ALL branch applies to the whole union"
+   "unordered": true
   },
   {
    "id": "join_values_alias_collision",
@@ -377,8 +373,7 @@
      "app.Item",
      "java.lang.Object"
     ]
-   ],
-   "xfail": "@superclass NULL on the cached path"
+   ]
   },
   {
    "id": "count_distinct_field",
@@ -414,8 +409,7 @@
     [
      "2"
     ]
-   ],
-   "xfail": "IN over a CTE returns nothing"
+   ]
   }
  ]
 }

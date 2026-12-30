@@ -499,7 +499,7 @@ fn value_path_empty_string_and_non_string_value_field() {
     );
     assert_eq!(r.len(), 1, "{r:?}");
     assert!(
-        r[0] == "" || r[0] == "null",
+        r[0].is_empty() || r[0] == "null",
         "empty String value path: {r:?}"
     );
     let r = q(

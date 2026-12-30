@@ -9,6 +9,9 @@
 //! Include with `#[path = "common/table_matcher.rs"] mod table_matcher;` and
 //! `use table_matcher::*;` (see `tests/cli_query.rs`).
 
+// Each including test crate uses a different subset of these helpers.
+#![allow(dead_code)]
+
 use std::process::Command;
 
 /// A parsed query result: column names plus display-string cells.

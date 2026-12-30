@@ -11,7 +11,8 @@
 //!     { "id": "count", "query": "SELECT COUNT(*) AS n FROM app.Item i", "rows": [["4"]] },
 //!     { "id": "grp",   "query": "...", "rows": [["1","a"],["2","b"]], "unordered": true },
 //!     { "id": "err",   "query": "SELECT i.q FROM app.Item", "error": "unknown alias" },
-//!     { "id": "bug",   "query": "...", "rows": [["*", "7"]], "xfail": "why it fails today" }
+//!     { "id": "bug",   "query": "...", "rows": [["*", "7"]], "xfail": "why it fails today" },
+//!     { "id": "lim",   "query": "... LIMIT 2", "rows": [["1"],["2"]], "truncated": true }
 //!   ] }
 //! ```
 //! Cells are the display strings of `table_matcher` (`null`, ints, floats, text);
@@ -70,6 +71,18 @@ impl SpecDump {
         let cached = dir.path().join("cached.hprof");
         std::fs::copy(built.path(), &plain).unwrap();
         std::fs::copy(built.path(), &cached).unwrap();
+        // Debug aid: SPEC_DUMP_KEEP=<dir> keeps a copy of every spec dump there
+        // (`<pid>-<n>.hprof`) so a failing case can be rerun by hand.
+        if let Some(dir) = std::env::var_os("SPEC_DUMP_KEEP") {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let name = format!(
+                "{}-{}.hprof",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            );
+            let _ = std::fs::copy(built.path(), Path::new(&dir).join(name));
+        }
         let out = Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
             .args(["heap", "load", "--cache"])
             .arg(&cached)
@@ -115,12 +128,16 @@ impl SpecDump {
             ));
         }
         if !out.status.success() {
+            // A parse error prints its message on the lines after the
+            // `OQL parse error in ..:` header: keep them all.
+            let msg = stderr.lines().take(12).collect::<Vec<_>>().join(" | ");
             return Err(format!(
                 "rejected: {}",
-                stderr
-                    .lines()
-                    .find(|l| l.contains("rror"))
-                    .unwrap_or("non-zero exit")
+                if msg.contains("rror") {
+                    msg.as_str()
+                } else {
+                    "non-zero exit"
+                }
             ));
         }
         let n = if batched { 2 } else { 1 };
@@ -138,6 +155,9 @@ pub struct Case {
     pub error: Option<String>,
     pub unordered: bool,
     pub xfail: Option<String>,
+    /// Expected `truncated` flag of the result (checked under every strategy
+    /// when given): true when a LIMIT cut rows off.
+    pub truncated: Option<bool>,
 }
 
 pub struct CaseFile {
@@ -178,6 +198,7 @@ pub fn load_case_files(dir: &Path, datasets: &[Value]) -> Vec<CaseFile> {
                     error: c["error"].as_str().map(str::to_string),
                     unordered: c["unordered"].as_bool().unwrap_or(false),
                     xfail: c["xfail"].as_str().map(str::to_string),
+                    truncated: c["truncated"].as_bool(),
                 })
                 .collect();
             CaseFile {
@@ -253,8 +274,14 @@ pub fn check_case(dump: &SpecDump, case: &Case) -> Vec<String> {
                         (Strategy::ScanAll | Strategy::CachedAll, Some(r)) => r,
                         _ => rows,
                     };
-                    (!rows_match(want, &t.rows, case.unordered))
-                        .then(|| format!("expected {want:?}, got {:?}", t.rows))
+                    if !rows_match(want, &t.rows, case.unordered) {
+                        Some(format!("expected {want:?}, got {:?}", t.rows))
+                    } else {
+                        case.truncated.and_then(|w| {
+                            (t.truncated != w)
+                                .then(|| format!("expected truncated={w}, got {}", t.truncated))
+                        })
+                    }
                 }
             },
             (None, None, Ok(_)) => Some("case has neither rows nor error".to_string()),

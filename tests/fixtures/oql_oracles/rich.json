@@ -1,0 +1,324 @@
+{
+ "name": "rich",
+ "jdk8": false,
+ "classes": [
+  {
+   "name": "app.Item",
+   "super": null,
+   "fields": [
+    [
+     "name",
+     "str"
+    ],
+    [
+     "qty",
+     "int"
+    ],
+    [
+     "price",
+     "long"
+    ],
+    [
+     "next",
+     "ref"
+    ]
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "id": "sA",
+   "string": "alpha"
+  },
+  {
+   "id": "sB",
+   "string": "ALPHA"
+  },
+  {
+   "id": "sC",
+   "string": "beta"
+  },
+  {
+   "id": "sD",
+   "string": ""
+  },
+  {
+   "id": "sE",
+   "string": "  pad  "
+  },
+  {
+   "id": "sF",
+   "string": "h\u00e9llo w\u00f6rld"
+  },
+  {
+   "id": "sG",
+   "string": "\u65e5\u672c\u8a9e"
+  },
+  {
+   "id": "sH",
+   "string": "a\ud83d\ude00b"
+  },
+  {
+   "id": "sI",
+   "string": "shared-text"
+  },
+  {
+   "id": "sJ",
+   "string": "shared-text",
+   "shareArrayWith": "sI"
+  },
+  {
+   "id": "sK",
+   "string": "gamma_x"
+  },
+  {
+   "id": "sL",
+   "string": "50%"
+  },
+  {
+   "id": "r1",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sA"
+    },
+    "qty": 10,
+    "price": 100,
+    "next": "r2"
+   }
+  },
+  {
+   "id": "r2",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sB"
+    },
+    "qty": 10,
+    "price": -50,
+    "next": "r3"
+   }
+  },
+  {
+   "id": "r3",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sC"
+    },
+    "qty": 5,
+    "price": 0,
+    "next": "r1"
+   }
+  },
+  {
+   "id": "r4",
+   "class": "app.Item",
+   "fields": {
+    "name": null,
+    "qty": -3,
+    "price": 7,
+    "next": "r1"
+   }
+  },
+  {
+   "id": "r5",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sD"
+    },
+    "qty": 0,
+    "price": 12,
+    "next": null
+   }
+  },
+  {
+   "id": "r6",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sE"
+    },
+    "qty": 5,
+    "price": 33,
+    "next": "r7"
+   }
+  },
+  {
+   "id": "r7",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sF"
+    },
+    "qty": 5,
+    "price": 44,
+    "next": "r8"
+   }
+  },
+  {
+   "id": "r8",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sG"
+    },
+    "qty": 20,
+    "price": 55,
+    "next": "r9"
+   }
+  },
+  {
+   "id": "r9",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sH"
+    },
+    "qty": 20,
+    "price": 66,
+    "next": "r10"
+   }
+  },
+  {
+   "id": "r10",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sI"
+    },
+    "qty": -7,
+    "price": 77,
+    "next": "r11"
+   }
+  },
+  {
+   "id": "r11",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sJ"
+    },
+    "qty": 1,
+    "price": 88,
+    "next": null
+   }
+  },
+  {
+   "id": "r12",
+   "class": "app.Item",
+   "fields": {
+    "name": "alpha",
+    "qty": 10,
+    "price": 99,
+    "next": "r12"
+   }
+  },
+  {
+   "id": "r13",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sK"
+    },
+    "qty": 2,
+    "price": 11,
+    "next": "r5"
+   }
+  },
+  {
+   "id": "r14",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sL"
+    },
+    "qty": 3,
+    "price": 22,
+    "next": "r13"
+   }
+  },
+  {
+   "id": "r15",
+   "class": "app.Item",
+   "fields": {
+    "name": null,
+    "qty": 10,
+    "price": 1000,
+    "next": "r14"
+   }
+  },
+  {
+   "id": "r16",
+   "class": "app.Item",
+   "fields": {
+    "name": "Beta",
+    "qty": 8,
+    "price": 3,
+    "next": null
+   }
+  },
+  {
+   "id": "u1",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sA"
+    },
+    "qty": 10,
+    "price": 1,
+    "next": "r1"
+   },
+   "unreachable": true
+  },
+  {
+   "id": "u2",
+   "class": "app.Item",
+   "fields": {
+    "name": null,
+    "qty": 99,
+    "price": 2,
+    "next": "u3"
+   },
+   "unreachable": true
+  },
+  {
+   "id": "u3",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sC"
+    },
+    "qty": -3,
+    "price": 4,
+    "next": "u2"
+   },
+   "unreachable": true
+  },
+  {
+   "id": "u4",
+   "class": "app.Item",
+   "fields": {
+    "name": {
+     "ref": "sG"
+    },
+    "qty": 5,
+    "price": 5,
+    "next": null
+   },
+   "unreachable": true
+  },
+  {
+   "id": "u5",
+   "class": "app.Item",
+   "fields": {
+    "name": "unreach",
+    "qty": 7,
+    "price": 6,
+    "next": "r16"
+   },
+   "unreachable": true
+  }
+ ]
+}

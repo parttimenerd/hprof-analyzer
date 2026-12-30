@@ -2403,7 +2403,10 @@ fn oql_dominator_depth_is_non_negative() {
             hprof_analyzer::query::model::QueryValue::Int(d) => {
                 assert!(*d >= 0, "@dominatorDepth should be >= 0, got: {d}")
             }
-            other => panic!("@dominatorDepth should be Int, got: {other:?}"),
+            // The synthetic heap does not root these objects: the depth of an
+            // unreachable object is NULL (as in `heap export-db`), never a number.
+            hprof_analyzer::query::model::QueryValue::Null => {}
+            other => panic!("@dominatorDepth should be Int or NULL, got: {other:?}"),
         }
     }
 }

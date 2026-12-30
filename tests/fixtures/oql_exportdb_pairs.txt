@@ -1,0 +1,20 @@
+# OQL ||| SQL pairs for tests/oql_exportdb_diff.rs. The SQL runs against the SQLite file written by
+# `hprof-analyzer heap export-db` for the same dump (schema: docs/sqlite-export.md); the OQL runs with --all
+# because the export contains every object. Format: name ||| ordered|unordered ||| OQL ||| SQL
+# (translations written by hand/LLM from docs/sqlite-export.md "OQL attribute -> SQL column mapping").
+count_items ||| ordered ||| SELECT COUNT(*) AS n FROM app.Item i ||| SELECT COUNT(*) FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'app.Item'
+string_values ||| unordered ||| SELECT toString(s) AS t FROM java.lang.String s ||| SELECT o.value FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'java.lang.String'
+string_lengths ||| unordered ||| SELECT length(toString(s)) AS l FROM java.lang.String s ||| SELECT length(o.value) FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'java.lang.String'
+string_duplicates ||| unordered ||| SELECT toString(s) AS t, COUNT(*) AS n FROM java.lang.String s GROUP BY toString(s) ||| SELECT o.value, COUNT(*) FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'java.lang.String' GROUP BY o.value
+shallow_sizes ||| ordered ||| SELECT @objectId AS id, @usedHeapSize AS u FROM app.Item i ORDER BY id ||| SELECT o.id, o.shallow_size FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'app.Item' ORDER BY o.id
+retained_sizes ||| ordered ||| SELECT @objectId AS id, @retainedHeapSize AS r FROM app.Item i ORDER BY id ||| SELECT o.id, o.retained_size FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'app.Item' ORDER BY o.id
+retained_sum ||| ordered ||| SELECT SUM(@retainedHeapSize) AS s FROM app.Item i ||| SELECT SUM(o.retained_size) FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'app.Item'
+dominator_depth ||| ordered ||| SELECT @objectId AS id, @dominatorDepth AS d FROM app.Item i ORDER BY id ||| SELECT o.id, o.dominator_depth FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'app.Item' ORDER BY o.id
+dominator_class ||| ordered ||| SELECT @objectId AS id, @dominatorClass AS dc FROM app.Item i ORDER BY id ||| SELECT o.id, dc.name FROM object o JOIN class c ON o.class_id = c.id LEFT JOIN class dc ON o.dominator_class_id = dc.id WHERE c.name = 'app.Item' ORDER BY o.id
+gc_root_flag ||| ordered ||| SELECT @objectId AS id, @root AS r FROM app.Item i ORDER BY id ||| SELECT o.id, CASE WHEN o.is_gc_root = 1 THEN 'true' ELSE 'false' END FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'app.Item' ORDER BY o.id
+category ||| unordered ||| SELECT DISTINCT @category AS c FROM app.Item i ||| SELECT DISTINCT cat.name FROM object o JOIN class c ON o.class_id = c.id JOIN category cat ON c.category_id = cat.id WHERE c.name = 'app.Item'
+top3_retained ||| ordered ||| SELECT @objectId AS id FROM app.Item i ORDER BY @retainedHeapSize DESC, @objectId LIMIT 3 ||| SELECT o.id FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'app.Item' ORDER BY o.retained_size DESC, o.id LIMIT 3
+big_strings ||| ordered ||| SELECT COUNT(*) AS n FROM java.lang.String s WHERE @usedHeapSize > 24 ||| SELECT COUNT(*) FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'java.lang.String' AND o.shallow_size > 24
+size_rank ||| ordered ||| SELECT @objectId AS id, RANK() OVER (ORDER BY @usedHeapSize DESC, @objectId) AS r FROM app.Item i ORDER BY id ||| SELECT o.id, RANK() OVER (ORDER BY o.shallow_size DESC, o.id) FROM object o JOIN class c ON o.class_id = c.id WHERE c.name = 'app.Item' ORDER BY o.id
+class_instance_count ||| ordered ||| SELECT COUNT(*) AS n FROM "app\..*" x ||| SELECT SUM(c.instance_count) FROM class c WHERE c.name LIKE 'app.%'
+class_shallow_total ||| ordered ||| SELECT SUM(@usedHeapSize) AS s FROM app.Item i ||| SELECT c.total_shallow FROM class c WHERE c.name = 'app.Item'

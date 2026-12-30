@@ -16,6 +16,7 @@ mod table_matcher;
 
 const NODE: &str = "java.util.concurrent.ConcurrentHashMap$Node";
 const SVC: &str = "com.example.cache.LegacyRegistry";
+#[allow(dead_code)]
 const HOLDER: &str = "org.example.cache.Manager$Holder";
 
 // key, value: Some(Some(payload)) = CacheHolder, Some(None) = other object, None = null value

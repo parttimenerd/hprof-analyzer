@@ -1,0 +1,640 @@
+{
+ "name": "warm_scan_agree",
+ "spec": {
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.Item",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "qty",
+      "int"
+     ],
+     [
+      "price",
+      "long"
+     ],
+     [
+      "next",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.Holder",
+    "super": null,
+    "fields": [
+     [
+      "data",
+      "ref"
+     ],
+     [
+      "tag",
+      "int"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "u1",
+    "class": "app.Item",
+    "unreachable": true,
+    "fields": {
+     "name": null,
+     "qty": 10,
+     "price": 1,
+     "next": null
+    }
+   },
+   {
+    "id": "s1",
+    "string": "alpha"
+   },
+   {
+    "id": "i1",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s1"
+     },
+     "qty": 10,
+     "price": 100,
+     "next": "i2"
+    }
+   },
+   {
+    "id": "i2",
+    "class": "app.Item",
+    "fields": {
+     "name": null,
+     "qty": 10,
+     "price": -50,
+     "next": "i3"
+    }
+   },
+   {
+    "id": "i3",
+    "class": "app.Item",
+    "fields": {
+     "name": null,
+     "qty": 5,
+     "price": 0,
+     "next": null
+    }
+   },
+   {
+    "id": "i4",
+    "class": "app.Item",
+    "fields": {
+     "name": null,
+     "qty": -3,
+     "price": 7,
+     "next": "i1"
+    }
+   },
+   {
+    "id": "a5",
+    "array": "int",
+    "values": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   {
+    "id": "a3",
+    "array": "int",
+    "values": [
+     7,
+     8,
+     9
+    ]
+   },
+   {
+    "id": "au",
+    "array": "int",
+    "values": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "unreachable": true
+   },
+   {
+    "id": "h1",
+    "class": "app.Holder",
+    "fields": {
+     "data": "a5",
+     "tag": 1
+    }
+   },
+   {
+    "id": "b1",
+    "array": "byte",
+    "text": "ab"
+   },
+   {
+    "id": "b2",
+    "array": "byte",
+    "text": "abcd"
+   },
+   {
+    "id": "bu",
+    "array": "byte",
+    "text": "abcdefgh",
+    "unreachable": true
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "category_attr",
+   "query": "SELECT b.@category AS c FROM app.Item b LIMIT 1",
+   "rows": [
+    [
+     "other"
+    ]
+   ]
+  },
+  {
+   "id": "category_where",
+   "query": "SELECT COUNT(*) AS n FROM app.Item b WHERE b.@category = \"other\"",
+   "rows": [
+    [
+     "4"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5"
+    ]
+   ]
+  },
+  {
+   "id": "collection_size_non_collection",
+   "query": "SELECT b.@collectionSize AS c FROM app.Item b LIMIT 1",
+   "rows": [
+    [
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "superclass_where",
+   "query": "SELECT COUNT(*) AS n FROM app.Item b WHERE b.@superclass = \"java.lang.Object\"",
+   "rows": [
+    [
+     "4"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5"
+    ]
+   ]
+  },
+  {
+   "id": "tohex_field",
+   "query": "SELECT toHex(i.qty) AS h FROM app.Item i WHERE i.qty >= 0 ORDER BY i.price",
+   "rows": [
+    [
+     "0xa"
+    ],
+    [
+     "0x5"
+    ],
+    [
+     "0xa"
+    ]
+   ],
+   "rows_all": [
+    [
+     "0xa"
+    ],
+    [
+     "0x5"
+    ],
+    [
+     "0xa"
+    ],
+    [
+     "0xa"
+    ]
+   ]
+  },
+  {
+   "id": "count_max_length_int_arrays",
+   "query": "SELECT COUNT(*) AS n, MAX(@length) AS m FROM int[] a",
+   "rows": [
+    [
+     "2",
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "3",
+     "9"
+    ]
+   ]
+  },
+  {
+   "id": "count_alone_int_arrays",
+   "query": "SELECT COUNT(*) AS n FROM int[] a",
+   "rows": [
+    [
+     "2"
+    ]
+   ],
+   "rows_all": [
+    [
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "sum_length_int_arrays",
+   "query": "SELECT SUM(@length) AS s FROM int[] a",
+   "rows": [
+    [
+     "8"
+    ]
+   ],
+   "rows_all": [
+    [
+     "17"
+    ]
+   ]
+  },
+  {
+   "id": "order_limit_truncated",
+   "query": "SELECT i.price AS p FROM app.Item i ORDER BY i.price LIMIT 2",
+   "rows": [
+    [
+     "-50"
+    ],
+    [
+     "0"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-50"
+    ],
+    [
+     "0"
+    ]
+   ],
+   "truncated": true
+  },
+  {
+   "id": "order_limit_not_truncated",
+   "query": "SELECT i.price AS p FROM app.Item i ORDER BY i.price LIMIT 10",
+   "rows": [
+    [
+     "-50"
+    ],
+    [
+     "0"
+    ],
+    [
+     "7"
+    ],
+    [
+     "100"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-50"
+    ],
+    [
+     "0"
+    ],
+    [
+     "1"
+    ],
+    [
+     "7"
+    ],
+    [
+     "100"
+    ]
+   ],
+   "truncated": false
+  },
+  {
+   "id": "order_limit_exact_fit_not_truncated",
+   "query": "SELECT i.price AS p FROM app.Item i ORDER BY i.price LIMIT 5",
+   "rows": [
+    [
+     "-50"
+    ],
+    [
+     "0"
+    ],
+    [
+     "7"
+    ],
+    [
+     "100"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-50"
+    ],
+    [
+     "0"
+    ],
+    [
+     "1"
+    ],
+    [
+     "7"
+    ],
+    [
+     "100"
+    ]
+   ],
+   "truncated": false
+  },
+  {
+   "id": "meta_order_limit_truncated",
+   "query": "SELECT i.@displayName AS d FROM app.Item i ORDER BY d LIMIT 2",
+   "rows": [
+    [
+     "app.Item"
+    ],
+    [
+     "app.Item"
+    ]
+   ],
+   "truncated": true
+  },
+  {
+   "id": "unordered_limit_file_order",
+   "query": "SELECT i.price AS p FROM app.Item i LIMIT 2",
+   "rows": [
+    [
+     "100"
+    ],
+    [
+     "-50"
+    ]
+   ],
+   "rows_all": [
+    [
+     "1"
+    ],
+    [
+     "100"
+    ]
+   ],
+   "truncated": true
+  },
+  {
+   "id": "unordered_limit_file_order_meta",
+   "query": "SELECT i.@usedHeapSize AS u, i.@displayName AS d FROM app.Item i LIMIT 2",
+   "rows": [
+    [
+     "*",
+     "app.Item"
+    ],
+    [
+     "*",
+     "app.Item"
+    ]
+   ],
+   "truncated": true
+  },
+  {
+   "id": "tie_winner_file_order",
+   "query": "SELECT i.price AS p FROM app.Item i ORDER BY i.qty DESC, i.price DESC LIMIT 1",
+   "rows": [
+    [
+     "100"
+    ]
+   ],
+   "rows_all": [
+    [
+     "100"
+    ]
+   ],
+   "truncated": true
+  },
+  {
+   "id": "classes_instance_count",
+   "query": "SELECT class_name, instance_count FROM __classes__ WHERE class_name = \"app.Item\"",
+   "rows": [
+    [
+     "app.Item",
+     "5"
+    ]
+   ]
+  },
+  {
+   "id": "classes_where_instance_count",
+   "query": "SELECT class_name FROM __classes__ WHERE class_name LIKE \"app.%\" AND instance_count > 0 ORDER BY class_name",
+   "rows": [
+    [
+     "app.Holder"
+    ],
+    [
+     "app.Item"
+    ]
+   ]
+  },
+  {
+   "id": "classes_join_instance_count",
+   "query": "SELECT i.price AS p, c.instance_count AS k FROM app.Item i JOIN __classes__ c ON classof(i) = c.class_name ORDER BY i.price LIMIT 1",
+   "rows": [
+    [
+     "-50",
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-50",
+     "5"
+    ]
+   ],
+   "truncated": true
+  },
+  {
+   "id": "count_max_length_byte_arrays",
+   "query": "SELECT COUNT(*) AS n, MAX(@length) AS m FROM byte[] a",
+   "rows": [
+    [
+     "3",
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "4",
+     "8"
+    ]
+   ]
+  },
+  {
+   "id": "count_sum_max_length_byte_arrays",
+   "query": "SELECT COUNT(*) AS n, SUM(@length) AS s, MAX(@length) AS m FROM byte[] a",
+   "rows": [
+    [
+     "3",
+     "11",
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "4",
+     "19",
+     "8"
+    ]
+   ]
+  },
+  {
+   "id": "count_used_max_length_byte_arrays",
+   "query": "SELECT COUNT(*) AS n, SUM(@usedHeapSize) AS u, MAX(@length) AS m FROM byte[] a",
+   "rows": [
+    [
+     "3",
+     "*",
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "4",
+     "*",
+     "8"
+    ]
+   ]
+  },
+  {
+   "id": "classes_where_like",
+   "query": "SELECT class_name FROM __classes__ WHERE class_name LIKE \"app.%\" ORDER BY class_name",
+   "rows": [
+    [
+     "app.Holder"
+    ],
+    [
+     "app.Item"
+    ],
+    [
+     "app.__Root"
+    ]
+   ]
+  },
+  {
+   "id": "array_index_bare_alias",
+   "query": "SELECT a[1] AS x FROM int[] a",
+   "rows": [
+    [
+     "2"
+    ],
+    [
+     "8"
+    ]
+   ],
+   "rows_all": [
+    [
+     "2"
+    ],
+    [
+     "8"
+    ],
+    [
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "array_slice_bare_alias",
+   "query": "SELECT a[1:3] AS x FROM int[] a",
+   "rows": [
+    [
+     "[2,3]"
+    ],
+    [
+     "[8,9]"
+    ]
+   ],
+   "rows_all": [
+    [
+     "[2,3]"
+    ],
+    [
+     "[8,9]"
+    ],
+    [
+     "[2,3]"
+    ]
+   ]
+  },
+  {
+   "id": "array_index_where_length",
+   "query": "SELECT a[0] AS x FROM int[] a WHERE a.@length > 3",
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "rows_all": [
+    [
+     "1"
+    ],
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "path_a_b",
+   "query": "SELECT path(a, b) AS p FROM app.Item a WHERE a.qty = 5",
+   "rows": [
+    [
+     "*"
+    ],
+    [
+     "*"
+    ]
+   ],
+   "rows_all": [
+    [
+     "*"
+    ],
+    [
+     "*"
+    ]
+   ]
+  },
+  {
+   "id": "hex_of_object_address_unaffected",
+   "query": "SELECT toHex(i.@objectId) AS h FROM app.Item i ORDER BY i.price LIMIT 1",
+   "rows": [
+    [
+     "*"
+    ]
+   ],
+   "truncated": true
+  }
+ ]
+}

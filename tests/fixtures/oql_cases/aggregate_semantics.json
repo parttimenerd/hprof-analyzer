@@ -1,0 +1,501 @@
+{
+ "name": "aggregate_semantics",
+ "spec": {
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.Item",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "qty",
+      "int"
+     ],
+     [
+      "price",
+      "long"
+     ],
+     [
+      "next",
+      "ref"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "s1",
+    "string": "alpha"
+   },
+   {
+    "id": "s2",
+    "string": "ALPHA"
+   },
+   {
+    "id": "s3",
+    "string": "beta"
+   },
+   {
+    "id": "i1",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s1"
+     },
+     "qty": 10,
+     "price": 100,
+     "next": "i2"
+    }
+   },
+   {
+    "id": "i2",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s2"
+     },
+     "qty": 10,
+     "price": -50,
+     "next": "i3"
+    }
+   },
+   {
+    "id": "i3",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s3"
+     },
+     "qty": 5,
+     "price": 0,
+     "next": null
+    }
+   },
+   {
+    "id": "i4",
+    "class": "app.Item",
+    "fields": {
+     "name": null,
+     "qty": -3,
+     "price": 7,
+     "next": "i1"
+    }
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "agg_empty_set",
+   "query": "SELECT SUM(i.qty) AS s, AVG(i.qty) AS a, MIN(i.qty) AS mn, MAX(i.qty) AS mx, COUNT(*) AS c, COUNT(i.qty) AS cq FROM app.Item i WHERE i.qty > 1000",
+   "rows": [
+    [
+     "null",
+     "null",
+     "null",
+     "null",
+     "0",
+     "0"
+    ]
+   ]
+  },
+  {
+   "id": "agg_empty_set_spread",
+   "query": "SELECT MEDIAN(i.qty) AS m, PERCENTILE(i.qty, 90) AS p FROM app.Item i WHERE i.qty > 1000",
+   "rows": [
+    [
+     "null",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "agg_all_null_path",
+   "query": "SELECT SUM(i.next.next.next.qty) AS s, AVG(i.next.next.next.qty) AS a, MIN(i.next.next.next.qty) AS mn, COUNT(i.next.next.next.qty) AS c FROM app.Item i WHERE i.qty > 0",
+   "rows": [
+    [
+     "null",
+     "null",
+     "null",
+     "0"
+    ]
+   ]
+  },
+  {
+   "id": "agg_all_null_expr_path",
+   "query": "SELECT SUM(i.next.next.next.qty + 1) AS s, MAX(i.next.next.next.qty * 2) AS mx FROM app.Item i WHERE i.qty > 0",
+   "rows": [
+    [
+     "null",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "agg_filter_matches_nothing",
+   "query": "SELECT SUM(i.qty) FILTER (WHERE i.qty > 1000) AS s, COUNT(*) FILTER (WHERE i.qty > 1000) AS c, AVG(i.qty) FILTER (WHERE i.qty > 1000) AS a, MAX(i.qty) FILTER (WHERE i.qty > 1000) AS m FROM app.Item i",
+   "rows": [
+    [
+     "null",
+     "0",
+     "null",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "agg_filter_path_matches_nothing",
+   "query": "SELECT SUM(i.qty) FILTER (WHERE i.next.next.next.qty > 0) AS s, COUNT(*) FILTER (WHERE i.next.next.next.qty > 0) AS c FROM app.Item i WHERE i.qty > 0",
+   "rows": [
+    [
+     "null",
+     "0"
+    ]
+   ]
+  },
+  {
+   "id": "agg_group_null_path",
+   "query": "SELECT i.qty AS k, SUM(i.next.next.next.qty) AS s, COUNT(*) AS c FROM app.Item i WHERE i.qty > 0 GROUP BY i.qty",
+   "rows": [
+    [
+     "10",
+     "null",
+     "2"
+    ],
+    [
+     "5",
+     "null",
+     "1"
+    ]
+   ],
+   "error": true
+  },
+  {
+   "id": "agg_values_empty",
+   "query": "SELECT SUM(t.a) AS s, AVG(t.a) AS v, COUNT(*) AS c FROM (VALUES (1),(2)) AS t(a) WHERE t.a > 5",
+   "rows": [
+    [
+     "null",
+     "null",
+     "0"
+    ]
+   ]
+  },
+  {
+   "id": "count_where_path_isnotnull",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i WHERE i.next.next IS NOT NULL",
+   "rows": [
+    [
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "count_where_eq_case_path_isnotnull",
+   "query": "SELECT SUM(CASE WHEN i.next.next IS NOT NULL THEN 1 ELSE 0 END) AS s, COUNT(CASE WHEN i.next.next IS NOT NULL THEN 1 END) AS c, COUNT(*) FILTER (WHERE i.next.next IS NOT NULL) AS f FROM app.Item i",
+   "rows": [
+    [
+     "2",
+     "2",
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "count_where_vs_filter_arith_path",
+   "query": "SELECT COUNT(*) FILTER (WHERE i.qty < i.next.qty * 2) AS f, SUM(CASE WHEN i.qty < i.next.qty * 2 THEN 1 ELSE 0 END) AS s FROM app.Item i",
+   "rows": [
+    [
+     "2",
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "count_where_arith_path",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i WHERE i.qty < i.next.qty * 2",
+   "rows": [
+    [
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "count_where_nullif_path",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i WHERE NULLIF(i.next.next.qty, -1) = 5",
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "count_filter_nullif_path",
+   "query": "SELECT COUNT(*) FILTER (WHERE NULLIF(i.next.next.qty, -1) = 5) AS n FROM app.Item i",
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "int_overflow_wraps",
+   "query": "SELECT i.qty * 1000000000000000000 AS x FROM app.Item i WHERE i.qty = 10",
+   "rows": [
+    [
+     "-8446744073709551616"
+    ],
+    [
+     "-8446744073709551616"
+    ]
+   ]
+  },
+  {
+   "id": "sum_overflow_wraps",
+   "query": "SELECT SUM(t.a) AS s FROM (VALUES (9223372036854775807),(1)) AS t(a)",
+   "rows": [
+    [
+     "-9223372036854775808"
+    ]
+   ]
+  },
+  {
+   "id": "cast_int_is_64_bit",
+   "query": "SELECT CAST(9000000000 AS INT) AS a, CAST(\"abc\" AS INT) AS b FROM app.Item i LIMIT 1",
+   "rows": [
+    [
+     "9000000000",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "group_by_negative_zero",
+   "query": "SELECT t.z, COUNT(*) AS c FROM (VALUES (0.0),(-0.0)) AS t(z) GROUP BY t.z",
+   "rows": [
+    [
+     "*",
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "distinct_negative_zero",
+   "query": "SELECT COUNT(*) AS n FROM (SELECT DISTINCT t.z FROM (VALUES (0.0),(-0.0)) AS t(z)) u",
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "substring_negative_length",
+   "query": "SELECT substring(toString(i.name), 2, -1) AS s, substring(toString(i.name), 99, -1) AS t FROM app.Item i WHERE i.qty = 5",
+   "rows": [
+    [
+     "null",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "string_fn_wrong_constant_receiver",
+   "query": "SELECT upper(5) AS u FROM app.Item i",
+   "error": "string operand"
+  },
+  {
+   "id": "string_fn_wrong_constant_arg",
+   "query": "SELECT substring(toString(i.name), \"a\") AS u FROM app.Item i",
+   "error": "must be integer"
+  },
+  {
+   "id": "string_fn_wrong_constant_replace",
+   "query": "SELECT replace(toString(i.name), 1, 2) AS u FROM app.Item i",
+   "error": "must be string"
+  },
+  {
+   "id": "lag_negative_offset",
+   "query": "SELECT i.qty, LAG(i.qty, -1) OVER (ORDER BY i.price) AS l FROM app.Item i",
+   "error": "offset"
+  },
+  {
+   "id": "values_arity_short_row",
+   "query": "SELECT * FROM (VALUES (1,2),(3)) AS v(a,b)",
+   "error": "VALUES row 2"
+  },
+  {
+   "id": "values_arity_long_row",
+   "query": "SELECT * FROM (VALUES (1,2,3)) AS v(a,b)",
+   "error": "declares 2 column"
+  },
+  {
+   "id": "values_unknown_column",
+   "query": "SELECT v.foo FROM (VALUES (1,2)) AS v(a,b)",
+   "error": "unknown column"
+  },
+  {
+   "id": "values_unknown_column_where",
+   "query": "SELECT v.a FROM (VALUES (1,2)) AS v(a,b) WHERE v.zzz = 1",
+   "error": "unknown column"
+  },
+  {
+   "id": "subquery_unknown_column",
+   "query": "SELECT t.zzz FROM (SELECT i.qty AS q FROM app.Item i) t",
+   "error": "unknown column"
+  },
+  {
+   "id": "subquery_known_column",
+   "query": "SELECT t.q FROM (SELECT i.qty AS q FROM app.Item i WHERE i.price = 0) t",
+   "rows": [
+    [
+     "5"
+    ]
+   ]
+  },
+  {
+   "id": "window_distinct_key_not_output",
+   "query": "SELECT DISTINCT i.qty, ROW_NUMBER() OVER (ORDER BY i.price) AS rn FROM app.Item i",
+   "error": "window function key"
+  },
+  {
+   "id": "window_distinct_key_output",
+   "query": "SELECT DISTINCT i.price, ROW_NUMBER() OVER (ORDER BY i.price) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "1"
+    ],
+    [
+     "0",
+     "2"
+    ],
+    [
+     "7",
+     "3"
+    ],
+    [
+     "100",
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "in_alias_subquery",
+   "query": "SELECT i.price FROM app.Item i WHERE i IN (SELECT @objectAddress FROM app.Item j WHERE j.qty = 5) ORDER BY i.price",
+   "rows": [
+    [
+     "0"
+    ]
+   ]
+  },
+  {
+   "id": "in_alias_subquery_inner_path",
+   "query": "SELECT i.price FROM app.Item i WHERE i IN (SELECT @objectAddress FROM app.Item j WHERE j.next.qty > j.qty) ORDER BY i.price",
+   "rows": [
+    [
+     "7"
+    ]
+   ]
+  },
+  {
+   "id": "in_subquery_inner_function",
+   "query": "SELECT i.price FROM app.Item i WHERE @objectAddress IN (SELECT @objectAddress FROM app.Item j WHERE j.qty > length(toString(j.name))) ORDER BY i.price",
+   "rows": [
+    [
+     "-50"
+    ],
+    [
+     "0"
+    ],
+    [
+     "100"
+    ]
+   ]
+  },
+  {
+   "id": "exists_inner_path",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i WHERE EXISTS (SELECT * FROM app.Item j WHERE j.next.qty > j.qty)",
+   "rows": [
+    [
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "exists_inner_path_false",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i WHERE EXISTS (SELECT * FROM app.Item j WHERE j.next.qty > j.qty + 100)",
+   "rows": [
+    [
+     "0"
+    ]
+   ]
+  },
+  {
+   "id": "not_in_subquery_with_late_predicate",
+   "query": "SELECT i.price AS k, i.qty AS q FROM app.Item i WHERE @objectAddress NOT IN (SELECT @objectAddress FROM app.Item j WHERE j.qty = 123456) AND toString(i.name) = \"beta\" ORDER BY k",
+   "rows": [
+    [
+     "0",
+     "5"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_path_desc",
+   "query": "SELECT i.price FROM app.Item i WHERE i.next IS NOT NULL ORDER BY i.next.price DESC, i.price",
+   "rows": [
+    [
+     "7"
+    ],
+    [
+     "-50"
+    ],
+    [
+     "100"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_path_expression",
+   "query": "SELECT i.price FROM app.Item i WHERE i.next IS NOT NULL ORDER BY i.next.qty - 1, i.price",
+   "rows": [
+    [
+     "-50"
+    ],
+    [
+     "7"
+    ],
+    [
+     "100"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_tostring_length",
+   "query": "SELECT i.price FROM app.Item i WHERE i.name IS NOT NULL ORDER BY length(toString(i.name)) DESC, i.price",
+   "rows": [
+    [
+     "-50"
+    ],
+    [
+     "100"
+    ],
+    [
+     "0"
+    ]
+   ]
+  },
+  {
+   "id": "sum_case_field_vs_path",
+   "query": "SELECT SUM(CASE WHEN i.qty < i.next.qty THEN 1 ELSE 0 END) AS s FROM app.Item i",
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  }
+ ]
+}
