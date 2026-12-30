@@ -2753,10 +2753,6 @@ fn qv_ord(a: &QueryValue, b: &QueryValue) -> std::cmp::Ordering {
     }
 }
 
-/// Evaluate a single GROUP BY key expression in the late phase.
-/// Only attributes available in the late window are supported; anything else
-/// returns Null (non-resolvable in the retained join).
-
 /// Value of a slot expression captured at scan time, if `e` has a slot.
 /// `Some(Null)` when the slot exists but the object had no value.
 fn slot_val(

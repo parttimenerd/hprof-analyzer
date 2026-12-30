@@ -228,6 +228,7 @@ struct RefWalkState<'q, R: ClassResolver> {
     /// Memo for scoped capture: class id -> field ids to capture from its instances
     /// at level 0, plus the later-level `(blob offset, field id)` slots to record
     /// inline (see [`InlineLater`]).
+    #[allow(clippy::type_complexity)]
     class_fids: HashMap<u64, (Vec<u32>, Vec<(usize, u32)>)>,
     /// Later-level edges captured during the main scan (no re-scan), when cheap.
     inline: Option<InlineLater>,
@@ -1926,7 +1927,7 @@ pub fn run_targeted_late(
     // Later hop levels, by seeks to the objects the previous level reached.
     if driver.refwalk_scoped().is_some()
         && driver
-            .extend_scoped_refwalk(&no_scan, id_size, seek.as_ref())
+            .extend_scoped_refwalk(no_scan, id_size, seek.as_ref())
             .is_err()
     {
         warm_trace("late-decline #5");
@@ -2071,7 +2072,7 @@ pub fn run_targeted_late(
             }
         }
         let decoded = capture.decode_filtered(
-            &no_scan,
+            no_scan,
             id_size,
             |d, a| want.get(d) || (!want_arr.is_empty() && want_arr.contains(&a)),
             |a| resolver.index_of_addr(a).map(|i| i as u32),
@@ -4702,6 +4703,7 @@ const VALUE_IN_MAX_VALUES: usize = 5_000;
 /// aggregates all work); NULL results are skipped (`x IN (NULL)` never matches).
 /// Returns the rewritten queries plus, per query, whether an inner result was
 /// truncated (the membership set was incomplete, so the outer result is too).
+#[allow(clippy::type_complexity)]
 fn resolve_value_in_subqueries(
     source: &crate::source::HprofSource,
     queries: &[(Query, QueryPlan)],

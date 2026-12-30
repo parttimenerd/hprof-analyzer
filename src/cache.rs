@@ -1040,6 +1040,6 @@ mod query_table_tests {
     #[test]
     fn the_cache_version_is_the_one_that_added_the_tables() {
         // A bump invalidates caches written before `kind`/`class_ids` existed.
-        assert!(VERSION >= 34);
+        const _: () = assert!(VERSION >= 34);
     }
 }

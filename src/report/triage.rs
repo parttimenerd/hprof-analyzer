@@ -5921,7 +5921,6 @@ mod tests {
                     retained: 63_200_000,
                     ..Default::default()
                 }],
-                ..Default::default()
             }],
             ..Default::default()
         }];

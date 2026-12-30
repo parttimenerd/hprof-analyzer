@@ -7271,7 +7271,6 @@ mod thread_culprit_tests {
                 path,
                 ..Default::default()
             }],
-            ..Default::default()
         }
     }
 

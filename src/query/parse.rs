@@ -2337,7 +2337,7 @@ fn hoist_hidden_keys(q: &mut Query) {
     let aliases: std::collections::HashSet<String> =
         q.select_aliases.iter().flatten().cloned().collect();
     let mut hidden: Vec<Expr> = Vec::new();
-    let mut hoist = |e: &mut Expr, hidden: &mut Vec<Expr>| {
+    let hoist = |e: &mut Expr, hidden: &mut Vec<Expr>| {
         match e {
             // A SELECT alias reference is resolved by the alias rewrite later.
             Expr::Attr(Attr::Field(n)) if aliases.contains(n.as_str()) => return,

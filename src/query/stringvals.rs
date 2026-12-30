@@ -216,7 +216,7 @@ impl StringCapture {
     /// holds. The query knows which Strings it reads (walk targets, carried
     /// seeds), so the text of every other String in the heap is never decoded or
     /// stored; the array pass also exits as soon as the kept arrays are found.
-    pub fn decode_filtered<O, F, K>(
+    pub(crate) fn decode_filtered<O, F, K>(
         self,
         open: O,
         id_size: u8,
