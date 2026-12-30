@@ -4,6 +4,8 @@ All notable changes to hprof-analyzer are documented here.
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-31
+
 ### Added
 
 - **Testing: OQL oracle suite** — `tests/oql_oracles.rs` generates ~1k seeded queries per synthetic dump (projection, 3-valued `WHERE`, expressions, `ORDER BY`/`LIMIT`/`OFFSET`, aggregates with `FILTER`/`DISTINCT`, `GROUP BY`/`HAVING`, windows, set operations, CTE / subqueries / `JOIN (VALUES)`, 0-3 hop paths, text) and judges them without hand-written expectations: five-strategy differential (many `--query` flags per process, batches bisected on failure), ternary-logic partitioning, NoREC, aggregate decomposition, pagination, predicate / set algebra, window stability, projection / subquery / CTE rewrites, batch invariance, shuffled heap order, reachability accounting, and absolute ground truth computed from the JSON spec by a small SQL-semantics evaluator. `tests/oql_sqlite_diff.rs` runs the same generated queries against an SQLite table built from the spec, `tests/oql_exportdb_diff.rs` compares OQL with hand-translated SQL on the `heap export-db` output. Known failures are baselined in `tests/fixtures/oql_*_known.txt` (the tests fail on a new failure and when a baselined one starts passing). See `docs/OQL-TESTING.md`.
