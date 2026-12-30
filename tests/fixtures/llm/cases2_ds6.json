@@ -1,0 +1,44 @@
+[
+ {
+  "query": "SELECT s.link.score, s.link.active FROM app.m.Sub s WHERE s.active = false",
+  "expected": [
+   [
+    12,
+    true
+   ]
+  ],
+  "ordered": false,
+  "note": "Two scalar fields (long score and bool active) read from the same walked Sub object reached through s.link.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT toString(e.key), COUNT(*) FROM app.m.Entry e GROUP BY toString(e.key) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "one",
+    3
+   ],
+   [
+    "two",
+    2
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY toString(path) with HAVING COUNT(*) > 1; shared string objects collapse into one group.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT COUNT(*), SUM(e.value.value), MAX(e.value.value), MIN(e.value.value) FROM app.m.Entry e WHERE classof(e.value).@name IN (\"app.num.IntBox\", \"app.num.LongBox\")",
+  "expected": [
+   [
+    3,
+    5000000099,
+    5000000000,
+    -1
+   ]
+  ],
+  "ordered": false,
+  "note": "Aggregates over dynamically typed boxed .value path; mixes int and long values including a negative.",
+  "dataset": "ds6"
+ }
+]

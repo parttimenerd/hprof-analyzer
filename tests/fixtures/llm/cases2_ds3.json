@@ -1,0 +1,15 @@
+[
+ {
+  "query": "SELECT toString(l.name), COUNT(*), MAX(l.value) FROM app.t.Leaf l GROUP BY toString(l.name) HAVING COUNT(*) > 1;",
+  "expected": [
+   [
+    "dup",
+    2,
+    20
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY a toString path with HAVING COUNT(*) > 1 and an aggregate over the group.",
+  "dataset": "ds3"
+ }
+]

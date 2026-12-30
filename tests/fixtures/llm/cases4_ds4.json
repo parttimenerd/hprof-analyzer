@@ -1,0 +1,58 @@
+[
+ {
+  "query": "SELECT toString(i.name) FROM app.c.Item i LIMIT 0;",
+  "expected": [],
+  "ordered": false,
+  "expect_error": false,
+  "note": "LIMIT 0 must return zero rows without error.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT COUNT(*) FROM app.c.Item i WHERE i.qty < -100;",
+  "expected": [
+   [
+    0
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "COUNT(*) over an empty match must return 0, not null.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT DISTINCT toString(c.key) FROM app.c.Cell c;",
+  "expected": [
+   [
+    "same"
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "DISTINCT must deduplicate identical string values from separate string objects.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT toString(c.key) FROM app.c.Cell c UNION SELECT toString(c.key) FROM app.c.Cell c;",
+  "expected": [
+   [
+    "same"
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "UNION of identical branches must deduplicate all duplicate rows.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT toString(i.name) FROM app.c.Item i WHERE toString(i.name) = \"🧺✨\";",
+  "expected": [
+   [
+    "🧺✨"
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Unicode/emoji literal in WHERE must match the corresponding string value exactly.",
+  "dataset": "ds4"
+ }
+]

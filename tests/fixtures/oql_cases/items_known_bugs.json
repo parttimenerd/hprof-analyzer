@@ -1,0 +1,421 @@
+{
+ "name": "items_known_bugs",
+ "spec": {
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.Item",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "qty",
+      "int"
+     ],
+     [
+      "price",
+      "long"
+     ],
+     [
+      "next",
+      "ref"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "s1",
+    "string": "alpha"
+   },
+   {
+    "id": "s2",
+    "string": "ALPHA"
+   },
+   {
+    "id": "s3",
+    "string": "beta"
+   },
+   {
+    "id": "i1",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s1"
+     },
+     "qty": 10,
+     "price": 100,
+     "next": "i2"
+    }
+   },
+   {
+    "id": "i2",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s2"
+     },
+     "qty": 10,
+     "price": -50,
+     "next": "i3"
+    }
+   },
+   {
+    "id": "i3",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s3"
+     },
+     "qty": 5,
+     "price": 0,
+     "next": null
+    }
+   },
+   {
+    "id": "i4",
+    "class": "app.Item",
+    "fields": {
+     "name": null,
+     "qty": -3,
+     "price": 7,
+     "next": "i1"
+    }
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "window_lag_plain_field",
+   "query": "SELECT i.qty, LAG(i.qty) OVER (ORDER BY i.price) AS lg FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "10",
+     "null"
+    ],
+    [
+     "5",
+     "10"
+    ],
+    [
+     "-3",
+     "5"
+    ],
+    [
+     "10",
+     "-3"
+    ]
+   ]
+  },
+  {
+   "id": "window_after_limit",
+   "query": "SELECT i.qty, ROW_NUMBER() OVER (ORDER BY i.price) AS rn FROM app.Item i ORDER BY i.price DESC LIMIT 2",
+   "rows": [
+    [
+     "10",
+     "4"
+    ],
+    [
+     "-3",
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "window_row_number_text_key",
+   "query": "SELECT i.price, ROW_NUMBER() OVER (ORDER BY i.price DESC) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "4"
+    ],
+    [
+     "0",
+     "3"
+    ],
+    [
+     "7",
+     "2"
+    ],
+    [
+     "100",
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "path_column_keeps_scalars",
+   "query": "SELECT i.qty, i.next.qty AS nq, i.price FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "10",
+     "5",
+     "-50"
+    ],
+    [
+     "5",
+     "null",
+     "0"
+    ],
+    [
+     "-3",
+     "10",
+     "7"
+    ],
+    [
+     "10",
+     "10",
+     "100"
+    ]
+   ]
+  },
+  {
+   "id": "tostring_column_keeps_fields",
+   "query": "SELECT i.qty, toString(i.name) AS t, @retainedHeapSize AS r FROM app.Item i",
+   "rows": [
+    [
+     "10",
+     "alpha",
+     "*"
+    ],
+    [
+     "10",
+     "ALPHA",
+     "*"
+    ],
+    [
+     "5",
+     "beta",
+     "*"
+    ],
+    [
+     "-3",
+     "null",
+     "*"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "having_not_exists",
+   "query": "SELECT i.qty, COUNT(*) AS n FROM app.Item i GROUP BY i.qty HAVING NOT EXISTS (SELECT j.qty FROM app.Item j WHERE j.qty = 99)",
+   "rows": [
+    [
+     "-3",
+     "1"
+    ],
+    [
+     "5",
+     "1"
+    ],
+    [
+     "10",
+     "2"
+    ]
+   ],
+   "unordered": true,
+   "xfail": "HAVING with a subquery"
+  },
+  {
+   "id": "having_in_subquery",
+   "query": "SELECT i.qty, COUNT(*) AS n FROM app.Item i GROUP BY i.qty HAVING i.qty IN (SELECT j.qty FROM app.Item j WHERE j.qty > 2)",
+   "rows": [
+    [
+     "5",
+     "1"
+    ],
+    [
+     "10",
+     "2"
+    ]
+   ],
+   "unordered": true,
+   "xfail": "HAVING with a subquery"
+  },
+  {
+   "id": "filter_reference_path",
+   "query": "SELECT SUM(i.qty) FILTER (WHERE i.next.qty > 0) AS s FROM app.Item i",
+   "rows": [
+    [
+     "17"
+    ]
+   ],
+   "xfail": "FILTER over a reference path never matches"
+  },
+  {
+   "id": "distinct_head_union_all",
+   "query": "SELECT DISTINCT i.qty AS q FROM app.Item i UNION ALL SELECT i.qty AS q FROM app.Item i",
+   "rows": [
+    [
+     "-3"
+    ],
+    [
+     "5"
+    ],
+    [
+     "10"
+    ],
+    [
+     "-3"
+    ],
+    [
+     "5"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ],
+   "unordered": true,
+   "xfail": "DISTINCT on first UNION ALL branch applies to the whole union"
+  },
+  {
+   "id": "join_values_alias_collision",
+   "query": "SELECT i.qty AS qty, v.tag FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(k,tag) ON i.qty = v.k",
+   "rows": [
+    [
+     "10",
+     "ten"
+    ],
+    [
+     "10",
+     "ten"
+    ],
+    [
+     "5",
+     "five"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "join_values_column_collision",
+   "query": "SELECT i.qty, v.tag FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(qty,tag) ON i.qty = v.qty",
+   "rows": [
+    [
+     "10",
+     "ten"
+    ],
+    [
+     "10",
+     "ten"
+    ],
+    [
+     "5",
+     "five"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "values_source_batched",
+   "query": "SELECT t.a FROM (VALUES (\"x\"),(\"y\")) AS t(a)",
+   "rows": [
+    [
+     "x"
+    ],
+    [
+     "y"
+    ]
+   ]
+  },
+  {
+   "id": "expression_over_aggregate",
+   "query": "SELECT CAST(COUNT(*) AS FLOAT) AS n FROM app.Item i",
+   "rows": [
+    [
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_key_not_selected",
+   "query": "SELECT i.price FROM app.Item i ORDER BY i.qty, i.price",
+   "rows": [
+    [
+     "7"
+    ],
+    [
+     "0"
+    ],
+    [
+     "-50"
+    ],
+    [
+     "100"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_field_vs_alias",
+   "query": "SELECT i.price AS qty FROM app.Item i ORDER BY i.qty, i.price",
+   "rows": [
+    [
+     "7"
+    ],
+    [
+     "0"
+    ],
+    [
+     "-50"
+    ],
+    [
+     "100"
+    ]
+   ]
+  },
+  {
+   "id": "superclass_cached",
+   "query": "SELECT b.@displayName AS k, b.@superclass AS sup FROM app.Item b LIMIT 1",
+   "rows": [
+    [
+     "app.Item",
+     "java.lang.Object"
+    ]
+   ],
+   "xfail": "@superclass NULL on the cached path"
+  },
+  {
+   "id": "count_distinct_field",
+   "query": "SELECT COUNT(DISTINCT i.qty) AS n FROM app.Item i",
+   "rows": [
+    [
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "in_subquery_where",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i WHERE i.qty IN (SELECT j.qty FROM app.Item j WHERE j.price < 0)",
+   "rows": [
+    [
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "cte_count",
+   "query": "WITH big AS (SELECT @objectId FROM app.Item i WHERE i.qty > 5) SELECT COUNT(*) AS n FROM big",
+   "rows": [
+    [
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "cte_in_subquery",
+   "query": "WITH big AS (SELECT i.qty AS q FROM app.Item i WHERE i.qty > 5) SELECT COUNT(*) AS n FROM app.Item i WHERE i.qty IN (SELECT b.q FROM big b)",
+   "rows": [
+    [
+     "2"
+    ]
+   ],
+   "xfail": "IN over a CTE returns nothing"
+  }
+ ]
+}

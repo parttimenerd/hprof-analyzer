@@ -1,0 +1,135 @@
+[
+ {
+  "query": "SELECT n.count, toString(n.next.label) FROM app.x.Node n WHERE n.next IS NOT NULL AND n.count < 4 ORDER BY n.count",
+  "expected": [
+   [
+    "0",
+    "🚀🧪"
+   ],
+   [
+    "1",
+    "plain-two"
+   ],
+   [
+    "2",
+    ""
+   ]
+  ],
+  "ordered": true,
+  "note": "Multi-hop toString through next.label, empty and emoji strings, and ORDER BY count",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, toString(n.label.value) FROM app.x.Node n WHERE n.count >= 0 AND n.count < 4 ORDER BY n.count",
+  "expected": [
+   [
+    "0",
+    ""
+   ],
+   [
+    "1",
+    "café résumé"
+   ],
+   [
+    "2",
+    "plain-two"
+   ]
+  ],
+  "ordered": true,
+  "note": "toString on String .value backing-array hop, including empty and accented strings",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT toString(t.name), COUNT(t) FROM app.x.Tag t GROUP BY toString(t.name) ORDER BY toString(t.name)",
+  "expected": [
+   [
+    "café résumé",
+    "1"
+   ],
+   [
+    "repeat-me",
+    "2"
+   ]
+  ],
+  "ordered": true,
+  "note": "GROUP BY on decoded String text merges distinct String objects with identical content",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT toString(n.label) FROM app.x.Node n WHERE n.count = 1 UNION (SELECT toString(t.name) FROM app.x.Tag t WHERE t.weight = 0)",
+  "expected": [
+   [
+    "café résumé"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION deduplication across Node and Tag branches over shared backing-array text",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, n.data.@length FROM app.x.Node n WHERE n.data IS NOT NULL ORDER BY n.count",
+  "expected": [
+   [
+    "0",
+    "3"
+   ],
+   [
+    "1",
+    "3"
+   ],
+   [
+    "2",
+    "4"
+   ],
+   [
+    "4",
+    "4"
+   ]
+  ],
+  "ordered": true,
+  "note": "Array length across int[], byte[], char[], and reference arrays; char[] surrogate pair affects length",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, n.data, n.next FROM app.x.Node n WHERE n.data IS NULL OR n.next IS NULL",
+  "expected": [
+   [
+    "-5",
+    "null",
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "note": "Null reference detection and display as text null across multiple paths",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, toString(n.label) FROM app.x.Node n WHERE toString(n.label) LIKE \".*é.*\" ORDER BY n.count",
+  "expected": [
+   [
+    "1",
+    "café résumé"
+   ]
+  ],
+  "ordered": true,
+  "note": "Anchored regex LIKE with Unicode literal matching decoded String content",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT toString(n.label) FROM app.x.Node n WHERE n.count >= 0 ORDER BY toString(n.label) LIMIT 3 OFFSET 1",
+  "expected": [
+   [
+    "café résumé"
+   ],
+   [
+    "plain-two"
+   ],
+   [
+    "🚀🧪"
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY decoded text with empty string and surrogate-pair Unicode ordering, plus LIMIT/OFFSET",
+  "dataset": "ds1"
+ }
+]

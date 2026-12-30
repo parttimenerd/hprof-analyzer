@@ -1,0 +1,248 @@
+[
+ {
+  "query": "SELECT l.id, UPPER(toString(l.next.next.key)), l.next.next.id + l.next.next.score FROM app.z.Leaf l WHERE l.id IN (5, 6)",
+  "expected": [
+   [
+    5,
+    "DUP-KEY",
+    307
+   ],
+   [
+    6,
+    "DUP-KEY",
+    8
+   ]
+  ],
+  "ordered": false,
+  "note": "Function and arithmetic over a two-hop next path",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT l.id, l.next.id, l.next.score, l.next.active FROM app.z.Leaf l WHERE l.next IS NOT NULL",
+  "expected": [
+   [
+    5,
+    6,
+    200,
+    false
+   ],
+   [
+    6,
+    7,
+    300,
+    true
+   ],
+   [
+    7,
+    8,
+    0,
+    false
+   ],
+   [
+    8,
+    9,
+    -5,
+    true
+   ]
+  ],
+  "ordered": false,
+  "note": "Three scalar fields read from the same walked object",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT l.id FROM app.z.Leaf l WHERE (l.next.next IS NULL OR l.next.next.key IS NULL) AND NOT (l.next IS NULL)",
+  "expected": [
+   [
+    7
+   ],
+   [
+    8
+   ]
+  ],
+  "ordered": false,
+  "note": "Multi-hop IS NULL and IS NOT NULL with OR, AND, and NOT",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT l.id, l.next.id, l.next.score FROM app.z.Leaf l WHERE l.next IS NOT NULL ORDER BY l.next.score DESC",
+  "expected": [
+   [
+    6,
+    7,
+    300
+   ],
+   [
+    5,
+    6,
+    200
+   ],
+   [
+    7,
+    8,
+    0
+   ],
+   [
+    8,
+    9,
+    -5
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY a walked path value descending",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT toString(r.key), COUNT(*), SUM(r.count), MAX(r.big) FROM app.z.Record r GROUP BY toString(r.key) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "dup-key",
+    3,
+    -1,
+    1234567890123
+   ]
+  ],
+  "ordered": false,
+  "note": "Grouping duplicate and shared-array strings by decoded text with HAVING",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT COUNT(l.next.score), SUM(l.next.score), MIN(l.next.score), MAX(l.next.score), AVG(l.next.score) FROM app.z.Leaf l WHERE l.next IS NOT NULL",
+  "expected": [
+   [
+    4,
+    495,
+    -5,
+    300,
+    123.75
+   ]
+  ],
+  "ordered": false,
+  "note": "Aggregates including fractional AVG over a path value",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT l.id, CASE WHEN l.next IS NULL THEN \"END\" WHEN l.next.key IS NULL THEN \"NO_KEY\" ELSE toString(l.next.key) END FROM app.z.Leaf l",
+  "expected": [
+   [
+    5,
+    "dup-key"
+   ],
+   [
+    6,
+    "dup-key"
+   ],
+   [
+    7,
+    "dup-key"
+   ],
+   [
+    8,
+    "NO_KEY"
+   ],
+   [
+    9,
+    "END"
+   ]
+  ],
+  "ordered": false,
+  "note": "CASE branches on null link versus null terminal key",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT l.id, COALESCE(toString(l.next.next.key), \"none\") FROM app.z.Leaf l",
+  "expected": [
+   [
+    5,
+    "dup-key"
+   ],
+   [
+    6,
+    "dup-key"
+   ],
+   [
+    7,
+    "none"
+   ],
+   [
+    8,
+    "none"
+   ],
+   [
+    9,
+    "none"
+   ]
+  ],
+  "ordered": false,
+  "note": "COALESCE over a broken two-hop path",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT l.id, toString(l.data) FROM app.z.Leaf l WHERE l.id IN (5, 6)",
+  "expected": [
+   [
+    5,
+    "混合😀"
+   ],
+   [
+    6,
+    "record"
+   ]
+  ],
+  "ordered": false,
+  "note": "Decoding char[] with unicode and byte[] through toString",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT toString(r.key.value) FROM app.z.Record r WHERE r.flag = false UNION ALL (SELECT toString(l.name) FROM app.z.Leaf l WHERE l.active = false)",
+  "expected": [
+   [
+    "dup-key"
+   ],
+   [
+    "null"
+   ],
+   [
+    ""
+   ],
+   [
+    "leaf-four"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL reaching text via String.value array versus direct String",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT l.id, l.next.next.next.id, toString(l.next.next.next.key) FROM app.z.Leaf l",
+  "expected": [
+   [
+    5,
+    8,
+    "dup-key"
+   ],
+   [
+    6,
+    9,
+    "null"
+   ],
+   [
+    7,
+    "null",
+    "null"
+   ],
+   [
+    8,
+    "null",
+    "null"
+   ],
+   [
+    9,
+    "null",
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "note": "Three-hop self-referencing walk with null terminal field and broken chains",
+  "dataset": "ds10"
+ }
+]

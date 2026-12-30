@@ -1,0 +1,358 @@
+{
+ "name": "reachability",
+ "spec": {
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.Item",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "qty",
+      "int"
+     ],
+     [
+      "price",
+      "long"
+     ],
+     [
+      "next",
+      "ref"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "s1",
+    "string": "alpha"
+   },
+   {
+    "id": "s2",
+    "string": "ALPHA"
+   },
+   {
+    "id": "s3",
+    "string": "beta"
+   },
+   {
+    "id": "i1",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s1"
+     },
+     "qty": 10,
+     "price": 100,
+     "next": "i2"
+    }
+   },
+   {
+    "id": "i2",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s2"
+     },
+     "qty": 10,
+     "price": -50,
+     "next": "i3"
+    }
+   },
+   {
+    "id": "i3",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s3"
+     },
+     "qty": 5,
+     "price": 0,
+     "next": null
+    }
+   },
+   {
+    "id": "i4",
+    "class": "app.Item",
+    "fields": {
+     "name": null,
+     "qty": -3,
+     "price": 7,
+     "next": "i1"
+    }
+   },
+   {
+    "id": "u1",
+    "class": "app.Item",
+    "unreachable": true,
+    "fields": {
+     "name": null,
+     "qty": 10,
+     "price": 1,
+     "next": null
+    }
+   },
+   {
+    "id": "u2",
+    "class": "app.Item",
+    "unreachable": true,
+    "fields": {
+     "name": null,
+     "qty": 99,
+     "price": 2,
+     "next": null
+    }
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "count",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i",
+   "rows": [
+    [
+     "4"
+    ]
+   ],
+   "rows_all": [
+    [
+     "6"
+    ]
+   ]
+  },
+  {
+   "id": "sum_field",
+   "query": "SELECT SUM(i.qty) AS s FROM app.Item i",
+   "rows": [
+    [
+     "22"
+    ]
+   ],
+   "rows_all": [
+    [
+     "131"
+    ]
+   ]
+  },
+  {
+   "id": "count_field_filter",
+   "query": "SELECT COUNT(*) FILTER (WHERE i.qty = 10) AS c FROM app.Item i",
+   "rows": [
+    [
+     "2"
+    ]
+   ],
+   "rows_all": [
+    [
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "group_by_count",
+   "query": "SELECT i.qty, COUNT(*) AS n FROM app.Item i GROUP BY i.qty ORDER BY i.qty",
+   "rows": [
+    [
+     "-3",
+     "1"
+    ],
+    [
+     "5",
+     "1"
+    ],
+    [
+     "10",
+     "2"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-3",
+     "1"
+    ],
+    [
+     "5",
+     "1"
+    ],
+    [
+     "10",
+     "3"
+    ],
+    [
+     "99",
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "group_by_having",
+   "query": "SELECT i.qty, COUNT(*) AS n FROM app.Item i GROUP BY i.qty HAVING COUNT(*) > 1",
+   "rows": [
+    [
+     "10",
+     "2"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10",
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "count_distinct",
+   "query": "SELECT COUNT(DISTINCT i.qty) AS n FROM app.Item i",
+   "rows": [
+    [
+     "3"
+    ]
+   ],
+   "rows_all": [
+    [
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "max_min",
+   "query": "SELECT MAX(i.qty) AS mx, MIN(i.qty) AS mn FROM app.Item i",
+   "rows": [
+    [
+     "10",
+     "-3"
+    ]
+   ],
+   "rows_all": [
+    [
+     "99",
+     "-3"
+    ]
+   ]
+  },
+  {
+   "id": "rows",
+   "query": "SELECT i.qty FROM app.Item i ORDER BY i.qty, i.price",
+   "rows": [
+    [
+     "-3"
+    ],
+    [
+     "5"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-3"
+    ],
+    [
+     "5"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "99"
+    ]
+   ]
+  },
+  {
+   "id": "limit_after_prune",
+   "query": "SELECT i.qty FROM app.Item i ORDER BY i.qty DESC, i.price LIMIT 2",
+   "rows": [
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "99"
+    ],
+    [
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "window_row_number",
+   "query": "SELECT i.price, ROW_NUMBER() OVER (ORDER BY i.price) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "1"
+    ],
+    [
+     "0",
+     "2"
+    ],
+    [
+     "7",
+     "3"
+    ],
+    [
+     "100",
+     "4"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-50",
+     "1"
+    ],
+    [
+     "0",
+     "2"
+    ],
+    [
+     "1",
+     "3"
+    ],
+    [
+     "2",
+     "4"
+    ],
+    [
+     "7",
+     "5"
+    ],
+    [
+     "100",
+     "6"
+    ]
+   ]
+  },
+  {
+   "id": "avg_median",
+   "query": "SELECT AVG(i.qty) AS a FROM app.Item i",
+   "rows": [
+    [
+     "5.5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "21.833333333333332"
+    ]
+   ]
+  }
+ ]
+}

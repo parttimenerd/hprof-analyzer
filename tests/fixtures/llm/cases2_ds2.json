@@ -1,0 +1,247 @@
+[
+ {
+  "query": "SELECT l.id, UPPER(toString(l.name)) AS up, l.next.id * 10 + l.rank AS score, LENGTH(toString(l.name)) AS len FROM app.h.Leaf l WHERE l.next IS NOT NULL ORDER BY l.id",
+  "expected": [
+   [
+    4,
+    "ALPHA",
+    60,
+    5
+   ],
+   [
+    5,
+    "",
+    80,
+    0
+   ]
+  ],
+  "ordered": true,
+  "note": "UPPER/LENGTH around String paths plus arithmetic wrapped around a multi-hop path value",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT l.id, l.next.id AS nid, l.next.rank AS nrank, l.next.enabled AS nenabled FROM app.h.Leaf l ORDER BY l.id",
+  "expected": [
+   [
+    4,
+    5,
+    20,
+    false
+   ],
+   [
+    5,
+    6,
+    30,
+    true
+   ],
+   [
+    6,
+    "null",
+    "null",
+    "null"
+   ]
+  ],
+  "ordered": true,
+  "note": "Three scalar fields read off the same walked l.next object, including inherited fields and null propagation",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT l.id FROM app.h.Leaf l WHERE NOT (l.next.next IS NULL) OR (l.name IS NOT NULL AND l.next IS NULL) ORDER BY l.id",
+  "expected": [
+   [
+    4
+   ],
+   [
+    6
+   ]
+  ],
+  "ordered": true,
+  "note": "Multi-hop IS NULL / IS NOT NULL combined with NOT, AND, OR and null-chain behavior",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT l.id, l.next.rank FROM app.h.Leaf l WHERE l.next IS NOT NULL ORDER BY l.next.rank DESC",
+  "expected": [
+   [
+    5,
+    30
+   ],
+   [
+    4,
+    20
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY on a multi-hop numeric path value rather than an alias",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT toString(mn.key) AS k, COUNT(*) AS c FROM app.h.MapNode mn GROUP BY toString(mn.key) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "alpha",
+    3
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY decoded path text with HAVING COUNT(*) > 1, collapsing duplicate alpha strings",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT l.id, COALESCE(toString(l.next.name), \"none\") AS nxt FROM app.h.Leaf l ORDER BY l.id",
+  "expected": [
+   [
+    4,
+    ""
+   ],
+   [
+    5,
+    "数据😀"
+   ],
+   [
+    6,
+    "none"
+   ]
+  ],
+  "ordered": true,
+  "note": "COALESCE over toString(path): empty string is preserved while a null link falls back to none",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT toString(mn.key) AS k, toString(mn.value) AS v, mn.value.@length AS alen FROM app.h.MapNode mn WHERE mn.next IS NOT NULL AND mn.next.next IS NULL",
+  "expected": [
+   [
+    "alpha",
+    "xyz",
+    3
+   ]
+  ],
+  "ordered": false,
+  "note": "toString on a byte[] field plus array @length, isolated via a two-hop next-chain predicate",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT toString(m.name.value) AS txt FROM app.h.Mid m WHERE m.id = 2 UNION ALL (SELECT toString(l.name) AS txt FROM app.h.Leaf l WHERE l.id = 6)",
+  "expected": [
+   [
+    "alpha"
+   ],
+   [
+    "数据😀"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL mixing String.value char[] decoding with direct String toString",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT b.id, toString(b.name) AS nm FROM INSTANCEOF app.h.Base b WHERE toString(b.name) IN (SELECT toString(l.name) FROM app.h.Leaf l) ORDER BY b.id",
+  "expected": [
+   [
+    2,
+    "alpha"
+   ],
+   [
+    4,
+    "alpha"
+   ],
+   [
+    5,
+    ""
+   ],
+   [
+    6,
+    "数据😀"
+   ]
+  ],
+  "ordered": true,
+  "note": "IN subquery returning decoded toString values, including duplicate alpha and empty string matches",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT b.id, TRIM(toString(b.name)) AS nm FROM INSTANCEOF app.h.Base b WHERE b.id >= 4 ORDER BY b.id",
+  "expected": [
+   [
+    4,
+    "alpha"
+   ],
+   [
+    5,
+    ""
+   ],
+   [
+    6,
+    "数据😀"
+   ]
+  ],
+  "ordered": true,
+  "note": "FROM base class includes Leaf subclasses; inherited id and name paths are read through the base alias",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT b.id, toString(b.name.value) AS txt FROM INSTANCEOF app.h.Base b ORDER BY b.id",
+  "expected": [
+   [
+    1,
+    "base-only"
+   ],
+   [
+    2,
+    "alpha"
+   ],
+   [
+    3,
+    "café"
+   ],
+   [
+    4,
+    "alpha"
+   ],
+   [
+    5,
+    ""
+   ],
+   [
+    6,
+    "数据😀"
+   ]
+  ],
+  "ordered": true,
+  "note": "toString(path.value) over Unicode, empty, shared-array and duplicate-array Strings across the hierarchy",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT toString(l.name) AS txt FROM app.h.Leaf l ORDER BY toString(l.name) DESC LIMIT 2 OFFSET 1",
+  "expected": [
+   [
+    "alpha"
+   ],
+   [
+    ""
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY decoded Unicode text descending with LIMIT/OFFSET slicing",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT l.id, toString(l.next.next.name) AS deep FROM app.h.Leaf l ORDER BY l.id",
+  "expected": [
+   [
+    4,
+    "数据😀"
+   ],
+   [
+    5,
+    "null"
+   ],
+   [
+    6,
+    "null"
+   ]
+  ],
+  "ordered": true,
+  "note": "Three-hop self-referencing next-chain path ending at a String, with null tail propagation",
+  "dataset": "ds2"
+ }
+]

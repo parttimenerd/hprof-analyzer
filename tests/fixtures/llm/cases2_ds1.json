@@ -1,0 +1,310 @@
+[
+ {
+  "query": "SELECT n.count, UPPER(toString(n.next.label)) FROM app.x.Node n WHERE n.next IS NOT NULL AND n.count < 4",
+  "expected": [
+   [
+    1,
+    "PLAIN-TWO"
+   ],
+   [
+    2,
+    ""
+   ],
+   [
+    0,
+    "🚀🧪"
+   ]
+  ],
+  "ordered": false,
+  "note": "Function wrapped around a multi-hop path; empty and emoji strings survive UPPER.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, n.next.count, toString(n.next.label) FROM app.x.Node n WHERE n.next IS NOT NULL AND n.count <> 4",
+  "expected": [
+   [
+    1,
+    2,
+    "plain-two"
+   ],
+   [
+    2,
+    0,
+    ""
+   ],
+   [
+    0,
+    4,
+    "🚀🧪"
+   ]
+  ],
+  "ordered": false,
+  "note": "Two scalar fields read off the same walked object n.next.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, n.next.next.count FROM app.x.Node n WHERE (n.next.next IS NOT NULL AND NOT (n.next IS NULL)) OR (n.next.next.next IS NULL AND n.count > 0)",
+  "expected": [
+   [
+    1,
+    0
+   ],
+   [
+    2,
+    4
+   ],
+   [
+    0,
+    -5
+   ],
+   [
+    4,
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "note": "Multi-hop IS NULL / IS NOT NULL combined with AND, OR, NOT and a null path value.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, n.next.count FROM app.x.Node n WHERE n.next IS NOT NULL ORDER BY n.next.count DESC",
+  "expected": [
+   [
+    0,
+    4
+   ],
+   [
+    1,
+    2
+   ],
+   [
+    2,
+    0
+   ],
+   [
+    4,
+    -5
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY on a multi-hop path value with positive, zero, and negative counts.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT toString(t.name), COUNT(*) FROM app.x.Tag t GROUP BY toString(t.name) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "repeat-me",
+    2
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY decoded text across distinct String objects plus HAVING COUNT(*) > 1.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT COUNT(*), SUM(n.next.count), MAX(n.next.count), AVG(n.next.count) FROM app.x.Node n WHERE n.next IS NOT NULL",
+  "expected": [
+   [
+    4,
+    1,
+    4,
+    0.25
+   ]
+  ],
+  "ordered": false,
+  "note": "Aggregates over a path value with a fractional average.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, CASE WHEN n.next IS NULL OR n.next.next IS NULL THEN -999 ELSE n.next.next.count END FROM app.x.Node n",
+  "expected": [
+   [
+    1,
+    0
+   ],
+   [
+    2,
+    4
+   ],
+   [
+    0,
+    -5
+   ],
+   [
+    4,
+    -999
+   ],
+   [
+    -5,
+    -999
+   ]
+  ],
+  "ordered": false,
+  "note": "CASE WHEN guarded by a null-checked two-hop path.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, COALESCE(toString(n.next.next.label), \"none\") FROM app.x.Node n WHERE n.count <> 0",
+  "expected": [
+   [
+    1,
+    ""
+   ],
+   [
+    2,
+    "🚀🧪"
+   ],
+   [
+    4,
+    "none"
+   ],
+   [
+    -5,
+    "none"
+   ]
+  ],
+  "ordered": false,
+  "note": "COALESCE on a null two-hop string path; empty string must not become none.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, n.data.@length, toString(n.data) FROM app.x.Node n WHERE n.data IS NOT NULL AND (n.count = 1 OR n.count = 2)",
+  "expected": [
+   [
+    1,
+    3,
+    "abc"
+   ],
+   [
+    2,
+    4,
+    "a中😀"
+   ]
+  ],
+  "ordered": false,
+  "note": "toString on byte[] and char[] fields plus array length, including a surrogate-pair char[] length.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT toString(t.name.value) AS s FROM app.x.Tag t WHERE t.active = true UNION ALL (SELECT toString(t.name) AS s FROM app.x.Tag t WHERE t.active = false)",
+  "expected": [
+   [
+    "repeat-me"
+   ],
+   [
+    "café résumé"
+   ],
+   [
+    "repeat-me"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL reaches text via .name.value in one branch and via .name in the other, preserving duplicates.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT t.weight, toString(t.name) FROM app.x.Tag t WHERE toString(t.name) IN (SELECT toString(n.label) FROM app.x.Node n)",
+  "expected": [
+   [
+    0,
+    "café résumé"
+   ]
+  ],
+  "ordered": false,
+  "note": "IN subquery over decoded text matching shared-array strings sShare and sAccent.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT t.weight, LENGTH(toString(t.name)), SUBSTR(toString(t.name), 1, 4) FROM app.x.Tag t",
+  "expected": [
+   [
+    5000000000,
+    9,
+    "repe"
+   ],
+   [
+    -12,
+    9,
+    "repe"
+   ],
+   [
+    0,
+    11,
+    "café"
+   ]
+  ],
+  "ordered": false,
+  "note": "Substitute for unavailable inheritance: both classes have super null, so this stresses long/negative weights, Unicode LENGTH, and SUBSTR.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT toString(n.label.value) AS s FROM app.x.Node n WHERE n.count IN (1, 0, 4) UNION (SELECT toString(t.name.value) AS s FROM app.x.Tag t WHERE t.active = true)",
+  "expected": [
+   [
+    "café résumé"
+   ],
+   [
+    ""
+   ],
+   [
+    "🚀🧪"
+   ],
+   [
+    "repeat-me"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION deduplicates shared-array café résumé via .value while also covering empty and Unicode strings.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT toString(t.name.value) AS label, t.weight FROM app.x.Tag t ORDER BY toString(t.name.value) ASC, t.weight ASC LIMIT 2 OFFSET 1",
+  "expected": [
+   [
+    "repeat-me",
+    -12
+   ],
+   [
+    "repeat-me",
+    5000000000
+   ]
+  ],
+  "ordered": true,
+  "note": "LIMIT/OFFSET after ORDER BY decoded text with a secondary numeric tie-breaker.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, n.next.next.next.count, n.next.next.next.next.count FROM app.x.Node n",
+  "expected": [
+   [
+    1,
+    4,
+    -5
+   ],
+   [
+    2,
+    -5,
+    "null"
+   ],
+   [
+    0,
+    "null",
+    "null"
+   ],
+   [
+    4,
+    "null",
+    "null"
+   ],
+   [
+    -5,
+    "null",
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "note": "No cycle exists because n5.next is null, so this tests the deepest 3-hop and 4-hop chains plus null termination.",
+  "dataset": "ds1"
+ }
+]

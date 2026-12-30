@@ -1,0 +1,31 @@
+{
+  "name": "items",
+  "spec": {
+    "jdk8": false,
+    "classes": [
+      {"name": "app.Item", "super": null,
+       "fields": [["name", "str"], ["qty", "int"], ["price", "long"], ["next", "ref"]]}
+    ],
+    "objects": [
+      {"id": "s1", "string": "alpha"},
+      {"id": "s2", "string": "ALPHA"},
+      {"id": "s3", "string": "beta"},
+      {"id": "i1", "class": "app.Item", "fields": {"name": {"ref": "s1"}, "qty": 10, "price": 100, "next": "i2"}},
+      {"id": "i2", "class": "app.Item", "fields": {"name": {"ref": "s2"}, "qty": 10, "price": -50, "next": "i3"}},
+      {"id": "i3", "class": "app.Item", "fields": {"name": {"ref": "s3"}, "qty": 5, "price": 0, "next": null}},
+      {"id": "i4", "class": "app.Item", "fields": {"name": null, "qty": -3, "price": 7, "next": "i1"}}
+    ]
+  },
+  "cases": [
+    {"id": "count", "query": "SELECT COUNT(*) AS n FROM app.Item i", "rows": [["4"]]},
+    {"id": "order_by_selected", "query": "SELECT i.qty FROM app.Item i ORDER BY i.qty", "rows": [["-3"], ["5"], ["10"], ["10"]]},
+    {"id": "group_by_count", "query": "SELECT i.qty, COUNT(*) AS n FROM app.Item i GROUP BY i.qty ORDER BY i.qty", "rows": [["-3", "1"], ["5", "1"], ["10", "2"]]},
+    {"id": "unaliased_from_dotted_field", "query": "SELECT i.qty FROM app.Item", "error": "unknown alias"},
+    {"id": "window_rank_plain_field", "query": "SELECT i.qty, RANK() OVER (ORDER BY i.qty) AS rk FROM app.Item i ORDER BY i.qty", "rows": [["-3", "1"], ["5", "2"], ["10", "3"], ["10", "3"]]},
+    {"id": "extra_retained_column_keeps_fields", "query": "SELECT i.qty, i.price, @retainedHeapSize AS r FROM app.Item i", "rows": [["-3", "7", "*"], ["5", "0", "*"], ["10", "100", "*"], ["10", "-50", "*"]], "unordered": true},
+    {"id": "count_filter_default_mode", "query": "SELECT COUNT(*) FILTER (WHERE i.qty = 10) AS c FROM app.Item i", "rows": [["2"]]},
+    {"id": "having_exists", "query": "SELECT i.qty, COUNT(*) AS n FROM app.Item i GROUP BY i.qty HAVING EXISTS (SELECT j.qty FROM app.Item j WHERE j.qty = 5)", "rows": [["-3", "1"], ["5", "1"], ["10", "2"]], "unordered": true, "xfail": "HAVING with a subquery drops every group"},
+    {"id": "union_order_by_expression", "query": "SELECT i.qty AS q FROM app.Item i UNION ALL SELECT i.qty AS q FROM app.Item i ORDER BY -q LIMIT 3", "rows": [["10"], ["10"], ["10"]]},
+    {"id": "path_compared_with_field", "query": "SELECT COUNT(*) AS n FROM app.Item i WHERE i.next.qty > i.qty", "rows": [["1"]], "xfail": "multi-hop path compared with a field of the same row is always false"}
+  ]
+}

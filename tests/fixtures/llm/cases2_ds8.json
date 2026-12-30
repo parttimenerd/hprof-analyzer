@@ -1,0 +1,238 @@
+[
+ {
+  "query": "SELECT UPPER(toString(g.edge.label)), LENGTH(toString(g.edge.label)), g.edge.count + g.count FROM app.g.Graph g WHERE g.edge IS NOT NULL AND g.count IN (0, 1, 5) ORDER BY g.count DESC",
+  "expected": [
+   [
+    "SHARED-DUP",
+    10,
+    10
+   ],
+   [
+    "鍵と値のテスト",
+    7,
+    1
+   ],
+   [
+    "",
+    0,
+    -1
+   ]
+  ],
+  "ordered": true,
+  "note": "UPPER/LENGTH/arithmetic over multi-hop edge.label and edge.count with unicode, empty, and shared text.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.next.count, toString(g.next.label) FROM app.g.Graph g WHERE g.next IS NOT NULL AND g.next.count < 10 ORDER BY g.next.count DESC",
+  "expected": [
+   [
+    5,
+    "shared-dup"
+   ],
+   [
+    1,
+    "🧬🔗"
+   ],
+   [
+    -1,
+    ""
+   ]
+  ],
+  "ordered": true,
+  "note": "Two scalar fields read off the same walked next object; null next excluded; path-value ordering.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.count, toString(g.next.label) FROM app.g.Graph g WHERE g.next IS NOT NULL AND g.next.count < 10 ORDER BY toString(g.next.label) ASC",
+  "expected": [
+   [
+    1,
+    ""
+   ],
+   [
+    2147483647,
+    "shared-dup"
+   ],
+   [
+    0,
+    "🧬🔗"
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY decoded text from a walked path, including empty and emoji strings.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT toString(g.edge.label), COUNT(*) FROM app.g.Graph g GROUP BY toString(g.edge.label) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "shared-dup",
+    2
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY toString on multi-hop path with HAVING COUNT(*) > 1; self-cycle contributes duplicate group member.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.count, CASE WHEN g.next.next IS NULL THEN \"tail\" WHEN g.edge IS NULL THEN \"no-edge\" WHEN LENGTH(toString(g.edge.label)) = 0 THEN \"empty\" ELSE UPPER(toString(g.edge.label)) END FROM app.g.Graph g ORDER BY g.count ASC",
+  "expected": [
+   [
+    -1,
+    "no-edge"
+   ],
+   [
+    0,
+    "empty"
+   ],
+   [
+    1,
+    "鍵と値のテスト"
+   ],
+   [
+    5,
+    "tail"
+   ],
+   [
+    2147483647,
+    "tail"
+   ]
+  ],
+  "ordered": true,
+  "note": "CASE WHEN over null-checked multi-hop paths, empty text length, and unicode UPPER.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.count, COALESCE(toString(g.edge.label), \"none\") FROM app.g.Graph g ORDER BY g.count ASC",
+  "expected": [
+   [
+    -1,
+    "none"
+   ],
+   [
+    0,
+    ""
+   ],
+   [
+    1,
+    "鍵と値のテスト"
+   ],
+   [
+    5,
+    "shared-dup"
+   ],
+   [
+    2147483647,
+    "shared-dup"
+   ]
+  ],
+  "ordered": true,
+  "note": "COALESCE preserves empty string and only substitutes for a truly null edge path.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.count, toString(g.data) FROM app.g.Graph g WHERE g.count IN (0, 1) ORDER BY g.count",
+  "expected": [
+   [
+    0,
+    "g数据😀"
+   ],
+   [
+    1,
+    "graph"
+   ]
+  ],
+  "ordered": true,
+  "note": "toString on char[] and byte[] array fields with unicode payload.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT toString(g.label.value) FROM app.g.Graph g WHERE g.count IN (0, 5) UNION ALL (SELECT toString(g.label) FROM app.g.Graph g WHERE g.count = 1)",
+  "expected": [
+   [
+    "鍵と値のテスト"
+   ],
+   [
+    "shared-dup"
+   ],
+   [
+    "🧬🔗"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL reaching text via JDK8 String.value char[] in one branch and direct String toString in the other.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.count, toString(g.label) FROM app.g.Graph g WHERE toString(g.label) IN (SELECT toString(l.name) FROM app.g.Leaf l) ORDER BY g.count",
+  "expected": [
+   [
+    0,
+    "鍵と値のテスト"
+   ],
+   [
+    1,
+    "🧬🔗"
+   ]
+  ],
+  "ordered": true,
+  "note": "IN subquery comparing Graph decoded labels against Leaf decoded names through inheritance.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT toString(g.label.value) FROM app.g.Graph g WHERE g.count IN (0, 5) UNION ALL (SELECT toString(b.name.value) FROM INSTANCEOF app.g.Base b WHERE b.version IN (2, 5))",
+  "expected": [
+   [
+    "鍵と値のテスト"
+   ],
+   [
+    "shared-dup"
+   ],
+   [
+    ""
+   ],
+   [
+    "🧬🔗"
+   ]
+  ],
+  "ordered": false,
+  "note": "Unicode, empty, and shared-array JDK8 strings accessed through toString(path.value).",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.count, toString(g.label) FROM app.g.Graph g WHERE g.count < 100 ORDER BY toString(g.label) ASC LIMIT 2 OFFSET 1",
+  "expected": [
+   [
+    5,
+    "shared-dup"
+   ],
+   [
+    0,
+    "鍵と値のテスト"
+   ]
+  ],
+  "ordered": true,
+  "note": "LIMIT/OFFSET after ORDER BY on decoded label text, skipping empty sort position.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.count, g.edge.edge.edge.count, toString(g.edge.edge.edge.label), g.edge.edge.edge.edge.edge.count FROM app.g.Graph g WHERE g.edge.edge.edge IS NOT NULL ORDER BY g.count DESC",
+  "expected": [
+   [
+    2147483647,
+    5,
+    "shared-dup",
+    5
+   ],
+   [
+    5,
+    5,
+    "shared-dup",
+    5
+   ]
+  ],
+  "ordered": true,
+  "note": "Three-hop and five-hop paths through the self-referencing g5 cycle, plus edge convergence from g4.",
+  "dataset": "ds8"
+ }
+]

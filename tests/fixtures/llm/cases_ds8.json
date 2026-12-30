@@ -1,0 +1,135 @@
+[
+ {
+  "query": "SELECT classof(b).@name, toString(b.name), b.version FROM INSTANCEOF app.g.Base b ORDER BY b.version",
+  "expected": [
+   [
+    "app.g.Base",
+    "base",
+    1
+   ],
+   [
+    "app.g.Mid",
+    "",
+    2
+   ],
+   [
+    "app.g.Leaf",
+    "鍵と値のテスト",
+    3
+   ],
+   [
+    "app.g.Leaf",
+    "leaf-two",
+    4
+   ],
+   [
+    "app.g.Leaf",
+    "🧬🔗",
+    5
+   ]
+  ],
+  "ordered": true,
+  "note": "inheritance from base class, runtime class names, empty/CJK/emoji decoded names",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT toString(g.next.label), toString(g.edge.label) FROM app.g.Graph g WHERE g.next IS NOT NULL AND g.edge IS NOT NULL ORDER BY g.count",
+  "expected": [
+   [
+    "🧬🔗",
+    ""
+   ],
+   [
+    "",
+    "鍵と値のテスト"
+   ],
+   [
+    "shared-dup",
+    "shared-dup"
+   ]
+  ],
+  "ordered": true,
+  "note": "multi-hop toString through next/edge with null links filtered and an empty string",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.count, toString(g.label), toString(g.data) FROM app.g.Graph g WHERE g.count >= 0 AND g.count <= 1 ORDER BY g.count",
+  "expected": [
+   [
+    0,
+    "鍵と値のテスト",
+    "g数据😀"
+   ],
+   [
+    1,
+    "🧬🔗",
+    "graph"
+   ]
+  ],
+  "ordered": true,
+  "note": "toString decoding of char[] and byte[] fields including unicode",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT g.count, LENGTH(toString(g.label)), SUBSTR(toString(g.label), 1, 5), SUBSTR(toString(g.label), 444, 5) FROM app.g.Graph g WHERE g.count = 2147483647",
+  "expected": [
+   [
+    2147483647,
+    448,
+    "graph",
+    " end."
+   ]
+  ],
+  "ordered": false,
+  "note": "long string length and boundary substring plus max int count",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT toString(s.value), COUNT(s) FROM java.lang.String s WHERE toString(s.value) = \"shared-dup\" GROUP BY toString(s.value)",
+  "expected": [
+   [
+    "shared-dup",
+    3
+   ]
+  ],
+  "ordered": false,
+  "note": "shared char[] backing arrays via String.value hop and decoded-text grouping",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT ib.value, ib.value * 2 FROM app.num.IntBox ib ORDER BY ib.value",
+  "expected": [
+   [
+    -42,
+    -84
+   ],
+   [
+    42,
+    84
+   ]
+  ],
+  "ordered": true,
+  "note": "field named value, negative/positive int arithmetic, numeric ordering",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT toString(l.name) FROM app.g.Leaf l UNION (SELECT toString(g.label) FROM app.g.Graph g WHERE g.count <= 1)",
+  "expected": [
+   [
+    "鍵と値のテスト"
+   ],
+   [
+    "leaf-two"
+   ],
+   [
+    "🧬🔗"
+   ],
+   [
+    ""
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION distinct across Leaf.name and Graph.label path shapes with duplicate and empty values",
+  "dataset": "ds8"
+ }
+]

@@ -1,0 +1,120 @@
+[
+ {
+  "query": "SELECT l.size, l.elementData.@length FROM app.c.List l WHERE l.elementData IS NOT NULL ORDER BY l.size DESC",
+  "expected": [
+   [
+    "3",
+    "4"
+   ],
+   [
+    "0",
+    "0"
+   ]
+  ],
+  "ordered": true,
+  "note": "Array length on a non-empty reference array and on an empty reference array, with descending ORDER BY.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT i.qty, toString(i.name), toString(i.name.value), toString(i.extra.name) FROM app.c.Item i WHERE i.qty IN (1, 2147483647) ORDER BY toString(i.name)",
+  "expected": [
+   [
+    "2147483647",
+    "",
+    "",
+    "列表测试"
+   ],
+   [
+    "1",
+    "列表测试",
+    "列表测试",
+    ""
+   ]
+  ],
+  "ordered": true,
+  "note": "Multi-hop toString through extra.name, String .value backing-array decoding, empty string, and ORDER BY on decoded text.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT toString(c.key), toString(c.key.value), toString(c.value), toString(c.value.value) FROM app.c.Cell c WHERE c.active = false",
+  "expected": [
+   [
+    "same",
+    "same",
+    "🧺✨",
+    "🧺✨"
+   ]
+  ],
+  "ordered": false,
+  "note": "Fields named key and value, duplicate string text, emoji text, and .value hops through String backing arrays.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT i.qty, i.extra.@length FROM app.c.Item i WHERE i.qty IN (-3, 7) ORDER BY i.qty",
+  "expected": [
+   [
+    "-3",
+    "4"
+   ],
+   [
+    "7",
+    "4"
+   ]
+  ],
+  "ordered": true,
+  "note": "@length on referenced int[] and char[] array fields, including negative qty ordering.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT UPPER(toString(i.name)), LOWER(toString(i.name)), LENGTH(toString(i.name)), SUBSTR(toString(i.name), 2, 2), TRIM(toString(i.name)), REPLACE(toString(i.name), \"列\", \"行\") FROM app.c.Item i WHERE toString(i.name) LIKE \".*列.*\"",
+  "expected": [
+   [
+    "列表测试",
+    "列表测试",
+    "4",
+    "表测",
+    "列表测试",
+    "行表测试"
+   ]
+  ],
+  "ordered": false,
+  "note": "Regex LIKE on decoded Unicode text, case conversion no-op for CJK, 1-based SUBSTR, TRIM, and REPLACE.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT toString(c.key), COUNT(c) FROM app.c.Cell c GROUP BY toString(c.key) HAVING COUNT(c) > 1",
+  "expected": [
+   [
+    "same",
+    "2"
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY and HAVING on decoded text merges two distinct String objects with identical text.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT toString(i.name), i.qty FROM app.c.Item i WHERE i.active = true UNION ALL (SELECT toString(c.key), LENGTH(toString(c.key)) FROM app.c.Cell c)",
+  "expected": [
+   [
+    "列表测试",
+    "1"
+   ],
+   [
+    "🧺✨",
+    "7"
+   ],
+   [
+    "same",
+    "4"
+   ],
+   [
+    "same",
+    "4"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL across different classes and differing path shapes, preserving duplicate decoded-text rows.",
+  "dataset": "ds4"
+ }
+]

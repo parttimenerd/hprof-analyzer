@@ -1,0 +1,213 @@
+[
+ {
+  "query": "SELECT b.id, toString(b.name), classof(b).@name FROM INSTANCEOF app.d.Base b",
+  "expected": [
+   [
+    "1",
+    "日本語の長い文字列テスト",
+    "app.d.Leaf"
+   ],
+   [
+    "2",
+    "repeated",
+    "app.d.Leaf"
+   ],
+   [
+    "3",
+    "",
+    "app.d.Leaf"
+   ],
+   [
+    "4",
+    "🎯🔥",
+    "app.d.Leaf"
+   ],
+   [
+    "5",
+    "repeated",
+    "app.d.Leaf"
+   ],
+   [
+    "10",
+    "base-ten",
+    "app.d.Base"
+   ],
+   [
+    "11",
+    "repeated",
+    "app.d.Mid"
+   ]
+  ],
+  "ordered": false,
+  "note": "Inheritance query over Base must include Base, Mid, and Leaf instances, with classof names and decoded string fields.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT l.id, toString(l.next.prev.name) FROM app.d.Leaf l WHERE l.next IS NOT NULL",
+  "expected": [
+   [
+    "1",
+    "日本語の長い文字列テスト"
+   ],
+   [
+    "2",
+    "repeated"
+   ],
+   [
+    "3",
+    ""
+   ],
+   [
+    "4",
+    "🎯🔥"
+   ]
+  ],
+  "ordered": false,
+  "note": "Multi-hop toString through cyclic next/prev links, including shared, empty, and emoji strings.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT l.id, toString(l.payload) FROM app.d.Leaf l WHERE l.id IN (1, 2)",
+  "expected": [
+   [
+    "1",
+    "文字😀"
+   ],
+   [
+    "2",
+    "abcdef"
+   ]
+  ],
+  "ordered": false,
+  "note": "Direct toString decoding of char[] and byte[] array payloads.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT l.id, l.prev FROM app.d.Leaf l WHERE l.prev IS NULL UNION ALL (SELECT l.id, l.next FROM app.d.Leaf l WHERE l.next IS NULL)",
+  "expected": [
+   [
+    "1",
+    "null"
+   ],
+   [
+    "5",
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "note": "Null reference endpoints must display as the text null across a UNION ALL with parenthesised second branch.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT toString(b.name) AS nm, COUNT(b) AS cnt FROM INSTANCEOF app.d.Base b GROUP BY toString(b.name) ORDER BY toString(b.name)",
+  "expected": [
+   [
+    "",
+    "1"
+   ],
+   [
+    "base-ten",
+    "1"
+   ],
+   [
+    "repeated",
+    "3"
+   ],
+   [
+    "日本語の長い文字列テスト",
+    "1"
+   ],
+   [
+    "🎯🔥",
+    "1"
+   ]
+  ],
+  "ordered": true,
+  "note": "GROUP BY and ORDER BY on decoded text across inherited classes, merging shared and duplicate 'repeated' strings and sorting Unicode values.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT b.id, toString(b.name) FROM INSTANCEOF app.d.Base b WHERE toString(b.name) LIKE \".*e.*\"",
+  "expected": [
+   [
+    "2",
+    "repeated"
+   ],
+   [
+    "5",
+    "repeated"
+   ],
+   [
+    "10",
+    "base-ten"
+   ],
+   [
+    "11",
+    "repeated"
+   ]
+  ],
+  "ordered": false,
+  "note": "Anchored regex LIKE against decoded shared/duplicate strings while excluding Unicode strings without ASCII e.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT x.value, x.value - 10, x.value * x.value FROM app.d.Box x WHERE x.value IN (-3, 7)",
+  "expected": [
+   [
+    "7",
+    "-3",
+    "49"
+   ],
+   [
+    "-3",
+    "-13",
+    "9"
+   ]
+  ],
+  "ordered": false,
+  "note": "Field named value with negative literals, IN, and arithmetic on int fields.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT COUNT(s) FROM java.lang.String s WHERE toString(s) = \"repeated\"",
+  "expected": [
+   [
+    "3"
+   ]
+  ],
+  "ordered": false,
+  "note": "Counts String objects by decoded text; sShare shares its backing array with sDup1 but remains a distinct String object, alongside sDup2.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT COUNT(s) FROM java.lang.String s WHERE LENGTH(toString(s)) > 100",
+  "expected": [
+   [
+    "1"
+   ]
+  ],
+  "ordered": false,
+  "note": "Exercises LENGTH on the very long reachable String without emitting its full text.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT b.id, toString(b.name) FROM INSTANCEOF app.d.Base b WHERE b.id >= 10 UNION ALL (SELECT x.value, x.value + 100 FROM app.d.Box x WHERE x.value = -3)",
+  "expected": [
+   [
+    "10",
+    "base-ten"
+   ],
+   [
+    "11",
+    "repeated"
+   ],
+   [
+    "-3",
+    "97"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL over different classes with differing field paths and mixed string/int output columns.",
+  "dataset": "ds5"
+ }
+]

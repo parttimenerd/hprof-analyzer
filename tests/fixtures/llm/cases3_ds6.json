@@ -1,0 +1,144 @@
+[
+ {
+  "query": "SELECT t.k, ROW_NUMBER() OVER (ORDER BY t.k) AS rn, RANK() OVER (ORDER BY LENGTH(t.k) DESC) AS rnk, LAG(t.k, 1, \"NONE\") OVER (ORDER BY t.k) AS prev FROM (SELECT DISTINCT toString(e.key) AS k FROM app.m.Entry e) t ORDER BY t.k;",
+  "expected": [
+   [
+    "one",
+    1,
+    2,
+    "NONE"
+   ],
+   [
+    "two",
+    2,
+    2,
+    "one"
+   ],
+   [
+    "ключ-钥匙-🔑",
+    3,
+    1,
+    "two"
+   ]
+  ],
+  "ordered": true,
+  "note": "Window functions over DISTINCT decoded strings, RANK tie on equal lengths, LAG default value, UTF-16 string ordering.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT e.hash AS h, COUNT(*) AS row_cnt, COUNT(DISTINCT toString(e.key)) AS distinct_keys, COUNT(*) FILTER (WHERE e.next IS NOT NULL) AS has_next, COUNT(DISTINCT toString(e.next.key)) AS distinct_next FROM app.m.Entry e GROUP BY e.hash ORDER BY e.hash;",
+  "expected": [
+   [
+    1,
+    3,
+    1,
+    3,
+    3
+   ],
+   [
+    2,
+    1,
+    1,
+    1,
+    1
+   ],
+   [
+    3,
+    2,
+    1,
+    1,
+    1
+   ]
+  ],
+  "ordered": true,
+  "note": "COUNT(DISTINCT toString(path)) and filtered COUNT(*) over next.key with a null next reference in the hash=3 group.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT toString(e.key) AS k, e.hash AS h, toString(e.next.key) AS nk FROM app.m.Entry e WHERE toString(e.key) BETWEEN \"a\" AND \"z\" AND toString(e.key) NOT IN (\"two\") AND e.next.key IS NOT NULL ORDER BY h, k, nk;",
+  "expected": [
+   [
+    "one",
+    1,
+    "one"
+   ],
+   [
+    "one",
+    1,
+    "two"
+   ],
+   [
+    "one",
+    1,
+    "ключ-钥匙-🔑"
+   ]
+  ],
+  "ordered": true,
+  "note": "String BETWEEN and NOT IN with decoded paths, chained next.key decode, Unicode exclusion by range, duplicate rows retained.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT classof(x).@name AS cls, COUNT(*) AS cnt, COUNT(*) FILTER (WHERE x INSTANCEOF app.m.Entry) AS entries FROM \"app.m.(Entry|Sub)\" x GROUP BY classof(x).@name ORDER BY cnt DESC, cls;",
+  "expected": [
+   [
+    "app.m.Entry",
+    6,
+    6
+   ],
+   [
+    "app.m.Sub",
+    2,
+    0
+   ]
+  ],
+  "ordered": true,
+  "note": "Regex FROM over multiple classes, classof grouping, and FILTER using INSTANCEOF on the union of Entry and Sub objects.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT s.score AS sc, COALESCE(NULLIF(SUBSTR(TRIM(toString(s.name)), 1, 4), \"\"), \"<empty>\") AS label, NULLIF(s.score, 0) AS nz FROM app.m.Sub s ORDER BY sc;",
+  "expected": [
+   [
+    0,
+    "<empty>",
+    "null"
+   ],
+   [
+    12,
+    "hash",
+    12
+   ]
+  ],
+  "ordered": true,
+  "note": "NULLIF converts empty decoded string and zero score to SQL NULL; COALESCE fallback, TRIM/SUBSTR on long string, null displayed as text.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT toString(e.key) AS k, e.hash AS h FROM app.m.Entry e WHERE EXISTS (SELECT m.size FROM app.m.MiniMap m WHERE m.table IS NOT NULL AND m.size > 5) AND NOT EXISTS (SELECT b.value FROM app.num.LongBox b WHERE b.value = 999) AND e.hash IN (1, 3) ORDER BY h DESC, k;",
+  "expected": [
+   [
+    "two",
+    3
+   ],
+   [
+    "two",
+    3
+   ],
+   [
+    "one",
+    1
+   ],
+   [
+    "one",
+    1
+   ],
+   [
+    "one",
+    1
+   ]
+  ],
+  "ordered": true,
+  "note": "Uncorrelated EXISTS and NOT EXISTS subqueries combined with IN, duplicate decoded rows and descending hash ordering.",
+  "dataset": "ds6"
+ }
+]

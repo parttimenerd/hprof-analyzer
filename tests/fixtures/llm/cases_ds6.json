@@ -1,0 +1,156 @@
+[
+ {
+  "query": "SELECT toString(e.next.next.key) FROM app.m.Entry e WHERE toString(e.key) = \"one\"",
+  "expected": [
+   [
+    "ключ-钥匙-🔑"
+   ],
+   [
+    "one"
+   ],
+   [
+    "two"
+   ]
+  ],
+  "ordered": false,
+  "note": "Multi-hop toString over next links; matches three distinct entries whose decoded key is 'one', including shared-array, duplicate, and unicode values downstream.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT toString(e.key), e.next FROM app.m.Entry e WHERE e.next IS NULL",
+  "expected": [
+   [
+    "two",
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "note": "Null reference link: e6 has key text 'two' and next=null, which must render as the text null.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT s.active, toString(s.name.value), LENGTH(toString(s.name)) FROM app.m.Sub s WHERE s.active = false",
+  "expected": [
+   [
+    false,
+    "",
+    0
+   ]
+  ],
+  "ordered": false,
+  "note": "Inherited field named name, boolean false display, empty string, .value backing-array toString, and LENGTH of empty string.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT LENGTH(toString(s.name)), SUBSTR(toString(s.name), 1, 4), SUBSTR(toString(s.name), LENGTH(toString(s.name)) - 3, 4) FROM app.m.Sub s WHERE s.score = 12",
+  "expected": [
+   [
+    358,
+    "hash",
+    "end."
+   ]
+  ],
+  "ordered": false,
+  "note": "Long string from sLong referenced by inherited Sub.name; stresses LENGTH, 1-based SUBSTR, arithmetic in SUBSTR start, and exact long-string length.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT toString(e.key.value), e.key.value.@length FROM app.m.Entry e WHERE toString(e.key) = \"one\"",
+  "expected": [
+   [
+    "one",
+    3
+   ],
+   [
+    "one",
+    3
+   ],
+   [
+    "one",
+    3
+   ]
+  ],
+  "ordered": false,
+  "note": "Shared/duplicate string backing arrays: sKey1 and sShared share a char[] while sKey1Dup has another; all decode to 'one' with backing-array length 3.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT toString(e.key), COUNT(*) FROM app.m.Entry e GROUP BY toString(e.key) HAVING COUNT(*) > 1 ORDER BY toString(e.key)",
+  "expected": [
+   [
+    "one",
+    3
+   ],
+   [
+    "two",
+    2
+   ]
+  ],
+  "ordered": true,
+  "note": "GROUP BY and ORDER BY on decoded string text with HAVING; excludes singleton unicode key and orders 'one' before 'two'.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT classof(b).@name, toString(b.name) FROM INSTANCEOF app.m.Base b WHERE LENGTH(toString(b.name)) < 5",
+  "expected": [
+   [
+    "app.m.Base",
+    "base"
+   ],
+   [
+    "app.m.Sub",
+    ""
+   ]
+  ],
+  "ordered": false,
+  "note": "FROM a base class must include Sub instances; tests classof names, inherited name field, empty string, and excludes the long Sub name.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT toString(e.key) FROM app.m.Entry e WHERE e.hash = 2 UNION (SELECT toString(s.name) FROM app.m.Sub s WHERE s.active = false)",
+  "expected": [
+   [
+    "ключ-钥匙-🔑"
+   ],
+   [
+    ""
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION across Entry and Sub with different path shapes; combines unicode Entry.key text and empty inherited Sub.name text.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT b.value FROM app.num.IntBox b UNION ALL (SELECT l.value FROM app.num.LongBox l)",
+  "expected": [
+   [
+    100
+   ],
+   [
+    -1
+   ],
+   [
+    5000000000
+   ],
+   [
+    0
+   ]
+  ],
+  "ordered": false,
+  "note": "Union across different boxed numeric classes with the same field named value; tests negative int, zero long, and plain untruncated long display.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT m.size, m.threshold, m.table.@length FROM app.m.MiniMap m WHERE m.table IS NOT NULL",
+  "expected": [
+   [
+    6,
+    8,
+    6
+   ]
+  ],
+  "ordered": false,
+  "note": "Array length via a reference field, MiniMap int fields, and exclusion of the null-table map.",
+  "dataset": "ds6"
+ }
+]

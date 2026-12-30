@@ -1,0 +1,48 @@
+[
+ {
+  "query": "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE e.value IS NOT NULL) AS withValue, COUNT(DISTINCT toString(e.key)) AS distinctText, COUNT(DISTINCT e.key) AS distinctRefs FROM app.k.Entry e;",
+  "expected": [
+   [
+    4,
+    3,
+    2,
+    4
+   ]
+  ],
+  "ordered": false,
+  "note": "Filtered COUNT(*) plus distinction between distinct decoded String contents and distinct String object references sharing arrays/content.",
+  "dataset": "ds9"
+ },
+ {
+  "query": "(SELECT e.value.value AS v FROM app.k.Entry e WHERE e.value IS NOT NULL AND classof(e.value).@name IN (\"app.num.IntBox\", \"app.num.LongBox\")) UNION (SELECT l.size AS v FROM app.k.List l) ORDER BY v ASC;",
+  "expected": [
+   [
+    0
+   ],
+   [
+    2
+   ],
+   [
+    5
+   ],
+   [
+    8000000000
+   ]
+  ],
+  "ordered": true,
+  "note": "UNION of branches with different path depths (e.value.value vs l.size), classof filtering, duplicate 5 deduplicated, numeric ordering.",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT DISTINCT toString(e.key) AS k, COALESCE(v.tag, \"UNMATCHED\") AS tag FROM app.k.Entry e LEFT JOIN (VALUES (\"key-one\", \"A\"), (\"key-one\", \"A\"), (\"key-two\", \"X\")) AS v(s, tag) ON toString(e.key) = v.s ORDER BY k ASC, tag ASC LIMIT 1 OFFSET 1;",
+  "expected": [
+   [
+    "键值对",
+    "UNMATCHED"
+   ]
+  ],
+  "ordered": true,
+  "note": "LEFT JOIN to duplicated inline VALUES on decoded text: fan-out/null extension, DISTINCT, COALESCE, ordered LIMIT/OFFSET selecting the unmatched row.",
+  "dataset": "ds9"
+ }
+]

@@ -157,6 +157,49 @@ pub fn query_table_args(hprof: &str, extra: &[&str], oql: &str) -> Table {
     t
 }
 
+/// [`query_table_error`] with extra CLI args (e.g. `["--string-values-cap", "1"]`).
+pub fn query_table_args_soft(hprof: &str, extra: &[&str], oql: &str) -> Table {
+    parse_table(hprof, extra, oql)
+}
+
+/// What running one query did.
+pub enum Outcome {
+    /// Ran; the table may still carry an inline `error`.
+    Table(Table),
+    /// Rejected cleanly: non-zero exit with an ordinary error message (parse / plan
+    /// error). Not a crash.
+    Rejected(String),
+    /// The process panicked ("internal error" / "This is a bug in hprof-analyzer").
+    Crash(String),
+}
+
+/// Run a query without panicking on a clean rejection, so callers can tell
+/// "unsupported / bad query" (reported, not fatal) from a real crash.
+pub fn query_outcome(hprof: &str, extra: &[&str], oql: &str) -> Outcome {
+    let out = Command::new(env!("CARGO_BIN_EXE_hprof-analyzer"))
+        .arg("query")
+        .arg(hprof)
+        .args(extra)
+        .args(["--query", oql, "--format", "json"])
+        .output()
+        .expect("failed to spawn hprof-analyzer");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    if stderr.contains("internal error") || stderr.contains("This is a bug in hprof-analyzer") {
+        return Outcome::Crash(stderr.lines().take(3).collect::<Vec<_>>().join(" | "));
+    }
+    if !out.status.success() {
+        return Outcome::Rejected(
+            stderr
+                .lines()
+                .map(|l| l.trim())
+                .find(|l| l.starts_with("error"))
+                .unwrap_or(stderr.lines().next().unwrap_or("non-zero exit"))
+                .to_string(),
+        );
+    }
+    Outcome::Table(table_from_output(&out, oql))
+}
+
 /// Run an OQL query that is expected to soft-error (exit 0 with an inline
 /// `error` field), and return the parsed [`Table`] with [`Table::error`]
 /// populated and any partial `columns`/`rows` intact. Unlike [`query_table`],
@@ -176,6 +219,22 @@ fn parse_table(hprof: &str, extra: &[&str], oql: &str) -> Table {
         .args(["--query", oql, "--format", "json"])
         .output()
         .expect("failed to spawn hprof-analyzer");
+    table_from_output(&out, oql)
+}
+
+/// Parse the JSON of an already-run `query --format json` process.
+fn table_from_output(out: &std::process::Output, oql: &str) -> Table {
+    table_from_output_at(out, oql, 0, 1)
+}
+
+/// [`table_from_output`] for a run with several `--query` flags: parse result
+/// number `idx` out of the `expected_len` results.
+pub fn table_from_output_at(
+    out: &std::process::Output,
+    oql: &str,
+    idx: usize,
+    expected_len: usize,
+) -> Table {
     assert!(
         out.status.success(),
         "query failed ({oql}): {}",
@@ -187,8 +246,12 @@ fn parse_table(hprof: &str, extra: &[&str], oql: &str) -> Table {
     let results = json
         .as_array()
         .unwrap_or_else(|| panic!("expected JSON array of results ({oql}):\n{stdout}"));
-    assert_eq!(results.len(), 1, "expected exactly one result ({oql})");
-    let r = &results[0];
+    assert_eq!(
+        results.len(),
+        expected_len,
+        "expected {expected_len} result(s) ({oql})"
+    );
+    let r = &results[idx];
     let columns: Vec<String> = r["columns"]
         .as_array()
         .map(|a| {

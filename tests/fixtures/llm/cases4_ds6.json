@@ -1,0 +1,47 @@
+[
+ {
+  "query": "SELECT toString(e.key) FROM app.m.Entry e LIMIT 0;",
+  "expected": [],
+  "ordered": false,
+  "expect_error": false,
+  "note": "LIMIT 0 returns no rows while keeping a valid projection.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT toString(e.key) FROM app.m.Entry e ORDER BY e.hash LIMIT 3 OFFSET 10;",
+  "expected": [],
+  "ordered": false,
+  "expect_error": false,
+  "note": "OFFSET past the six Entry rows returns an empty result without error.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "sElEcT   toString(e.key)\nFrOm app.m.Entry e\nWhErE toString(e.key) = \"ключ-钥匙-🔑\";",
+  "expected": [
+   [
+    "ключ-钥匙-🔑"
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Unicode and emoji WHERE literal with mixed-case keywords, odd spacing, and newlines.",
+  "dataset": "ds6"
+ },
+ {
+  "query": "SELECT toString(e.key), e.next.hash FROM app.m.Entry e WHERE e.hash = 3;",
+  "expected": [
+   [
+    "two",
+    3
+   ],
+   [
+    "two",
+    null
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Nested path e.next.hash through e6.next == null yields null in SELECT.",
+  "dataset": "ds6"
+ }
+]

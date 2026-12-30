@@ -1,0 +1,882 @@
+{
+ "name": "items_key_resolution",
+ "spec": {
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.Item",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "qty",
+      "int"
+     ],
+     [
+      "price",
+      "long"
+     ],
+     [
+      "next",
+      "ref"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "s1",
+    "string": "alpha"
+   },
+   {
+    "id": "s2",
+    "string": "ALPHA"
+   },
+   {
+    "id": "s3",
+    "string": "beta"
+   },
+   {
+    "id": "i1",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s1"
+     },
+     "qty": 10,
+     "price": 100,
+     "next": "i2"
+    }
+   },
+   {
+    "id": "i2",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s2"
+     },
+     "qty": 10,
+     "price": -50,
+     "next": "i3"
+    }
+   },
+   {
+    "id": "i3",
+    "class": "app.Item",
+    "fields": {
+     "name": {
+      "ref": "s3"
+     },
+     "qty": 5,
+     "price": 0,
+     "next": null
+    }
+   },
+   {
+    "id": "i4",
+    "class": "app.Item",
+    "fields": {
+     "name": null,
+     "qty": -3,
+     "price": 7,
+     "next": "i1"
+    }
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "win_row_number_desc_key_not_selected",
+   "query": "SELECT i.qty, ROW_NUMBER() OVER (ORDER BY i.price DESC) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "10",
+     "4"
+    ],
+    [
+     "5",
+     "3"
+    ],
+    [
+     "-3",
+     "2"
+    ],
+    [
+     "10",
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "win_rank_partition_plain_fields",
+   "query": "SELECT i.price, RANK() OVER (PARTITION BY i.qty ORDER BY i.price) AS r FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "1"
+    ],
+    [
+     "0",
+     "1"
+    ],
+    [
+     "7",
+     "1"
+    ],
+    [
+     "100",
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "win_rank_ties",
+   "query": "SELECT i.price, RANK() OVER (ORDER BY i.qty) AS r FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "3"
+    ],
+    [
+     "0",
+     "2"
+    ],
+    [
+     "7",
+     "1"
+    ],
+    [
+     "100",
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "win_dense_rank_ties",
+   "query": "SELECT i.price, DENSE_RANK() OVER (ORDER BY i.qty) AS d FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "3"
+    ],
+    [
+     "0",
+     "2"
+    ],
+    [
+     "7",
+     "1"
+    ],
+    [
+     "100",
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "win_rank_object_id_key",
+   "query": "SELECT @usedHeapSize AS u, RANK() OVER (ORDER BY @objectId DESC) AS r FROM app.Item i",
+   "rows": [
+    [
+     "48",
+     "1"
+    ],
+    [
+     "48",
+     "2"
+    ],
+    [
+     "48",
+     "3"
+    ],
+    [
+     "48",
+     "4"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "win_lag_default",
+   "query": "SELECT i.price, LAG(i.price, 1, 99) OVER (ORDER BY i.price) AS p FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "99"
+    ],
+    [
+     "0",
+     "-50"
+    ],
+    [
+     "7",
+     "0"
+    ],
+    [
+     "100",
+     "7"
+    ]
+   ]
+  },
+  {
+   "id": "win_lead_other_column",
+   "query": "SELECT i.price, LEAD(i.qty) OVER (ORDER BY i.price) AS nx FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "5"
+    ],
+    [
+     "0",
+     "-3"
+    ],
+    [
+     "7",
+     "10"
+    ],
+    [
+     "100",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "win_after_limit_asc",
+   "query": "SELECT i.price, ROW_NUMBER() OVER (ORDER BY i.price DESC) AS rn FROM app.Item i ORDER BY i.price LIMIT 2",
+   "rows": [
+    [
+     "-50",
+     "4"
+    ],
+    [
+     "0",
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "win_after_limit_selected_key",
+   "query": "SELECT i.price, ROW_NUMBER() OVER (ORDER BY i.price DESC) AS rn FROM app.Item i ORDER BY i.price DESC LIMIT 2",
+   "rows": [
+    [
+     "100",
+     "1"
+    ],
+    [
+     "7",
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "win_expression_key",
+   "query": "SELECT i.qty, ROW_NUMBER() OVER (ORDER BY i.price + i.qty) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "10",
+     "1"
+    ],
+    [
+     "5",
+     "3"
+    ],
+    [
+     "-3",
+     "2"
+    ],
+    [
+     "10",
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "win_alias_qualified_column",
+   "query": "SELECT i.qty AS q, ROW_NUMBER() OVER (ORDER BY i.price) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "10",
+     "1"
+    ],
+    [
+     "5",
+     "2"
+    ],
+    [
+     "-3",
+     "3"
+    ],
+    [
+     "10",
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "win_key_collides_with_alias",
+   "query": "SELECT i.price AS qty, ROW_NUMBER() OVER (ORDER BY i.qty, i.price) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "3"
+    ],
+    [
+     "0",
+     "2"
+    ],
+    [
+     "7",
+     "1"
+    ],
+    [
+     "100",
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "win_in_subquery_object_id",
+   "query": "SELECT COUNT(DISTINCT t.r) AS n FROM (SELECT RANK() OVER (ORDER BY @objectId DESC) AS r FROM app.Item i) t",
+   "rows": [
+    [
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_qualified_field_vs_alias_desc",
+   "query": "SELECT i.price AS qty FROM app.Item i ORDER BY i.qty DESC, i.price",
+   "rows": [
+    [
+     "-50"
+    ],
+    [
+     "100"
+    ],
+    [
+     "0"
+    ],
+    [
+     "7"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_bare_alias_still_alias",
+   "query": "SELECT i.price AS qty FROM app.Item i ORDER BY qty",
+   "rows": [
+    [
+     "-50"
+    ],
+    [
+     "0"
+    ],
+    [
+     "7"
+    ],
+    [
+     "100"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_position",
+   "query": "SELECT i.qty AS q, i.price AS p FROM app.Item i ORDER BY 2 DESC",
+   "rows": [
+    [
+     "10",
+     "100"
+    ],
+    [
+     "-3",
+     "7"
+    ],
+    [
+     "5",
+     "0"
+    ],
+    [
+     "10",
+     "-50"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_position_unaliased",
+   "query": "SELECT i.price, i.qty FROM app.Item i ORDER BY 2, 1",
+   "rows": [
+    [
+     "7",
+     "-3"
+    ],
+    [
+     "0",
+     "5"
+    ],
+    [
+     "-50",
+     "10"
+    ],
+    [
+     "100",
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "union_order_by_position_desc",
+   "query": "SELECT i.qty AS q FROM app.Item i UNION ALL SELECT i.price AS q FROM app.Item i ORDER BY 1 DESC",
+   "rows": [
+    [
+     "100"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "7"
+    ],
+    [
+     "5"
+    ],
+    [
+     "0"
+    ],
+    [
+     "-3"
+    ],
+    [
+     "-50"
+    ]
+   ]
+  },
+  {
+   "id": "union_order_by_expression_limit",
+   "query": "SELECT i.qty AS q FROM app.Item i UNION ALL SELECT i.price AS q FROM app.Item i ORDER BY -q LIMIT 3",
+   "rows": [
+    [
+     "100"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "union_branch_local_order_not_global",
+   "query": "(SELECT i.qty AS q FROM app.Item i ORDER BY q DESC LIMIT 1) UNION ALL (SELECT i.price AS q FROM app.Item i ORDER BY q DESC LIMIT 1)",
+   "rows": [
+    [
+     "10"
+    ],
+    [
+     "100"
+    ]
+   ]
+  },
+  {
+   "id": "union_branch_local_plus_global_order",
+   "query": "(SELECT i.qty AS q FROM app.Item i ORDER BY q DESC LIMIT 1) UNION ALL (SELECT i.price AS q FROM app.Item i ORDER BY q LIMIT 1) ORDER BY q",
+   "rows": [
+    [
+     "-50"
+    ],
+    [
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "join_alias_collision_plus_order",
+   "query": "SELECT i.qty AS qty, v.tag FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(k,tag) ON i.qty = v.k ORDER BY i.price",
+   "rows": [
+    [
+     "10",
+     "ten"
+    ],
+    [
+     "5",
+     "five"
+    ],
+    [
+     "10",
+     "ten"
+    ]
+   ]
+  },
+  {
+   "id": "join_values_count",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(k,tag) ON i.qty = v.k",
+   "rows": [
+    [
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "join_values_group_by_count",
+   "query": "SELECT v.tag, COUNT(*) AS n FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(k,tag) ON i.qty = v.k GROUP BY v.tag",
+   "rows": [
+    [
+     "ten",
+     "2"
+    ],
+    [
+     "five",
+     "1"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "join_values_group_by_sum",
+   "query": "SELECT v.tag, SUM(i.price) AS s FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(k,tag) ON i.qty = v.k GROUP BY v.tag",
+   "rows": [
+    [
+     "ten",
+     "50"
+    ],
+    [
+     "five",
+     "0"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "join_values_cross_source_or",
+   "query": "SELECT i.price, v.tag FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(k,tag) ON i.qty = v.k WHERE i.price > 50 OR v.tag = \"five\"",
+   "rows": [
+    [
+     "100",
+     "ten"
+    ],
+    [
+     "0",
+     "five"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "join_values_and_filter_both_sides",
+   "query": "SELECT i.price, v.tag FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(k,tag) ON i.qty = v.k WHERE i.price < 50 AND v.tag = \"ten\"",
+   "rows": [
+    [
+     "-50",
+     "ten"
+    ]
+   ]
+  },
+  {
+   "id": "join_values_instanceof",
+   "query": "SELECT i.qty, v.tag FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(k,tag) ON i.qty = v.k WHERE i INSTANCEOF app.Item",
+   "rows": [
+    [
+     "10",
+     "ten"
+    ],
+    [
+     "10",
+     "ten"
+    ],
+    [
+     "5",
+     "five"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "join_values_column_collision_select_alias",
+   "query": "SELECT i.qty AS q, v.qty AS vq FROM app.Item i JOIN (VALUES (10,\"ten\"),(5,\"five\")) AS v(qty,tag) ON i.qty = v.qty",
+   "rows": [
+    [
+     "10",
+     "10"
+    ],
+    [
+     "10",
+     "10"
+    ],
+    [
+     "5",
+     "5"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "agg_wrapped_group_by",
+   "query": "SELECT i.qty, CAST(COUNT(*) AS FLOAT) AS c FROM app.Item i GROUP BY i.qty",
+   "rows": [
+    [
+     "-3",
+     "1"
+    ],
+    [
+     "5",
+     "1"
+    ],
+    [
+     "10",
+     "2"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "agg_wrapped_sum_and_count",
+   "query": "SELECT CAST(SUM(i.qty) AS FLOAT) AS s, COUNT(*) AS n FROM app.Item i",
+   "rows": [
+    [
+     "22",
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "agg_wrapped_max",
+   "query": "SELECT CAST(MAX(i.price) AS FLOAT) AS m FROM app.Item i",
+   "rows": [
+    [
+     "100"
+    ]
+   ]
+  },
+  {
+   "id": "agg_wrapped_order_by_alias",
+   "query": "SELECT i.qty, CAST(COUNT(*) AS FLOAT) AS c FROM app.Item i GROUP BY i.qty ORDER BY c DESC, i.qty",
+   "rows": [
+    [
+     "10",
+     "2"
+    ],
+    [
+     "-3",
+     "1"
+    ],
+    [
+     "5",
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "agg_wrapped_having",
+   "query": "SELECT i.qty, CAST(COUNT(*) AS FLOAT) AS c FROM app.Item i GROUP BY i.qty HAVING COUNT(*) > 1",
+   "rows": [
+    [
+     "10",
+     "2"
+    ]
+   ]
+  },
+  {
+   "id": "retained_column_keeps_fields_and_window",
+   "query": "SELECT i.qty, @retainedHeapSize AS r, ROW_NUMBER() OVER (ORDER BY i.price DESC) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "10",
+     "*",
+     "4"
+    ],
+    [
+     "5",
+     "*",
+     "3"
+    ],
+    [
+     "-3",
+     "*",
+     "2"
+    ],
+    [
+     "10",
+     "*",
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "window_key_is_retained_size_then_field",
+   "query": "SELECT i.price, ROW_NUMBER() OVER (ORDER BY @retainedHeapSize DESC, i.price) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "1"
+    ],
+    [
+     "0",
+     "2"
+    ],
+    [
+     "7",
+     "3"
+    ],
+    [
+     "100",
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "window_in_cte",
+   "query": "WITH t AS (SELECT i.qty AS q, ROW_NUMBER() OVER (ORDER BY i.price DESC) AS rn FROM app.Item i) SELECT t.q, t.rn FROM t ORDER BY t.rn",
+   "rows": [
+    [
+     "10",
+     "1"
+    ],
+    [
+     "-3",
+     "2"
+    ],
+    [
+     "5",
+     "3"
+    ],
+    [
+     "10",
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "window_in_from_subquery",
+   "query": "SELECT t.q, t.rn FROM (SELECT i.qty AS q, ROW_NUMBER() OVER (ORDER BY i.price DESC) AS rn FROM app.Item i) t ORDER BY t.rn",
+   "rows": [
+    [
+     "10",
+     "1"
+    ],
+    [
+     "-3",
+     "2"
+    ],
+    [
+     "5",
+     "3"
+    ],
+    [
+     "10",
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "window_to_string_key",
+   "query": "SELECT i.price, ROW_NUMBER() OVER (ORDER BY toString(i.name)) AS rn FROM app.Item i ORDER BY i.price",
+   "rows": [
+    [
+     "-50",
+     "2"
+    ],
+    [
+     "0",
+     "4"
+    ],
+    [
+     "7",
+     "1"
+    ],
+    [
+     "100",
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "window_in_union_branches",
+   "query": "SELECT i.qty, ROW_NUMBER() OVER (ORDER BY i.price) AS rn FROM app.Item i UNION ALL SELECT i.qty, ROW_NUMBER() OVER (ORDER BY i.price DESC) AS rn FROM app.Item i",
+   "rows": [
+    [
+     "10",
+     "4"
+    ],
+    [
+     "10",
+     "1"
+    ],
+    [
+     "5",
+     "2"
+    ],
+    [
+     "-3",
+     "3"
+    ],
+    [
+     "10",
+     "1"
+    ],
+    [
+     "10",
+     "4"
+    ],
+    [
+     "5",
+     "3"
+    ],
+    [
+     "-3",
+     "2"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "window_ordered_by_window_alias",
+   "query": "SELECT i.price, ROW_NUMBER() OVER (ORDER BY i.price DESC) AS rn FROM app.Item i ORDER BY rn",
+   "rows": [
+    [
+     "100",
+     "1"
+    ],
+    [
+     "7",
+     "2"
+    ],
+    [
+     "0",
+     "3"
+    ],
+    [
+     "-50",
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "count_star_from_aggregate_subquery",
+   "query": "SELECT CAST(t.n AS FLOAT) AS f FROM (SELECT COUNT(*) AS n FROM app.Item i) t",
+   "rows": [
+    [
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "values_group_by_without_aggregate",
+   "query": "SELECT v.tag FROM (VALUES (1,\"a\"),(2,\"a\"),(3,\"b\")) AS v(k,tag) GROUP BY v.tag",
+   "rows": [
+    [
+     "a"
+    ],
+    [
+     "b"
+    ]
+   ],
+   "unordered": true
+  }
+ ]
+}

@@ -1,0 +1,14 @@
+[
+ {
+  "query": "SELECT toString(c.key), COUNT(*) FROM app.c.Cell c GROUP BY toString(c.key) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "same",
+    2
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY decoded path text with HAVING count filter over distinct String objects sharing content",
+  "dataset": "ds4"
+ }
+]

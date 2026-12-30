@@ -1,0 +1,101 @@
+[
+ {
+  "query": "SELECT toString(b.name) FROM INSTANCEOF app.e.Base b WHERE b.name IS NOT NULL",
+  "expected": [
+   [
+    "he said \"hi\", {x=1}\\path"
+   ],
+   [
+    "mid"
+   ],
+   [
+    "null"
+   ],
+   [
+    "line1\nline2\tend"
+   ],
+   [
+    "{}[](),;"
+   ]
+  ],
+  "ordered": false,
+  "note": "Inheritance FROM app.e.Base includes Mid/Leaf rows; leaf4's null name is excluded; String refs decode quotes, backslash, braces, and multiline text.",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT toString(h.value.next.name.value) FROM app.e.Holder h WHERE h.size = 4",
+  "expected": [
+   [
+    "line1\nline2\tend"
+   ]
+  ],
+  "ordered": false,
+  "note": "Multi-hop path Holder.value -> Leaf.next -> Leaf.name -> String.value backing char[] decoded by toString.",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT toString(l.text) FROM app.e.Leaf l WHERE l.value IN (2, 3)",
+  "expected": [
+   [
+    "he said \"hi\", {x=1}\\path"
+   ],
+   [
+    ""
+   ]
+  ],
+  "ordered": false,
+  "note": "Quoted/backslash/brace string and empty string selected via integer IN predicate.",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT toString(h.key), COUNT(*) FROM app.e.Holder h GROUP BY toString(h.key) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "dup",
+    "2"
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY and HAVING over decoded text groups distinct String objects sDup1 and sDup2 as one dup group of size 2.",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT toString(b.name) FROM app.e.Leaf b WHERE b.name IS NOT NULL ORDER BY toString(b.name)",
+  "expected": [
+   [
+    "line1\nline2\tend"
+   ],
+   [
+    "null"
+   ],
+   [
+    "{}[](),;"
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY decoded text with multiline, literal null string, and punctuation-leading string; null field excluded.",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT toString(h.key) FROM app.e.Holder h WHERE h.size = 4 UNION (SELECT toString(l.text) FROM app.e.Leaf l WHERE l.value = 0)",
+  "expected": [
+   [
+    "dup"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION over different classes and path shapes deduplicates same decoded text from sDup1 and shared-array sShare.",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT SUBSTR(toString(l.text), 1, 8) FROM app.e.Leaf l WHERE LENGTH(toString(l.text)) > 100",
+  "expected": [
+   [
+    "toString"
+   ]
+  ],
+  "ordered": false,
+  "note": "Long string decoded via toString and sliced with SUBSTR using LENGTH threshold instead of asserting exact long-string length.",
+  "dataset": "ds7"
+ }
+]

@@ -1,0 +1,2693 @@
+[
+ {
+  "name": "ds1",
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.x.Node",
+    "super": null,
+    "fields": [
+     [
+      "next",
+      "ref"
+     ],
+     [
+      "label",
+      "str"
+     ],
+     [
+      "count",
+      "int"
+     ],
+     [
+      "data",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.x.Tag",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "weight",
+      "long"
+     ],
+     [
+      "active",
+      "bool"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "n1",
+    "class": "app.x.Node",
+    "fields": {
+     "next": "n2",
+     "label": {
+      "ref": "sAccent"
+     },
+     "count": 1,
+     "data": "aBytes"
+    }
+   },
+   {
+    "id": "n2",
+    "class": "app.x.Node",
+    "fields": {
+     "next": "n3",
+     "label": "plain-two",
+     "count": 2,
+     "data": "aChars"
+    }
+   },
+   {
+    "id": "n3",
+    "class": "app.x.Node",
+    "fields": {
+     "next": "n4",
+     "label": {
+      "ref": "sEmpty"
+     },
+     "count": 0,
+     "data": "aInts"
+    }
+   },
+   {
+    "id": "n4",
+    "class": "app.x.Node",
+    "fields": {
+     "next": "n5",
+     "label": {
+      "ref": "sEmoji"
+     },
+     "count": 4,
+     "data": "aRefs"
+    }
+   },
+   {
+    "id": "n5",
+    "class": "app.x.Node",
+    "fields": {
+     "next": null,
+     "label": {
+      "ref": "sLong"
+     },
+     "count": -5,
+     "data": null
+    }
+   },
+   {
+    "id": "t1",
+    "class": "app.x.Tag",
+    "fields": {
+     "name": {
+      "ref": "sDup1"
+     },
+     "weight": 5000000000,
+     "active": true
+    }
+   },
+   {
+    "id": "t2",
+    "class": "app.x.Tag",
+    "fields": {
+     "name": {
+      "ref": "sDup2"
+     },
+     "weight": -12,
+     "active": false
+    }
+   },
+   {
+    "id": "t3",
+    "class": "app.x.Tag",
+    "fields": {
+     "name": {
+      "ref": "sShare"
+     },
+     "weight": 0,
+     "active": true
+    }
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "sAccent",
+    "string": "café résumé"
+   },
+   {
+    "id": "sCjk",
+    "string": "東京データ"
+   },
+   {
+    "id": "sEmoji",
+    "string": "🚀🧪"
+   },
+   {
+    "id": "sDup1",
+    "string": "repeat-me"
+   },
+   {
+    "id": "sDup2",
+    "string": "repeat-me"
+   },
+   {
+    "id": "sLong",
+    "string": "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua end."
+   },
+   {
+    "id": "sShare",
+    "string": "café résumé",
+    "shareArrayWith": "sAccent"
+   },
+   {
+    "id": "aBytes",
+    "array": "byte",
+    "text": "abc"
+   },
+   {
+    "id": "aChars",
+    "array": "char",
+    "text": "a中😀"
+   },
+   {
+    "id": "aInts",
+    "array": "int",
+    "values": [
+     7,
+     8,
+     9
+    ]
+   },
+   {
+    "id": "aRefs",
+    "array": "ref",
+    "elements": [
+     "n1",
+     "sCjk",
+     null,
+     "n3"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "ds2",
+  "jdk8": true,
+  "classes": [
+   {
+    "name": "app.h.Base",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "id",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.h.Mid",
+    "super": "app.h.Base",
+    "fields": [
+     [
+      "rank",
+      "long"
+     ],
+     [
+      "enabled",
+      "bool"
+     ]
+    ]
+   },
+   {
+    "name": "app.h.Leaf",
+    "super": "app.h.Mid",
+    "fields": [
+     [
+      "next",
+      "ref"
+     ],
+     [
+      "payload",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.h.MapNode",
+    "super": null,
+    "fields": [
+     [
+      "key",
+      "ref"
+     ],
+     [
+      "value",
+      "ref"
+     ],
+     [
+      "next",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.IntBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.LongBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "long"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "b1",
+    "class": "app.h.Base",
+    "fields": {
+     "name": "base-only",
+     "id": 1
+    }
+   },
+   {
+    "id": "m1",
+    "class": "app.h.Mid",
+    "fields": {
+     "name": {
+      "ref": "sKey"
+     },
+     "id": 2,
+     "rank": 3000000000,
+     "enabled": true
+    }
+   },
+   {
+    "id": "m2",
+    "class": "app.h.Mid",
+    "fields": {
+     "name": "café",
+     "id": 3,
+     "rank": -5,
+     "enabled": false
+    }
+   },
+   {
+    "id": "l1",
+    "class": "app.h.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sKeyDup"
+     },
+     "id": 4,
+     "rank": 10,
+     "enabled": true,
+     "next": "l2",
+     "payload": "aRef"
+    }
+   },
+   {
+    "id": "l2",
+    "class": "app.h.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sEmpty"
+     },
+     "id": 5,
+     "rank": 20,
+     "enabled": false,
+     "next": "l3",
+     "payload": "lb1"
+    }
+   },
+   {
+    "id": "l3",
+    "class": "app.h.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sEmoji"
+     },
+     "id": 6,
+     "rank": 30,
+     "enabled": true,
+     "next": null,
+     "payload": "sLong"
+    }
+   },
+   {
+    "id": "mn1",
+    "class": "app.h.MapNode",
+    "fields": {
+     "key": "sKey",
+     "value": "ib1",
+     "next": "mn2"
+    }
+   },
+   {
+    "id": "mn2",
+    "class": "app.h.MapNode",
+    "fields": {
+     "key": "sKeyDup",
+     "value": "lb1",
+     "next": "mn3"
+    }
+   },
+   {
+    "id": "mn3",
+    "class": "app.h.MapNode",
+    "fields": {
+     "key": "sShare",
+     "value": "aByte",
+     "next": "mn4"
+    }
+   },
+   {
+    "id": "mn4",
+    "class": "app.h.MapNode",
+    "fields": {
+     "key": "sEmoji",
+     "value": "ib2",
+     "next": null
+    }
+   },
+   {
+    "id": "ib1",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": 42
+    }
+   },
+   {
+    "id": "ib2",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": -7
+    }
+   },
+   {
+    "id": "lb1",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": 9000000000
+    }
+   },
+   {
+    "id": "lb2",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": 0
+    }
+   },
+   {
+    "id": "sKey",
+    "string": "alpha"
+   },
+   {
+    "id": "sKeyDup",
+    "string": "alpha"
+   },
+   {
+    "id": "sShare",
+    "string": "alpha",
+    "shareArrayWith": "sKey"
+   },
+   {
+    "id": "sEmoji",
+    "string": "数据😀"
+   },
+   {
+    "id": "sLong",
+    "string": "the quick brown fox jumps over the lazy dog while packing my box with five dozen liquor jugs and walking through hash buckets with care the quick brown fox jumps over the lazy dog while packing my box with five dozen liquor jugs and walking through hash buckets with care the quick brown fox jumps over the lazy dog while packing my box with five dozen liquor jugs and walking through hash buckets with care end."
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "aByte",
+    "array": "byte",
+    "text": "xyz"
+   },
+   {
+    "id": "aRef",
+    "array": "ref",
+    "elements": [
+     "ib1",
+     "lb2",
+     null,
+     "sKey",
+     "mn1"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "ds3",
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.t.Base",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "value",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.t.Mid",
+    "super": "app.t.Base",
+    "fields": [
+     [
+      "enabled",
+      "bool"
+     ],
+     [
+      "parent",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.t.Leaf",
+    "super": "app.t.Mid",
+    "fields": [
+     [
+      "next",
+      "ref"
+     ],
+     [
+      "data",
+      "ref"
+     ],
+     [
+      "aux",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.LongBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "long"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "base1",
+    "class": "app.t.Base",
+    "fields": {
+     "name": "root-base",
+     "value": 0
+    }
+   },
+   {
+    "id": "mid1",
+    "class": "app.t.Mid",
+    "fields": {
+     "name": {
+      "ref": "sEmpty"
+     },
+     "value": 5,
+     "enabled": true,
+     "parent": "base1"
+    }
+   },
+   {
+    "id": "mid2",
+    "class": "app.t.Mid",
+    "fields": {
+     "name": "café",
+     "value": -1,
+     "enabled": false,
+     "parent": null
+    }
+   },
+   {
+    "id": "leaf1",
+    "class": "app.t.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sCjk"
+     },
+     "value": 10,
+     "enabled": true,
+     "parent": "leaf2",
+     "next": "leaf2",
+     "data": "aChar",
+     "aux": "sLong"
+    }
+   },
+   {
+    "id": "leaf2",
+    "class": "app.t.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sDup1"
+     },
+     "value": 20,
+     "enabled": false,
+     "parent": "leaf1",
+     "next": "leaf1",
+     "data": "aByte",
+     "aux": "lb1"
+    }
+   },
+   {
+    "id": "leaf3",
+    "class": "app.t.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sEmoji"
+     },
+     "value": 30,
+     "enabled": true,
+     "parent": "leaf3",
+     "next": "leaf3",
+     "data": "aRef",
+     "aux": "lb2"
+    }
+   },
+   {
+    "id": "leaf4",
+    "class": "app.t.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sDup2"
+     },
+     "value": 0,
+     "enabled": false,
+     "parent": "mid1",
+     "next": null,
+     "data": null,
+     "aux": "sShare"
+    }
+   },
+   {
+    "id": "lb1",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": 1234567890123
+    }
+   },
+   {
+    "id": "lb2",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": -1234567890123
+    }
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "sCjk",
+    "string": "汉字テスト"
+   },
+   {
+    "id": "sEmoji",
+    "string": "😀😃😄"
+   },
+   {
+    "id": "sLong",
+    "string": "cycle parent child next null data aux array string length value bool enabled name long unicode café 汉字 emoji 🚀 test cycle parent child next null data aux array string length value bool enabled name long unicode café 汉字 emoji 🚀 test cycle parent child next null data aux array string length value bool enabled name long unicode café 汉字 emoji 🚀 test end."
+   },
+   {
+    "id": "sShare",
+    "string": "dup",
+    "shareArrayWith": "sDup1"
+   },
+   {
+    "id": "sEmojiDup",
+    "string": "😀😃😄"
+   },
+   {
+    "id": "sDup1",
+    "string": "dup"
+   },
+   {
+    "id": "sDup2",
+    "string": "dup"
+   },
+   {
+    "id": "aByte",
+    "array": "byte",
+    "text": "ab"
+   },
+   {
+    "id": "aChar",
+    "array": "char",
+    "text": "汉字😀"
+   },
+   {
+    "id": "aInt",
+    "array": "int",
+    "values": [
+     10,
+     20,
+     30
+    ]
+   },
+   {
+    "id": "aRef",
+    "array": "ref",
+    "elements": [
+     "leaf1",
+     "mid1",
+     null,
+     "lb1",
+     "sEmojiDup"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "ds4",
+  "jdk8": true,
+  "classes": [
+   {
+    "name": "app.c.List",
+    "super": null,
+    "fields": [
+     [
+      "elementData",
+      "ref"
+     ],
+     [
+      "size",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.c.Item",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "qty",
+      "int"
+     ],
+     [
+      "price",
+      "long"
+     ],
+     [
+      "active",
+      "bool"
+     ],
+     [
+      "extra",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.c.Cell",
+    "super": null,
+    "fields": [
+     [
+      "key",
+      "ref"
+     ],
+     [
+      "value",
+      "ref"
+     ],
+     [
+      "active",
+      "bool"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "l1",
+    "class": "app.c.List",
+    "fields": {
+     "elementData": "aRef1",
+     "size": 3
+    }
+   },
+   {
+    "id": "l2",
+    "class": "app.c.List",
+    "fields": {
+     "elementData": "aRef2",
+     "size": 0
+    }
+   },
+   {
+    "id": "l3",
+    "class": "app.c.List",
+    "fields": {
+     "elementData": null,
+     "size": 0
+    }
+   },
+   {
+    "id": "i1",
+    "class": "app.c.Item",
+    "fields": {
+     "name": {
+      "ref": "sCjk"
+     },
+     "qty": 1,
+     "price": 199,
+     "active": true,
+     "extra": "i4"
+    }
+   },
+   {
+    "id": "i2",
+    "class": "app.c.Item",
+    "fields": {
+     "name": {
+      "ref": "sLong"
+     },
+     "qty": -3,
+     "price": 9000000000,
+     "active": false,
+     "extra": "aInt"
+    }
+   },
+   {
+    "id": "i3",
+    "class": "app.c.Item",
+    "fields": {
+     "name": {
+      "ref": "sEmoji"
+     },
+     "qty": 7,
+     "price": 0,
+     "active": true,
+     "extra": "aChar"
+    }
+   },
+   {
+    "id": "i4",
+    "class": "app.c.Item",
+    "fields": {
+     "name": {
+      "ref": "sEmpty"
+     },
+     "qty": 2147483647,
+     "price": -1234567890123,
+     "active": false,
+     "extra": "i1"
+    }
+   },
+   {
+    "id": "c1",
+    "class": "app.c.Cell",
+    "fields": {
+     "key": "sDup1",
+     "value": "i1",
+     "active": true
+    }
+   },
+   {
+    "id": "c2",
+    "class": "app.c.Cell",
+    "fields": {
+     "key": "sDup2",
+     "value": "sEmoji",
+     "active": false
+    }
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "sLong",
+    "string": "array list element data size index null hole backing ref byte char int long bool value key name array list element data size index null hole backing ref byte char int long bool value key name array list element data size index null hole backing ref byte char int long bool value key name array list element data size index null hole backing ref byte char int long bool value key name end."
+   },
+   {
+    "id": "sCjk",
+    "string": "列表测试"
+   },
+   {
+    "id": "sEmoji",
+    "string": "🧺✨"
+   },
+   {
+    "id": "sDup1",
+    "string": "same"
+   },
+   {
+    "id": "sDup2",
+    "string": "same"
+   },
+   {
+    "id": "sShare",
+    "string": "same",
+    "shareArrayWith": "sDup1"
+   },
+   {
+    "id": "aRef1",
+    "array": "ref",
+    "elements": [
+     "i1",
+     null,
+     "i2",
+     "sShare"
+    ]
+   },
+   {
+    "id": "aRef2",
+    "array": "ref",
+    "elements": []
+   },
+   {
+    "id": "aInt",
+    "array": "int",
+    "values": [
+     1,
+     -2,
+     2147483647,
+     0
+    ]
+   },
+   {
+    "id": "aChar",
+    "array": "char",
+    "text": "café"
+   },
+   {
+    "id": "aByte",
+    "array": "byte",
+    "text": "bytes"
+   }
+  ]
+ },
+ {
+  "name": "ds5",
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.d.Base",
+    "super": null,
+    "fields": [
+     [
+      "id",
+      "int"
+     ],
+     [
+      "name",
+      "str"
+     ]
+    ]
+   },
+   {
+    "name": "app.d.Mid",
+    "super": "app.d.Base",
+    "fields": [
+     [
+      "length",
+      "long"
+     ],
+     [
+      "ok",
+      "bool"
+     ]
+    ]
+   },
+   {
+    "name": "app.d.Leaf",
+    "super": "app.d.Mid",
+    "fields": [
+     [
+      "next",
+      "ref"
+     ],
+     [
+      "prev",
+      "ref"
+     ],
+     [
+      "payload",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.d.Box",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "int"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "n1",
+    "class": "app.d.Leaf",
+    "fields": {
+     "id": 1,
+     "name": {
+      "ref": "sCjk"
+     },
+     "length": 1,
+     "ok": true,
+     "next": "n2",
+     "prev": null,
+     "payload": "aChar"
+    }
+   },
+   {
+    "id": "n2",
+    "class": "app.d.Leaf",
+    "fields": {
+     "id": 2,
+     "name": {
+      "ref": "sShare"
+     },
+     "length": 2,
+     "ok": false,
+     "next": "n3",
+     "prev": "n1",
+     "payload": "aByte"
+    }
+   },
+   {
+    "id": "n3",
+    "class": "app.d.Leaf",
+    "fields": {
+     "id": 3,
+     "name": {
+      "ref": "sEmpty"
+     },
+     "length": 3,
+     "ok": true,
+     "next": "n4",
+     "prev": "n2",
+     "payload": null
+    }
+   },
+   {
+    "id": "n4",
+    "class": "app.d.Leaf",
+    "fields": {
+     "id": 4,
+     "name": {
+      "ref": "sEmoji"
+     },
+     "length": 4,
+     "ok": false,
+     "next": "n5",
+     "prev": "n3",
+     "payload": "aRef"
+    }
+   },
+   {
+    "id": "n5",
+    "class": "app.d.Leaf",
+    "fields": {
+     "id": 5,
+     "name": {
+      "ref": "sDup2"
+     },
+     "length": 5,
+     "ok": true,
+     "next": null,
+     "prev": "n4",
+     "payload": "b1"
+    }
+   },
+   {
+    "id": "base1",
+    "class": "app.d.Base",
+    "fields": {
+     "id": 10,
+     "name": "base-ten"
+    }
+   },
+   {
+    "id": "mid1",
+    "class": "app.d.Mid",
+    "fields": {
+     "id": 11,
+     "name": {
+      "ref": "sDup1"
+     },
+     "length": 5000000000,
+     "ok": false
+    }
+   },
+   {
+    "id": "b1",
+    "class": "app.d.Box",
+    "fields": {
+     "value": 7
+    }
+   },
+   {
+    "id": "b2",
+    "class": "app.d.Box",
+    "fields": {
+     "value": -3
+    }
+   },
+   {
+    "id": "sCjk",
+    "string": "日本語の長い文字列テスト"
+   },
+   {
+    "id": "sEmoji",
+    "string": "🎯🔥"
+   },
+   {
+    "id": "sDup1",
+    "string": "repeated"
+   },
+   {
+    "id": "sDup2",
+    "string": "repeated"
+   },
+   {
+    "id": "sShare",
+    "string": "repeated",
+    "shareArrayWith": "sDup1"
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "sLong",
+    "string": "nested chain three four five hops null link cycle parent child next previous payload direct byte char array unicode café 日本語 emoji 🚀 shared duplicate empty long string value nested chain three four five hops null link cycle parent child next previous payload direct byte char array unicode café 日本語 emoji 🚀 shared duplicate empty long string value nested chain three four five hops null link cycle parent child next previous payload direct byte char array unicode café 日本語 emoji 🚀 shared duplicate empty long string value end."
+   },
+   {
+    "id": "aChar",
+    "array": "char",
+    "text": "文字😀"
+   },
+   {
+    "id": "aByte",
+    "array": "byte",
+    "text": "abcdef"
+   },
+   {
+    "id": "aInt",
+    "array": "int",
+    "values": [
+     0,
+     -1,
+     42
+    ]
+   },
+   {
+    "id": "aRef",
+    "array": "ref",
+    "elements": [
+     "n1",
+     "n2",
+     null,
+     "b2",
+     "sShare",
+     "sLong"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "ds6",
+  "jdk8": true,
+  "classes": [
+   {
+    "name": "app.m.Entry",
+    "super": null,
+    "fields": [
+     [
+      "key",
+      "ref"
+     ],
+     [
+      "value",
+      "ref"
+     ],
+     [
+      "next",
+      "ref"
+     ],
+     [
+      "hash",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.m.MiniMap",
+    "super": null,
+    "fields": [
+     [
+      "table",
+      "ref"
+     ],
+     [
+      "size",
+      "int"
+     ],
+     [
+      "threshold",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.IntBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.LongBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "long"
+     ]
+    ]
+   },
+   {
+    "name": "app.m.Base",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ]
+    ]
+   },
+   {
+    "name": "app.m.Sub",
+    "super": "app.m.Base",
+    "fields": [
+     [
+      "score",
+      "long"
+     ],
+     [
+      "active",
+      "bool"
+     ],
+     [
+      "link",
+      "ref"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "e1",
+    "class": "app.m.Entry",
+    "fields": {
+     "key": "sKey1",
+     "value": "ib1",
+     "next": "e2",
+     "hash": 1
+    }
+   },
+   {
+    "id": "e2",
+    "class": "app.m.Entry",
+    "fields": {
+     "key": "sKey1Dup",
+     "value": "sLong",
+     "next": "e3",
+     "hash": 1
+    }
+   },
+   {
+    "id": "e3",
+    "class": "app.m.Entry",
+    "fields": {
+     "key": "sUnicode",
+     "value": "lb1",
+     "next": "e4",
+     "hash": 2
+    }
+   },
+   {
+    "id": "e4",
+    "class": "app.m.Entry",
+    "fields": {
+     "key": "sShared",
+     "value": "sEmpty",
+     "next": "e5",
+     "hash": 1
+    }
+   },
+   {
+    "id": "e5",
+    "class": "app.m.Entry",
+    "fields": {
+     "key": "sKey2",
+     "value": "ib2",
+     "next": "e6",
+     "hash": 3
+    }
+   },
+   {
+    "id": "e6",
+    "class": "app.m.Entry",
+    "fields": {
+     "key": "sKey2Dup",
+     "value": "aInt",
+     "next": null,
+     "hash": 3
+    }
+   },
+   {
+    "id": "mm1",
+    "class": "app.m.MiniMap",
+    "fields": {
+     "table": "aRef",
+     "size": 6,
+     "threshold": 8
+    }
+   },
+   {
+    "id": "mm2",
+    "class": "app.m.MiniMap",
+    "fields": {
+     "table": null,
+     "size": 0,
+     "threshold": 0
+    }
+   },
+   {
+    "id": "ib1",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": 100
+    }
+   },
+   {
+    "id": "ib2",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": -1
+    }
+   },
+   {
+    "id": "lb1",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": 5000000000
+    }
+   },
+   {
+    "id": "lb2",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": 0
+    }
+   },
+   {
+    "id": "base1",
+    "class": "app.m.Base",
+    "fields": {
+     "name": "base"
+    }
+   },
+   {
+    "id": "sub1",
+    "class": "app.m.Sub",
+    "fields": {
+     "name": {
+      "ref": "sLong"
+     },
+     "score": 12,
+     "active": true,
+     "link": "e1"
+    }
+   },
+   {
+    "id": "sub2",
+    "class": "app.m.Sub",
+    "fields": {
+     "name": {
+      "ref": "sEmpty"
+     },
+     "score": 0,
+     "active": false,
+     "link": "sub1"
+    }
+   },
+   {
+    "id": "sKey1",
+    "string": "one"
+   },
+   {
+    "id": "sKey1Dup",
+    "string": "one"
+   },
+   {
+    "id": "sShared",
+    "string": "one",
+    "shareArrayWith": "sKey1"
+   },
+   {
+    "id": "sKey2",
+    "string": "two"
+   },
+   {
+    "id": "sKey2Dup",
+    "string": "two"
+   },
+   {
+    "id": "sUnicode",
+    "string": "ключ-钥匙-🔑"
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "sLong",
+    "string": "hash map entry key value next collision duplicate bucket table size threshold boxed integer long unicode shared empty hash map entry key value next collision duplicate bucket table size threshold boxed integer long unicode shared empty hash map entry key value next collision duplicate bucket table size threshold boxed integer long unicode shared empty end."
+   },
+   {
+    "id": "aRef",
+    "array": "ref",
+    "elements": [
+     "e1",
+     "e3",
+     null,
+     "e5",
+     "sKey1",
+     "sKey2"
+    ]
+   },
+   {
+    "id": "aInt",
+    "array": "int",
+    "values": [
+     1,
+     1,
+     2,
+     3
+    ]
+   },
+   {
+    "id": "aChar",
+    "array": "char",
+    "text": "🗝️key"
+   },
+   {
+    "id": "aByte",
+    "array": "byte",
+    "text": "hash"
+   }
+  ]
+ },
+ {
+  "name": "ds7",
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.e.Base",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ]
+    ]
+   },
+   {
+    "name": "app.e.Mid",
+    "super": "app.e.Base",
+    "fields": [
+     [
+      "value",
+      "int"
+     ],
+     [
+      "flag",
+      "bool"
+     ]
+    ]
+   },
+   {
+    "name": "app.e.Leaf",
+    "super": "app.e.Mid",
+    "fields": [
+     [
+      "next",
+      "ref"
+     ],
+     [
+      "text",
+      "str"
+     ]
+    ]
+   },
+   {
+    "name": "app.e.Holder",
+    "super": null,
+    "fields": [
+     [
+      "data",
+      "ref"
+     ],
+     [
+      "size",
+      "int"
+     ],
+     [
+      "key",
+      "ref"
+     ],
+     [
+      "value",
+      "ref"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "b1",
+    "class": "app.e.Base",
+    "fields": {
+     "name": {
+      "ref": "sQuoted"
+     }
+    }
+   },
+   {
+    "id": "m1",
+    "class": "app.e.Mid",
+    "fields": {
+     "name": "mid",
+     "value": 7,
+     "flag": true
+    }
+   },
+   {
+    "id": "leaf1",
+    "class": "app.e.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sNullText"
+     },
+     "value": 1,
+     "flag": false,
+     "next": "leaf2",
+     "text": {
+      "ref": "sLong"
+     }
+    }
+   },
+   {
+    "id": "leaf2",
+    "class": "app.e.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sMultiline"
+     },
+     "value": 2,
+     "flag": true,
+     "next": "leaf3",
+     "text": {
+      "ref": "sQuoted"
+     }
+    }
+   },
+   {
+    "id": "leaf3",
+    "class": "app.e.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sBrace"
+     },
+     "value": 3,
+     "flag": false,
+     "next": "leaf1",
+     "text": {
+      "ref": "sEmpty"
+     }
+    }
+   },
+   {
+    "id": "leaf4",
+    "class": "app.e.Leaf",
+    "fields": {
+     "name": null,
+     "value": 0,
+     "flag": false,
+     "next": null,
+     "text": {
+      "ref": "sShare"
+     }
+    }
+   },
+   {
+    "id": "h1",
+    "class": "app.e.Holder",
+    "fields": {
+     "data": "aRef",
+     "size": 4,
+     "key": "sDup1",
+     "value": "leaf1"
+    }
+   },
+   {
+    "id": "h2",
+    "class": "app.e.Holder",
+    "fields": {
+     "data": "aByte",
+     "size": 0,
+     "key": "sDup2",
+     "value": "sBrace"
+    }
+   },
+   {
+    "id": "sQuoted",
+    "string": "he said \"hi\", {x=1}\\path"
+   },
+   {
+    "id": "sNullText",
+    "string": "null"
+   },
+   {
+    "id": "sBrace",
+    "string": "{}[](),;"
+   },
+   {
+    "id": "sMultiline",
+    "string": "line1\nline2\tend"
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "sDup1",
+    "string": "dup"
+   },
+   {
+    "id": "sDup2",
+    "string": "dup"
+   },
+   {
+    "id": "sShare",
+    "string": "dup",
+    "shareArrayWith": "sDup1"
+   },
+   {
+    "id": "sLong",
+    "string": "toString path aggregate quote backslash brace bracket comma semicolon null empty multiline tab duplicate shared long string value key name cycle self reference toString path aggregate quote backslash brace bracket comma semicolon null empty multiline tab duplicate shared long string value key name cycle self reference toString path aggregate quote backslash brace bracket comma semicolon null empty multiline tab duplicate shared long string value key name cycle self reference end."
+   },
+   {
+    "id": "aRef",
+    "array": "ref",
+    "elements": [
+     "leaf1",
+     null,
+     "h1",
+     "sShare"
+    ]
+   },
+   {
+    "id": "aChar",
+    "array": "char",
+    "text": "a\"b\\c😀"
+   },
+   {
+    "id": "aByte",
+    "array": "byte",
+    "text": "bytes"
+   },
+   {
+    "id": "aInt",
+    "array": "int",
+    "values": [
+     -2147483648,
+     0,
+     2147483647
+    ]
+   }
+  ]
+ },
+ {
+  "name": "ds8",
+  "jdk8": true,
+  "classes": [
+   {
+    "name": "app.g.Base",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "version",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.g.Mid",
+    "super": "app.g.Base",
+    "fields": [
+     [
+      "weight",
+      "long"
+     ],
+     [
+      "open",
+      "bool"
+     ]
+    ]
+   },
+   {
+    "name": "app.g.Leaf",
+    "super": "app.g.Mid",
+    "fields": [
+     [
+      "next",
+      "ref"
+     ],
+     [
+      "data",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.g.Graph",
+    "super": null,
+    "fields": [
+     [
+      "next",
+      "ref"
+     ],
+     [
+      "edge",
+      "ref"
+     ],
+     [
+      "label",
+      "str"
+     ],
+     [
+      "count",
+      "int"
+     ],
+     [
+      "data",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.IntBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "int"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "g1",
+    "class": "app.g.Graph",
+    "fields": {
+     "next": "g2",
+     "edge": "g3",
+     "label": {
+      "ref": "sCjk"
+     },
+     "count": 0,
+     "data": "aChar"
+    }
+   },
+   {
+    "id": "g2",
+    "class": "app.g.Graph",
+    "fields": {
+     "next": "g3",
+     "edge": "g1",
+     "label": {
+      "ref": "sEmoji"
+     },
+     "count": 1,
+     "data": "aByte"
+    }
+   },
+   {
+    "id": "g3",
+    "class": "app.g.Graph",
+    "fields": {
+     "next": "g4",
+     "edge": null,
+     "label": "",
+     "count": -1,
+     "data": null
+    }
+   },
+   {
+    "id": "g4",
+    "class": "app.g.Graph",
+    "fields": {
+     "next": "g5",
+     "edge": "g5",
+     "label": {
+      "ref": "sLong"
+     },
+     "count": 2147483647,
+     "data": "aInt"
+    }
+   },
+   {
+    "id": "g5",
+    "class": "app.g.Graph",
+    "fields": {
+     "next": null,
+     "edge": "g5",
+     "label": {
+      "ref": "sDup1"
+     },
+     "count": 5,
+     "data": "aRef"
+    }
+   },
+   {
+    "id": "b1",
+    "class": "app.g.Base",
+    "fields": {
+     "name": "base",
+     "version": 1
+    }
+   },
+   {
+    "id": "m1",
+    "class": "app.g.Mid",
+    "fields": {
+     "name": {
+      "ref": "sEmpty"
+     },
+     "version": 2,
+     "weight": 123456789012,
+     "open": true
+    }
+   },
+   {
+    "id": "l1",
+    "class": "app.g.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sCjk"
+     },
+     "version": 3,
+     "weight": 5,
+     "open": false,
+     "next": "g1",
+     "data": "aChar"
+    }
+   },
+   {
+    "id": "l2",
+    "class": "app.g.Leaf",
+    "fields": {
+     "name": "leaf-two",
+     "version": 4,
+     "weight": 0,
+     "open": true,
+     "next": "l1",
+     "data": "aByte"
+    }
+   },
+   {
+    "id": "l3",
+    "class": "app.g.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sEmoji"
+     },
+     "version": 5,
+     "weight": -7,
+     "open": false,
+     "next": null,
+     "data": "aRef"
+    }
+   },
+   {
+    "id": "ib1",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": 42
+    }
+   },
+   {
+    "id": "ib2",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": -42
+    }
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "sCjk",
+    "string": "鍵と値のテスト"
+   },
+   {
+    "id": "sEmoji",
+    "string": "🧬🔗"
+   },
+   {
+    "id": "sDup1",
+    "string": "shared-dup"
+   },
+   {
+    "id": "sDup2",
+    "string": "shared-dup"
+   },
+   {
+    "id": "sShare",
+    "string": "shared-dup",
+    "shareArrayWith": "sDup1"
+   },
+   {
+    "id": "sLong",
+    "string": "graph node next edge label count data direct byte char array unicode emoji shared duplicate empty chain cycle self null weighted open leaf base mid graph node next edge label count data direct byte char array unicode emoji shared duplicate empty chain cycle self null weighted open leaf base mid graph node next edge label count data direct byte char array unicode emoji shared duplicate empty chain cycle self null weighted open leaf base mid end."
+   },
+   {
+    "id": "aChar",
+    "array": "char",
+    "text": "g数据😀"
+   },
+   {
+    "id": "aByte",
+    "array": "byte",
+    "text": "graph"
+   },
+   {
+    "id": "aInt",
+    "array": "int",
+    "values": [
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   {
+    "id": "aRef",
+    "array": "ref",
+    "elements": [
+     "g1",
+     null,
+     "l1",
+     "ib1",
+     "sDup2",
+     "sShare"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "ds9",
+  "jdk8": false,
+  "classes": [
+   {
+    "name": "app.k.Base",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "key",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.k.Mid",
+    "super": "app.k.Base",
+    "fields": [
+     [
+      "value",
+      "long"
+     ],
+     [
+      "active",
+      "bool"
+     ]
+    ]
+   },
+   {
+    "name": "app.k.Leaf",
+    "super": "app.k.Mid",
+    "fields": [
+     [
+      "data",
+      "ref"
+     ],
+     [
+      "next",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.k.List",
+    "super": null,
+    "fields": [
+     [
+      "elementData",
+      "ref"
+     ],
+     [
+      "size",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.k.Entry",
+    "super": null,
+    "fields": [
+     [
+      "key",
+      "ref"
+     ],
+     [
+      "value",
+      "ref"
+     ],
+     [
+      "next",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.IntBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.LongBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "long"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "l1",
+    "class": "app.k.List",
+    "fields": {
+     "elementData": "aRef1",
+     "size": 5
+    }
+   },
+   {
+    "id": "l2",
+    "class": "app.k.List",
+    "fields": {
+     "elementData": "aRef2",
+     "size": 2
+    }
+   },
+   {
+    "id": "l3",
+    "class": "app.k.List",
+    "fields": {
+     "elementData": null,
+     "size": 0
+    }
+   },
+   {
+    "id": "e1",
+    "class": "app.k.Entry",
+    "fields": {
+     "key": "sDup1",
+     "value": "ib1",
+     "next": "e2"
+    }
+   },
+   {
+    "id": "e2",
+    "class": "app.k.Entry",
+    "fields": {
+     "key": "sDup2",
+     "value": "lb1",
+     "next": "e3"
+    }
+   },
+   {
+    "id": "e3",
+    "class": "app.k.Entry",
+    "fields": {
+     "key": "sKeyCjk",
+     "value": "l1",
+     "next": "e4"
+    }
+   },
+   {
+    "id": "e4",
+    "class": "app.k.Entry",
+    "fields": {
+     "key": "sShare",
+     "value": null,
+     "next": "e1"
+    }
+   },
+   {
+    "id": "base1",
+    "class": "app.k.Base",
+    "fields": {
+     "name": {
+      "ref": "sEmpty"
+     },
+     "key": "sDup1"
+    }
+   },
+   {
+    "id": "mid1",
+    "class": "app.k.Mid",
+    "fields": {
+     "name": "mid",
+     "key": null,
+     "value": 9000000000,
+     "active": true
+    }
+   },
+   {
+    "id": "mid2",
+    "class": "app.k.Mid",
+    "fields": {
+     "name": {
+      "ref": "sKeyCjk"
+     },
+     "key": "sDup2",
+     "value": -1,
+     "active": false
+    }
+   },
+   {
+    "id": "leaf1",
+    "class": "app.k.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sEmoji"
+     },
+     "key": "sShare",
+     "value": 3,
+     "active": true,
+     "data": "aChar",
+     "next": "leaf2"
+    }
+   },
+   {
+    "id": "leaf2",
+    "class": "app.k.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sLong"
+     },
+     "key": null,
+     "value": 0,
+     "active": false,
+     "data": "aByte",
+     "next": "leaf1"
+    }
+   },
+   {
+    "id": "ib1",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": 5
+    }
+   },
+   {
+    "id": "ib2",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": 6
+    }
+   },
+   {
+    "id": "lb1",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": 8000000000
+    }
+   },
+   {
+    "id": "lb2",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": -8000000000
+    }
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "sDup1",
+    "string": "key-one"
+   },
+   {
+    "id": "sDup2",
+    "string": "key-one"
+   },
+   {
+    "id": "sShare",
+    "string": "key-one",
+    "shareArrayWith": "sDup1"
+   },
+   {
+    "id": "sKeyCjk",
+    "string": "键值对"
+   },
+   {
+    "id": "sEmoji",
+    "string": "📦🗂️"
+   },
+   {
+    "id": "sLong",
+    "string": "array list element data size holes backing ref entry key value next cycle boxed integer long shared duplicate unicode emoji empty long string leaf base mid array list element data size holes backing ref entry key value next cycle boxed integer long shared duplicate unicode emoji empty long string leaf base mid array list element data size holes backing ref entry key value next cycle boxed integer long shared duplicate unicode emoji empty long string leaf base mid end."
+   },
+   {
+    "id": "aRef1",
+    "array": "ref",
+    "elements": [
+     "ib1",
+     null,
+     "lb1",
+     "leaf1",
+     "sShare"
+    ]
+   },
+   {
+    "id": "aRef2",
+    "array": "ref",
+    "elements": [
+     null,
+     "ib2",
+     null,
+     "lb2"
+    ]
+   },
+   {
+    "id": "aChar",
+    "array": "char",
+    "text": "列😀"
+   },
+   {
+    "id": "aByte",
+    "array": "byte",
+    "text": "listbytes"
+   },
+   {
+    "id": "aInt",
+    "array": "int",
+    "values": [
+     1,
+     2,
+     3
+    ]
+   }
+  ]
+ },
+ {
+  "name": "ds10",
+  "jdk8": true,
+  "classes": [
+   {
+    "name": "app.z.Base",
+    "super": null,
+    "fields": [
+     [
+      "name",
+      "str"
+     ],
+     [
+      "id",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.z.Mid",
+    "super": "app.z.Base",
+    "fields": [
+     [
+      "score",
+      "long"
+     ],
+     [
+      "active",
+      "bool"
+     ]
+    ]
+   },
+   {
+    "name": "app.z.Leaf",
+    "super": "app.z.Mid",
+    "fields": [
+     [
+      "next",
+      "ref"
+     ],
+     [
+      "data",
+      "ref"
+     ],
+     [
+      "key",
+      "ref"
+     ]
+    ]
+   },
+   {
+    "name": "app.z.Record",
+    "super": null,
+    "fields": [
+     [
+      "key",
+      "ref"
+     ],
+     [
+      "value",
+      "ref"
+     ],
+     [
+      "name",
+      "str"
+     ],
+     [
+      "flag",
+      "bool"
+     ],
+     [
+      "count",
+      "int"
+     ],
+     [
+      "big",
+      "long"
+     ]
+    ]
+   },
+   {
+    "name": "app.z.Vec",
+    "super": null,
+    "fields": [
+     [
+      "elementData",
+      "ref"
+     ],
+     [
+      "size",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.IntBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "int"
+     ]
+    ]
+   },
+   {
+    "name": "app.num.LongBox",
+    "super": null,
+    "fields": [
+     [
+      "value",
+      "long"
+     ]
+    ]
+   }
+  ],
+  "objects": [
+   {
+    "id": "b1",
+    "class": "app.z.Base",
+    "fields": {
+     "name": {
+      "ref": "sEmpty"
+     },
+     "id": -1
+    }
+   },
+   {
+    "id": "b2",
+    "class": "app.z.Base",
+    "fields": {
+     "name": "base-two",
+     "id": 2
+    }
+   },
+   {
+    "id": "m1",
+    "class": "app.z.Mid",
+    "fields": {
+     "name": {
+      "ref": "sCjk"
+     },
+     "id": 3,
+     "score": 10,
+     "active": true
+    }
+   },
+   {
+    "id": "m2",
+    "class": "app.z.Mid",
+    "fields": {
+     "name": "mid-\"quoted\"",
+     "id": 4,
+     "score": -10,
+     "active": false
+    }
+   },
+   {
+    "id": "l1",
+    "class": "app.z.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sEmoji"
+     },
+     "id": 5,
+     "score": 100,
+     "active": true,
+     "next": "l2",
+     "data": "aChar",
+     "key": "sDup1"
+    }
+   },
+   {
+    "id": "l2",
+    "class": "app.z.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sEmpty"
+     },
+     "id": 6,
+     "score": 200,
+     "active": false,
+     "next": "l3",
+     "data": "aByte",
+     "key": "sDup2"
+    }
+   },
+   {
+    "id": "l3",
+    "class": "app.z.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sLong"
+     },
+     "id": 7,
+     "score": 300,
+     "active": true,
+     "next": "l4",
+     "data": "aRef1",
+     "key": "sShare"
+    }
+   },
+   {
+    "id": "l4",
+    "class": "app.z.Leaf",
+    "fields": {
+     "name": "leaf-four",
+     "id": 8,
+     "score": 0,
+     "active": false,
+     "next": "l5",
+     "data": null,
+     "key": "sDup1"
+    }
+   },
+   {
+    "id": "l5",
+    "class": "app.z.Leaf",
+    "fields": {
+     "name": {
+      "ref": "sLong"
+     },
+     "id": 9,
+     "score": -5,
+     "active": true,
+     "next": null,
+     "data": "aInt",
+     "key": null
+    }
+   },
+   {
+    "id": "r1",
+    "class": "app.z.Record",
+    "fields": {
+     "key": "sDup1",
+     "value": "r4",
+     "name": "rec-one",
+     "flag": true,
+     "count": 1,
+     "big": 10000000000
+    }
+   },
+   {
+    "id": "r2",
+    "class": "app.z.Record",
+    "fields": {
+     "key": "sDup2",
+     "value": "lb1",
+     "name": {
+      "ref": "sEmoji"
+     },
+     "flag": false,
+     "count": 0,
+     "big": -1
+    }
+   },
+   {
+    "id": "r3",
+    "class": "app.z.Record",
+    "fields": {
+     "key": "sShare",
+     "value": "aRef2",
+     "name": {
+      "ref": "sEmpty"
+     },
+     "flag": true,
+     "count": -2,
+     "big": 1234567890123
+    }
+   },
+   {
+    "id": "r4",
+    "class": "app.z.Record",
+    "fields": {
+     "key": null,
+     "value": "r1",
+     "name": "rec-four",
+     "flag": false,
+     "count": 2147483647,
+     "big": 0
+    }
+   },
+   {
+    "id": "v1",
+    "class": "app.z.Vec",
+    "fields": {
+     "elementData": "aRef1",
+     "size": 4
+    }
+   },
+   {
+    "id": "v2",
+    "class": "app.z.Vec",
+    "fields": {
+     "elementData": "aRef2",
+     "size": 1
+    }
+   },
+   {
+    "id": "v3",
+    "class": "app.z.Vec",
+    "fields": {
+     "elementData": null,
+     "size": 0
+    }
+   },
+   {
+    "id": "ib1",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": 11
+    }
+   },
+   {
+    "id": "ib2",
+    "class": "app.num.IntBox",
+    "fields": {
+     "value": -11
+    }
+   },
+   {
+    "id": "lb1",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": 1234567890123
+    }
+   },
+   {
+    "id": "lb2",
+    "class": "app.num.LongBox",
+    "fields": {
+     "value": -1234567890123
+    }
+   },
+   {
+    "id": "sEmpty",
+    "string": ""
+   },
+   {
+    "id": "sCjk",
+    "string": "记录聚合"
+   },
+   {
+    "id": "sEmoji",
+    "string": "🧮📊"
+   },
+   {
+    "id": "sDup1",
+    "string": "dup-key"
+   },
+   {
+    "id": "sDup2",
+    "string": "dup-key"
+   },
+   {
+    "id": "sShare",
+    "string": "dup-key",
+    "shareArrayWith": "sDup1"
+   },
+   {
+    "id": "sLong",
+    "string": "record aggregate path field value key name count long bool score active base mid leaf next data array list vector boxed duplicate shared unicode emoji empty long string record aggregate path field value key name count long bool score active base mid leaf next data array list vector boxed duplicate shared unicode emoji empty long string record aggregate path field value key name count long bool score active base mid leaf next data array list vector boxed duplicate shared unicode emoji empty long string end."
+   },
+   {
+    "id": "aChar",
+    "array": "char",
+    "text": "混合😀"
+   },
+   {
+    "id": "aByte",
+    "array": "byte",
+    "text": "record"
+   },
+   {
+    "id": "aInt",
+    "array": "int",
+    "values": [
+     10,
+     20,
+     30,
+     40
+    ]
+   },
+   {
+    "id": "aRef1",
+    "array": "ref",
+    "elements": [
+     "l1",
+     null,
+     "ib1",
+     "sDup1",
+     "ib2"
+    ]
+   },
+   {
+    "id": "aRef2",
+    "array": "ref",
+    "elements": [
+     "r1",
+     null,
+     "lb1",
+     null,
+     "lb2"
+    ]
+   }
+  ]
+ }
+]

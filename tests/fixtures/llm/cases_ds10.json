@@ -1,0 +1,130 @@
+[
+ {
+  "query": "SELECT toString(r.key), COUNT(r), SUM(r.count) FROM app.z.Record r WHERE r.key IS NOT NULL GROUP BY toString(r.key)",
+  "expected": [
+   [
+    "dup-key",
+    3,
+    -1
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY on decoded String text collapses distinct and shared-array String objects with identical text.",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT toString(r.name), r.count FROM app.z.Record r WHERE r.flag = true UNION ALL (SELECT toString(l.key), l.score FROM app.z.Leaf l WHERE l.active = true)",
+  "expected": [
+   [
+    "rec-one",
+    1
+   ],
+   [
+    "",
+    -2
+   ],
+   [
+    "dup-key",
+    100
+   ],
+   [
+    "dup-key",
+    300
+   ],
+   [
+    "null",
+    -5
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL across different classes and path shapes, mixing int/long columns, empty, unicode, duplicate and null references.",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT toString(r.name), r.count FROM app.z.Record r WHERE r.key IS NOT NULL AND toString(r.key) IN (SELECT toString(l.key) FROM app.z.Leaf l WHERE l.active = true AND l.key IS NOT NULL) ORDER BY r.count",
+  "expected": [
+   [
+    "",
+    -2
+   ],
+   [
+    "🧮📊",
+    0
+   ],
+   [
+    "rec-one",
+    1
+   ]
+  ],
+  "ordered": true,
+  "note": "Subquery IN over decoded String text, excluding null keys, ordered by numeric field.",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT l.id, l.data.@length, toString(l.key.value) FROM app.z.Leaf l WHERE l.id IN (5, 6, 7) ORDER BY l.id",
+  "expected": [
+   [
+    5,
+    4,
+    "dup-key"
+   ],
+   [
+    6,
+    6,
+    "dup-key"
+   ],
+   [
+    7,
+    5,
+    "dup-key"
+   ]
+  ],
+  "ordered": true,
+  "note": "Array lengths for char[] containing a surrogate pair, byte[], and reference array; String .value hop across duplicate and shared backing arrays.",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT COUNT(r), SUM(r.count), MIN(r.count), MAX(r.count), SUM(r.big) FROM app.z.Record r",
+  "expected": [
+   [
+    4,
+    2147483646,
+    -2,
+    2147483647,
+    1244567890122
+   ]
+  ],
+  "ordered": false,
+  "note": "Aggregate functions over positive, zero, negative, int-max and large long values.",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT r.flag, COUNT(r), SUM(r.count) FROM app.z.Record r GROUP BY r.flag HAVING SUM(r.count) > 0",
+  "expected": [
+   [
+    false,
+    2,
+    2147483647
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY boolean and HAVING filter on an aggregate.",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT toString(r.name), r.count FROM app.z.Record r ORDER BY r.count DESC LIMIT 2 OFFSET 1",
+  "expected": [
+   [
+    "rec-one",
+    1
+   ],
+   [
+    "🧮📊",
+    0
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY descending with LIMIT and OFFSET, returning an emoji name cell.",
+  "dataset": "ds10"
+ }
+]

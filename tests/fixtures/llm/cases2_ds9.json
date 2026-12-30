@@ -1,0 +1,53 @@
+[
+ {
+  "query": "SELECT toString(e.key) AS k, COUNT(*) AS cnt FROM app.k.Entry e GROUP BY toString(e.key) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "key-one",
+    3
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY toString(path) with HAVING COUNT(*) > 1 merging equal and shared-array strings",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT MIN(e.next.value.value) AS mn, MAX(e.next.value.value) AS mx, SUM(e.next.value.value) AS total FROM app.k.Entry e",
+  "expected": [
+   [
+    5,
+    8000000000,
+    8000000005
+   ]
+  ],
+  "ordered": false,
+  "note": "Aggregates over a heterogeneous 3-hop path value, ignoring null and missing-field paths",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT toString(e.key) AS txt FROM app.k.Entry e WHERE e.key IS NOT NULL UNION ALL (SELECT CAST(e.value.value AS STRING) AS txt FROM app.k.Entry e WHERE e.value.value IS NOT NULL)",
+  "expected": [
+   [
+    "key-one"
+   ],
+   [
+    "key-one"
+   ],
+   [
+    "键值对"
+   ],
+   [
+    "key-one"
+   ],
+   [
+    "5"
+   ],
+   [
+    "8000000000"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL preserving duplicates, with one branch using .key and the other reaching text through boxed .value paths",
+  "dataset": "ds9"
+ }
+]

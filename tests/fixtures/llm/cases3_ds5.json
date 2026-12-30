@@ -1,0 +1,164 @@
+[
+ {
+  "query": "SELECT n.id, toString(n.name) AS nm, ROW_NUMBER() OVER (ORDER BY n.id) AS rn, RANK() OVER (ORDER BY toString(n.name)) AS rk, DENSE_RANK() OVER (ORDER BY toString(n.name)) AS drk, LAG(toString(n.name), 1, \"<start>\") OVER (ORDER BY n.id) AS prev_nm FROM app.d.Leaf n ORDER BY n.id",
+  "expected": [
+   [
+    1,
+    "日本語の長い文字列テスト",
+    1,
+    4,
+    3,
+    "<start>"
+   ],
+   [
+    2,
+    "repeated",
+    2,
+    2,
+    2,
+    "日本語の長い文字列テスト"
+   ],
+   [
+    3,
+    "",
+    3,
+    1,
+    1,
+    "repeated"
+   ],
+   [
+    4,
+    "🎯🔥",
+    4,
+    5,
+    4,
+    ""
+   ],
+   [
+    5,
+    "repeated",
+    5,
+    2,
+    2,
+    "🎯🔥"
+   ]
+  ],
+  "ordered": true,
+  "note": "Window ROW_NUMBER/RANK/DENSE_RANK and LAG over decoded text with duplicate tie handling, empty string lag, and Unicode ordering",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, toString(n.payload) AS pay, NULLIF(toString(n.payload), \"abcdef\") AS no_abc, COALESCE(NULLIF(toString(n.name), \"\"), \"<empty>\") AS nm, n.ok FROM app.d.Leaf n WHERE n.id BETWEEN 1 AND 3 ORDER BY n.id",
+  "expected": [
+   [
+    1,
+    "文字😀",
+    "文字😀",
+    "日本語の長い文字列テスト",
+    true
+   ],
+   [
+    2,
+    "abcdef",
+    null,
+    "repeated",
+    false
+   ],
+   [
+    3,
+    null,
+    null,
+    "<empty>",
+    true
+   ]
+  ],
+  "ordered": true,
+  "note": "Decoding char[] and byte[] payloads, SQL NULL from missing payload, NULLIF equality, and COALESCE replacing empty decoded names",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, toString(n.name) AS nm, toString(n.prev.name) AS pnm, n.ok FROM app.d.Leaf n WHERE n.length BETWEEN 1 AND 5 AND toString(n.name) NOT IN (\"repeated\") AND n.prev IS NOT NULL ORDER BY n.id",
+  "expected": [
+   [
+    3,
+    "",
+    "repeated",
+    true
+   ],
+   [
+    4,
+    "🎯🔥",
+    "",
+    false
+   ]
+  ],
+  "ordered": true,
+  "note": "BETWEEN on long values, NOT IN against a decoded string path, NULL reference exclusion via prev IS NOT NULL, and two-hop prev.name decoding",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, v.tag, v.k, n.ok FROM app.d.Leaf n JOIN (VALUES (\"repeated\", 1), (\"\", 2), (\"日本語の長い文字列テスト\", 3)) AS v(tag, k) ON toString(n.name) = v.tag ORDER BY n.id",
+  "expected": [
+   [
+    1,
+    "日本語の長い文字列テスト",
+    3,
+    true
+   ],
+   [
+    2,
+    "repeated",
+    1,
+    false
+   ],
+   [
+    3,
+    "",
+    2,
+    true
+   ],
+   [
+    5,
+    "repeated",
+    1,
+    true
+   ]
+  ],
+  "ordered": true,
+  "note": "Inner JOIN against inline VALUES on decoded text, matching duplicate decoded strings and empty string tags",
+  "dataset": "ds5"
+ },
+ {
+  "query": "(SELECT toString(n.name) AS s FROM app.d.Leaf n) INTERSECT (SELECT toString(n.next.name) AS s FROM app.d.Leaf n WHERE n.next IS NOT NULL) ORDER BY s",
+  "expected": [
+   [
+    ""
+   ],
+   [
+    "repeated"
+   ],
+   [
+    "🎯🔥"
+   ]
+  ],
+  "ordered": true,
+  "note": "INTERSECT set operation comparing different path depths name versus next.name with DISTINCT semantics and Unicode ordering",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT classof(x).@name AS c, COUNT(*) AS cnt FROM \"app[.]d[.].*\" x GROUP BY classof(x).@name HAVING COUNT(*) > 1 ORDER BY c",
+  "expected": [
+   [
+    "app.d.Box",
+    2
+   ],
+   [
+    "app.d.Leaf",
+    5
+   ]
+  ],
+  "ordered": true,
+  "note": "Regex FROM matching app.d classes, grouping by classof(@name), filtering singleton classes with HAVING, and ordering by class name",
+  "dataset": "ds5"
+ }
+]

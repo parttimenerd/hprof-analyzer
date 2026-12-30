@@ -1,0 +1,127 @@
+[
+ {
+  "query": "SELECT toString(b.name), b.value, classof(b).@name FROM INSTANCEOF app.t.Base b ORDER BY b.value, toString(b.name)",
+  "expected": [
+   [
+    "café",
+    -1,
+    "app.t.Mid"
+   ],
+   [
+    "dup",
+    0,
+    "app.t.Leaf"
+   ],
+   [
+    "root-base",
+    0,
+    "app.t.Base"
+   ],
+   [
+    "",
+    5,
+    "app.t.Mid"
+   ],
+   [
+    "汉字テスト",
+    10,
+    "app.t.Leaf"
+   ],
+   [
+    "dup",
+    20,
+    "app.t.Leaf"
+   ],
+   [
+    "😀😃😄",
+    30,
+    "app.t.Leaf"
+   ]
+  ],
+  "ordered": true,
+  "note": "FROM base class includes subclasses; empty, café, CJK and emoji names; classof runtime name; ORDER BY int plus decoded text tie-break.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT toString(l.name), toString(l.parent.name), toString(l.parent.parent.name) FROM app.t.Leaf l ORDER BY l.value",
+  "expected": [
+   [
+    "dup",
+    "",
+    "root-base"
+   ],
+   [
+    "汉字テスト",
+    "dup",
+    "汉字テスト"
+   ],
+   [
+    "dup",
+    "汉字テスト",
+    "dup"
+   ],
+   [
+    "😀😃😄",
+    "😀😃😄",
+    "😀😃😄"
+   ]
+  ],
+  "ordered": true,
+  "note": "Multi-hop toString through parent links crossing Leaf, Mid and Base; cyclic parent chains and empty string intermediate.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT toString(l.name), toString(l.data), l.data.@length FROM app.t.Leaf l WHERE l.value IN (10,20) ORDER BY l.value",
+  "expected": [
+   [
+    "汉字テスト",
+    "汉字😀",
+    4
+   ],
+   [
+    "dup",
+    "ab",
+    2
+   ]
+  ],
+  "ordered": true,
+  "note": "toString on char[] containing surrogate pair and byte[]; array @length on both.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT toString(l.name), COUNT(*), MIN(l.value), MAX(l.value) FROM app.t.Leaf l GROUP BY toString(l.name) HAVING MAX(l.value) > 10 ORDER BY toString(l.name)",
+  "expected": [
+   [
+    "dup",
+    2,
+    0,
+    20
+   ],
+   [
+    "😀😃😄",
+    1,
+    30,
+    30
+   ]
+  ],
+  "ordered": true,
+  "note": "GROUP BY decoded text merges distinct 'dup' String objects; HAVING aggregate filter; ORDER BY decoded text including emoji.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT toString(l.name), l.value * 2 + 1 FROM app.t.Leaf l WHERE l.value > 0 ORDER BY l.value DESC LIMIT 2 OFFSET 1",
+  "expected": [
+   [
+    "dup",
+    41
+   ],
+   [
+    "汉字テスト",
+    21
+   ]
+  ],
+  "ordered": true,
+  "note": "Arithmetic on inherited int field with descending ORDER BY, LIMIT and OFFSET.",
+  "dataset": "ds3"
+ }
+]

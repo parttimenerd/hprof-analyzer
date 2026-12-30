@@ -1,0 +1,22 @@
+[
+ {
+  "query": "SELECT n.name, n.value FROM app.e.Leaf n WHERE n.value < 0;",
+  "expected": [],
+  "ordered": false,
+  "expect_error": false,
+  "note": "zero-row result with non-aggregate projected columns",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT COUNT(*) FROM app.e.Leaf n WHERE n.value > 99;",
+  "expected": [
+   [
+    0
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "COUNT(*) over an empty match returns 0",
+  "dataset": "ds7"
+ }
+]

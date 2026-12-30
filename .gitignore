@@ -111,3 +111,6 @@ docs/oql/index.html
 
 # Internal working notes (design drafts, bug lists, QA records): local only.
 docs/notes/
+
+# Demo heap dumps for the talk deck: made from a developer machine (environment variables, home paths), never commit
+docs/talk-dumps/

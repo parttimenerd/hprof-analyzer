@@ -1,0 +1,134 @@
+[
+ {
+  "query": "SELECT l.open AS is_open, COUNT(*) AS n, COUNT(DISTINCT toString(l.name)) AS distinct_names, COUNT(*) FILTER (WHERE l.next IS NOT NULL) AS has_next, SUM(l.weight) AS wsum, SUM(l.version) AS vsum FROM app.g.Leaf l GROUP BY l.open HAVING COUNT(*) >= 1 ORDER BY l.open;",
+  "expected": [
+   [
+    false,
+    2,
+    2,
+    1,
+    -2,
+    8
+   ],
+   [
+    true,
+    1,
+    1,
+    1,
+    0,
+    4
+   ]
+  ],
+  "ordered": true,
+  "note": "GROUP BY inherited boolean field, COUNT DISTINCT over toString(name), FILTER aggregate on inherited ref, SUM of long/int inherited fields, grouped ORDER BY boolean.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT COALESCE(v.tag, \"unmapped\") AS tag, COUNT(*) AS n, SUM(g.count) AS total FROM app.g.Graph g LEFT JOIN (VALUES (\"鍵と値のテスト\", \"cjk\"), (\"shared-dup\", \"dup\"), (\"graph\", \"byte\")) AS v(txt, tag) ON toString(g.label) = v.txt WHERE g.count BETWEEN 0 AND 5 GROUP BY COALESCE(v.tag, \"unmapped\") ORDER BY total DESC;",
+  "expected": [
+   [
+    "dup",
+    1,
+    5
+   ],
+   [
+    "unmapped",
+    1,
+    1
+   ],
+   [
+    "cjk",
+    1,
+    0
+   ]
+  ],
+  "ordered": true,
+  "note": "LEFT JOIN inline VALUES on decoded String label, producing an unmatched row converted by COALESCE; then GROUP BY expression, COUNT, SUM, and ORDER BY aggregate alias.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT s.t AS txt, s.v AS ver, CASE WHEN s.v = 4 THEN REPLACE(UPPER(s.t), \"-\", \"_\") ELSE CONCAT(\"v:\", TRIM(s.t)) END AS tag FROM (SELECT toString(l.name) AS t, l.version AS v FROM app.g.Leaf l WHERE l.version BETWEEN 3 AND 4) s WHERE LENGTH(s.t) > 1 ORDER BY s.v DESC;",
+  "expected": [
+   [
+    "leaf-two",
+    4,
+    "LEAF_TWO"
+   ],
+   [
+    "鍵と値のテスト",
+    3,
+    "v:鍵と値のテスト"
+   ]
+  ],
+  "ordered": true,
+  "note": "FROM subquery exposes decoded t and numeric v; outer WHERE LENGTH, CASE with REPLACE/UPPER vs CONCAT/TRIM, and ORDER BY descending version.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT classof(x).@name AS cls, COUNT(*) AS n FROM app.g.* x GROUP BY classof(x).@name ORDER BY n DESC, cls ASC;",
+  "expected": [
+   [
+    "app.g.Graph",
+    5
+   ],
+   [
+    "app.g.Leaf",
+    3
+   ],
+   [
+    "app.g.Base",
+    1
+   ],
+   [
+    "app.g.Mid",
+    1
+   ]
+  ],
+  "ordered": true,
+  "note": "Package class glob app.g.* spans four classes excluding app.num.IntBox; classof groups by runtime class name, with count ordering and tie-break on class string.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "WITH d AS ((SELECT COALESCE(NULLIF(toString(g.label), \"\"), \"<empty>\") AS txt FROM app.g.Graph g WHERE g.count BETWEEN -1 AND 5) EXCEPT (SELECT toString(l.name) AS txt FROM app.g.Leaf l)) SELECT d.txt AS txt FROM d ORDER BY d.txt;",
+  "expected": [
+   [
+    "<empty>"
+   ],
+   [
+    "shared-dup"
+   ]
+  ],
+  "ordered": true,
+  "note": "EXCEPT over parenthesized branches with different paths: decoded Graph labels including blank normalized via NULLIF/COALESCE, minus Leaf inherited names; outer ORDER BY text.",
+  "dataset": "ds8"
+ },
+ {
+  "query": "SELECT CASE WHEN g.count < 0 THEN \"neg\" WHEN g.count = 0 THEN \"zero\" WHEN g.count BETWEEN 1 AND 5 THEN \"small\" ELSE \"max\" END AS bucket, COUNT(*) AS n, COUNT(*) FILTER (WHERE g.edge IS NOT NULL) AS edges, COUNT(*) FILTER (WHERE g.next IS NULL) AS ends, SUM(g.count) AS total FROM app.g.Graph g GROUP BY CASE WHEN g.count < 0 THEN \"neg\" WHEN g.count = 0 THEN \"zero\" WHEN g.count BETWEEN 1 AND 5 THEN \"small\" ELSE \"max\" END HAVING COUNT(*) >= 1 ORDER BY n DESC, bucket ASC LIMIT 3 OFFSET 1;",
+  "expected": [
+   [
+    "max",
+    1,
+    1,
+    0,
+    2147483647
+   ],
+   [
+    "neg",
+    1,
+    0,
+    0,
+    -1
+   ],
+   [
+    "zero",
+    1,
+    1,
+    0,
+    0
+   ]
+  ],
+  "ordered": true,
+  "note": "Repeated CASE expression in SELECT and GROUP BY buckets counts incl. sentinel 2147483647; two FILTER aggregates on refs, HAVING, ORDER BY count/alias, LIMIT with OFFSET skipping the 2-row group.",
+  "dataset": "ds8"
+ }
+]

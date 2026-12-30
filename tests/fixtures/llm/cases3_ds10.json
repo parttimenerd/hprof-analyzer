@@ -1,0 +1,194 @@
+[
+ {
+  "query": "WITH w AS (SELECT n.id AS id, n.active AS active, ROW_NUMBER() OVER (ORDER BY LENGTH(toString(n.name))) AS rn, LAG(toString(n.name), 1, \"START\") OVER (ORDER BY LENGTH(toString(n.name))) AS prev FROM app.z.Leaf n WHERE n.id IN (5, 6, 8, 9)) SELECT id, active, rn, prev FROM w ORDER BY rn",
+  "expected": [
+   [
+    6,
+    false,
+    1,
+    "START"
+   ],
+   [
+    5,
+    true,
+    2,
+    ""
+   ],
+   [
+    8,
+    false,
+    3,
+    "🧮📊"
+   ],
+   [
+    9,
+    true,
+    4,
+    "leaf-four"
+   ]
+  ],
+  "ordered": true,
+  "note": "ROW_NUMBER and LAG with default over decoded names ordered by LENGTH, including empty string, emoji, surrogate length, and boolean projection",
+  "dataset": "ds10"
+ },
+ {
+  "query": "WITH x AS (SELECT n.id AS id, toString(n.key) AS k, n.score AS sc FROM app.z.Leaf n WHERE n.id BETWEEN 5 AND 9 AND COALESCE(toString(n.key), \"NOKEY\") IN (\"dup-key\", \"NOKEY\") AND COALESCE(toString(n.name), \"NOKEY\") NOT IN (\"leaf-four\", \"NOKEY\")) SELECT x.id AS id, v.lab AS lab, x.sc AS sc FROM x JOIN (VALUES (\"dup-key\", \"D\"), (\"NOKEY\", \"NK\")) AS v(key, lab) ON COALESCE(x.k, \"NOKEY\") = v.key ORDER BY x.id",
+  "expected": [
+   [
+    5,
+    "D",
+    100
+   ],
+   [
+    6,
+    "D",
+    200
+   ],
+   [
+    7,
+    "D",
+    300
+   ],
+   [
+    9,
+    "NK",
+    -5
+   ]
+  ],
+  "ordered": true,
+  "note": "BETWEEN, IN and NOT IN over decoded string paths with COALESCE, then inner JOIN against inline VALUES including a null key remapped to NOKEY",
+  "dataset": "ds10"
+ },
+ {
+  "query": "WITH names AS ((SELECT toString(n.name) AS nm, n.score AS v FROM app.z.Leaf n WHERE n.id IN (5, 8)) UNION ALL (SELECT toString(r.value.name) AS nm, r.count AS v FROM app.z.Record r WHERE r.count IN (1, 2147483647))) SELECT nm, v FROM names ORDER BY v LIMIT 3 OFFSET 1",
+  "expected": [
+   [
+    "rec-four",
+    1
+   ],
+   [
+    "🧮📊",
+    100
+   ],
+   [
+    "rec-one",
+    2147483647
+   ]
+  ],
+  "ordered": true,
+  "note": "UNION ALL branches with different path depths using nested reference traversal, numeric ordering across long/int columns, LIMIT with OFFSET",
+  "dataset": "ds10"
+ },
+ {
+  "query": "(SELECT toString(n.name) AS t FROM app.z.Leaf n) INTERSECT (SELECT toString(r.name) AS t FROM app.z.Record r) ORDER BY LENGTH(t)",
+  "expected": [
+   [
+    ""
+   ],
+   [
+    "🧮📊"
+   ]
+  ],
+  "ordered": true,
+  "note": "INTERSECT of decoded string names across classes with duplicate elimination, empty string, emoji, and ORDER BY LENGTH of the output alias",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT classof(n).@name AS cls, COUNT(*) AS c FROM \"app[.]z[.](Leaf|Record)\" n WHERE toString(n.name) <> \"\" GROUP BY classof(n).@name ORDER BY cls",
+  "expected": [
+   [
+    "app.z.Leaf",
+    4
+   ],
+   [
+    "app.z.Record",
+    3
+   ]
+  ],
+  "ordered": true,
+  "note": "Regex FROM selecting two classes, classof metadata name, decoded string inequality filtering, and grouped counts ordered by class name",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT r.count AS c, r.big AS big, toString(r.value.name) AS vname, REPLACE(toString(r.value.name), \"rec-\", \"R_\") AS rep FROM app.z.Record r WHERE r.count IN (1, 2147483647) ORDER BY r.count",
+  "expected": [
+   [
+    1,
+    10000000000,
+    "rec-four",
+    "R_four"
+   ],
+   [
+    2147483647,
+    0,
+    "rec-one",
+    "R_one"
+   ]
+  ],
+  "ordered": true,
+  "note": "Nested reference cycle r.value.name, 64-bit long projection alongside int max, REPLACE on decoded nested strings, numeric ordering",
+  "dataset": "ds10"
+ },
+ {
+  "query": "WITH tiered AS (SELECT n.id AS id, CASE WHEN n.score >= 100 THEN \"H\" ELSE \"L\" END AS tier FROM app.z.Leaf n) SELECT id, tier, RANK() OVER (ORDER BY tier) AS rk, DENSE_RANK() OVER (ORDER BY tier) AS dr FROM tiered ORDER BY id",
+  "expected": [
+   [
+    5,
+    "H",
+    1,
+    1
+   ],
+   [
+    6,
+    "H",
+    1,
+    1
+   ],
+   [
+    7,
+    "H",
+    1,
+    1
+   ],
+   [
+    8,
+    "L",
+    4,
+    2
+   ],
+   [
+    9,
+    "L",
+    4,
+    2
+   ]
+  ],
+  "ordered": true,
+  "note": "CASE-produced tiers fed to RANK and DENSE_RANK window functions, stressing tie ranks and gap between rank and dense rank",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT x.id AS id, v.lab AS lab FROM (SELECT n.id AS id, toString(n.key) AS k FROM app.z.Leaf n WHERE n.score BETWEEN -5 AND 200) x LEFT JOIN (VALUES (\"dup-key\", \"D\"), (\"other\", \"O\")) AS v(k, lab) ON x.k = v.k ORDER BY x.id",
+  "expected": [
+   [
+    5,
+    "D"
+   ],
+   [
+    6,
+    "D"
+   ],
+   [
+    8,
+    "D"
+   ],
+   [
+    9,
+    "null"
+   ]
+  ],
+  "ordered": true,
+  "note": "FROM-subquery feeding a LEFT JOIN to inline VALUES, BETWEEN score filter, and preservation of an unmatched null string key displayed as null",
+  "dataset": "ds10"
+ }
+]

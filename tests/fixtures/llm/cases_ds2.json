@@ -1,0 +1,187 @@
+[
+ {
+  "query": "SELECT b.id, classof(b).@name FROM INSTANCEOF app.h.Base b ORDER BY b.id",
+  "expected": [
+   [
+    1,
+    "app.h.Base"
+   ],
+   [
+    2,
+    "app.h.Mid"
+   ],
+   [
+    3,
+    "app.h.Mid"
+   ],
+   [
+    4,
+    "app.h.Leaf"
+   ],
+   [
+    5,
+    "app.h.Leaf"
+   ],
+   [
+    6,
+    "app.h.Leaf"
+   ]
+  ],
+  "ordered": true,
+  "note": "Inheritance FROM Base includes Mid and Leaf instances; classof name and ORDER BY.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT m.id, m.enabled, m.rank FROM app.h.Mid m WHERE m.rank < 0 OR m.rank > 1000000 ORDER BY m.id",
+  "expected": [
+   [
+    2,
+    true,
+    3000000000
+   ],
+   [
+    3,
+    false,
+    -5
+   ]
+  ],
+  "ordered": true,
+  "note": "Mid inheritance includes Leaf, long value above int range, negative long, booleans.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT l.id, toString(l.next.name.value) FROM app.h.Leaf l ORDER BY l.id",
+  "expected": [
+   [
+    4,
+    ""
+   ],
+   [
+    5,
+    "数据😀"
+   ],
+   [
+    6,
+    "null"
+   ]
+  ],
+  "ordered": true,
+  "note": "Multi-hop toString through next.name.value: empty string, unicode, and null link.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT toString(m.key), COUNT(m.key) FROM app.h.MapNode m GROUP BY toString(m.key) HAVING COUNT(m.key) > 1",
+  "expected": [
+   [
+    "alpha",
+    3
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY/HAVING on decoded text merges shared-array and duplicate String keys.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT b.id, toString(b.name) FROM INSTANCEOF app.h.Base b WHERE b.id IN (1, 2) ORDER BY toString(b.name)",
+  "expected": [
+   [
+    2,
+    "alpha"
+   ],
+   [
+    1,
+    "base-only"
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY on decoded string text with IN filter and base-class inheritance.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT l.id, LENGTH(toString(l.payload.value)), SUBSTR(toString(l.payload.value), 1, 3) FROM app.h.Leaf l WHERE l.id = 6",
+  "expected": [
+   [
+    6,
+    412,
+    "the"
+   ]
+  ],
+  "ordered": false,
+  "note": "Long String backing-array toString, LENGTH, and 1-based SUBSTR.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT toString(m.next.next.key), m.next.next.value.@length FROM app.h.MapNode m WHERE m.next.next.next IS NOT NULL",
+  "expected": [
+   [
+    "alpha",
+    3
+   ]
+  ],
+  "ordered": false,
+  "note": "Multi-hop chain to shared-array String key and byte[] @length.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT toString(m.key), m.value.value FROM app.h.MapNode m WHERE m.next IS NULL OR m.next.next.next IS NOT NULL UNION (SELECT toString(l.name.value), l.id FROM app.h.Leaf l WHERE l.id >= 5)",
+  "expected": [
+   [
+    "alpha",
+    42
+   ],
+   [
+    "数据😀",
+    -7
+   ],
+   [
+    "",
+    5
+   ],
+   [
+    "数据😀",
+    6
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION over MapNode and Leaf with different path shapes, null next, value.value.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT b.id, toString(b.name) FROM INSTANCEOF app.h.Base b WHERE toString(b.name) LIKE \".*a.*\" ORDER BY b.id",
+  "expected": [
+   [
+    1,
+    "base-only"
+   ],
+   [
+    2,
+    "alpha"
+   ],
+   [
+    3,
+    "café"
+   ],
+   [
+    4,
+    "alpha"
+   ]
+  ],
+  "ordered": true,
+  "note": "Anchored regex LIKE on decoded text, unicode café, and duplicate alpha values.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT DISTINCT toString(m.key.value) FROM app.h.MapNode m",
+  "expected": [
+   [
+    "alpha"
+   ],
+   [
+    "数据😀"
+   ]
+  ],
+  "ordered": false,
+  "note": "DISTINCT over String .value backing arrays collapses shared and duplicate arrays.",
+  "dataset": "ds2"
+ }
+]

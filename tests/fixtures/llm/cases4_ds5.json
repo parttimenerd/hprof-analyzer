@@ -1,0 +1,50 @@
+[
+ {
+  "query": "SELECT n.id FROM app.d.Leaf n ORDER BY n.id LIMIT 10 OFFSET 99;",
+  "expected": [],
+  "ordered": true,
+  "expect_error": false,
+  "note": "OFFSET larger than the 5 Leaf row count must return an empty result without error.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT COUNT(*), SUM(n.length), AVG(n.length), MIN(n.length), MAX(n.length) FROM app.d.Leaf n WHERE n.id > 100;",
+  "expected": [
+   [
+    0,
+    null,
+    null,
+    null,
+    null
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Empty-match aggregates: COUNT(*) is 0 while SUM/AVG/MIN/MAX over zero rows are null.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT DISTINCT toString(n.name) FROM app.d.Leaf n WHERE n.id IN (2, 5);",
+  "expected": [
+   [
+    "repeated"
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "DISTINCT over two separate String objects with identical text must deduplicate to one row.",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id FROM app.d.Leaf n WHERE toString(n.name) = \"🎯🔥\" ORDER BY n.id;",
+  "expected": [
+   [
+    4
+   ]
+  ],
+  "ordered": true,
+  "expect_error": false,
+  "note": "Unicode emoji literal in WHERE must exactly match the emoji String object.",
+  "dataset": "ds5"
+ }
+]

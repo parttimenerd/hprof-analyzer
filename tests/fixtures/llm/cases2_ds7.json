@@ -1,0 +1,28 @@
+[
+ {
+  "query": "SELECT toString(h.key), COUNT(*) FROM app.e.Holder h GROUP BY toString(h.key) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "dup",
+    2
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY decoded string path with HAVING COUNT(*) > 1 across two distinct string objects",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT toString(h.value) FROM app.e.Holder h WHERE h.size = 0 UNION ALL (SELECT toString(n.name) FROM app.e.Leaf n WHERE n.value = 3)",
+  "expected": [
+   [
+    "{}[](),;"
+   ],
+   [
+    "{}[](),;"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL reaches identical text via h.value versus n.name and preserves duplicate rows",
+  "dataset": "ds7"
+ }
+]

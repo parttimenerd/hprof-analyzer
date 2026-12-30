@@ -1,0 +1,31 @@
+[
+ {
+  "query": "SELECT COUNT(*), SUM(n.count), AVG(n.count), MIN(n.count), MAX(n.count) FROM app.x.Node n WHERE n.count > 100;",
+  "expected": [
+   [
+    0,
+    null,
+    null,
+    null,
+    null
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Aggregates over an empty match: COUNT(*) is 0 while SUM/AVG/MIN/MAX are null.",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count, n.next.label FROM app.x.Node n WHERE n.next IS NULL;",
+  "expected": [
+   [
+    -5,
+    null
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Null link tested in WHERE and as a path in SELECT, which yields null.",
+  "dataset": "ds1"
+ }
+]

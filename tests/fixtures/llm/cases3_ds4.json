@@ -1,0 +1,146 @@
+[
+ {
+  "query": "WITH t AS (SELECT toString(i.name) AS nm, i.qty AS q, i.active AS a FROM app.c.Item i WHERE LENGTH(toString(i.name)) < 10) SELECT nm, q, a, ROW_NUMBER() OVER (PARTITION BY a ORDER BY q) AS rn, RANK() OVER (ORDER BY q DESC) AS rk, LAG(nm, 1, \"N/A\") OVER (PARTITION BY a ORDER BY q) AS prev FROM t ORDER BY q;",
+  "expected": [
+   [
+    "列表测试",
+    1,
+    true,
+    1,
+    3,
+    "N/A"
+   ],
+   [
+    "🧺✨",
+    7,
+    true,
+    2,
+    2,
+    "列表测试"
+   ],
+   [
+    "",
+    2147483647,
+    false,
+    1,
+    1,
+    "N/A"
+   ]
+  ],
+  "ordered": true,
+  "note": "CTE filters by decoded-string length; PARTITION BY resets ROW_NUMBER and LAG, while RANK is global over qty DESC with a LAG default.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT i.qty AS q, COALESCE(v.tag, \"unmatched\") AS tag, i.qty * COALESCE(v.w, 0) AS score FROM app.c.Item i LEFT JOIN (VALUES (\"列表测试\", 5, \"cjk\"), (\"🧺✨\", 2, \"emoji\")) AS v(s,w,tag) ON toString(i.name) = v.s ORDER BY i.qty;",
+  "expected": [
+   [
+    -3,
+    "unmatched",
+    0
+   ],
+   [
+    1,
+    "cjk",
+    5
+   ],
+   [
+    7,
+    "emoji",
+    14
+   ],
+   [
+    2147483647,
+    "unmatched",
+    0
+   ]
+  ],
+  "ordered": true,
+  "note": "LEFT JOIN to a multi-column inline VALUES table on decoded text, preserving unmatched Items and coalescing missing join values before arithmetic.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT classof(x).@name AS cls, COUNT(*) AS n, COUNT(*) FILTER (WHERE classof(x).@name = \"app.c.Item\") AS item_n FROM \"app.c..*\" x GROUP BY classof(x).@name ORDER BY classof(x).@name;",
+  "expected": [
+   [
+    "app.c.Cell",
+    2,
+    0
+   ],
+   [
+    "app.c.Item",
+    4,
+    4
+   ],
+   [
+    "app.c.List",
+    3,
+    0
+   ]
+  ],
+  "ordered": true,
+  "note": "Regex FROM selects multiple classes, then groups by classof(x).@name with a class-name FILTER predicate and ordered class names.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT COALESCE(NULLIF(toString(i.name), \"\"), \"<blank>\") AS nm, i.qty AS q, i.active AS a FROM app.c.Item i WHERE LENGTH(toString(i.name)) < 50 AND COALESCE(NULLIF(toString(i.name), \"\"), \"<blank>\") NOT IN (\"same\", \"café\") AND i.qty BETWEEN 0 AND 2147483647 AND EXISTS (SELECT c.key FROM app.c.Cell c WHERE toString(c.key) = \"same\") ORDER BY i.qty;",
+  "expected": [
+   [
+    "列表测试",
+    1,
+    true
+   ],
+   [
+    "🧺✨",
+    7,
+    true
+   ],
+   [
+    "<blank>",
+    2147483647,
+    false
+   ]
+  ],
+  "ordered": true,
+  "note": "NULLIF treats the empty name as null and COALESCE gives a fallback; NOT IN, inclusive BETWEEN at Integer.MAX_VALUE, uncorrelated EXISTS, and length filtering exclude the long string.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT c.active AS act, classof(c.value).@name AS vcls, COALESCE(toString(c.value.name), \"∅\") AS nested, c.value.qty AS q FROM app.c.Cell c ORDER BY classof(c.value).@name;",
+  "expected": [
+   [
+    true,
+    "app.c.Item",
+    "列表测试",
+    1
+   ],
+   [
+    false,
+    "java.lang.String",
+    "∅",
+    "null"
+   ]
+  ],
+  "ordered": true,
+  "note": "Heterogeneous ref path c.value.name/qty: one target is an Item, the other a String with missing fields, testing classof, COALESCE and null display.",
+  "dataset": "ds4"
+ },
+ {
+  "query": "SELECT SUBSTR(toString(i.name), 1, 4) AS head, UPPER(REPLACE(toString(i.name), \"🧺\", \"basket\")) AS rep, i.qty AS q FROM app.c.Item i ORDER BY i.qty DESC LIMIT 2 OFFSET 1;",
+  "expected": [
+   [
+    "🧺✨",
+    "BASKET✨",
+    7
+   ],
+   [
+    "列表测试",
+    "列表测试",
+    1
+   ]
+  ],
+  "ordered": true,
+  "note": "String SUBSTR on CJK and surrogate-pair emoji, REPLACE plus UPPER, with ORDER BY qty DESC and LIMIT/OFFSET skipping the max-qty Item.",
+  "dataset": "ds4"
+ }
+]

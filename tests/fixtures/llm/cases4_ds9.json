@@ -1,0 +1,65 @@
+[
+ {
+  "query": "SELECT b.value FROM app.num.IntBox b ORDER BY b.value LIMIT 10 OFFSET 5",
+  "expected": [],
+  "ordered": false,
+  "expect_error": false,
+  "note": "OFFSET larger than matched row count returns zero rows without error",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT COUNT(*) AS c, SUM(b.value) AS s FROM app.num.LongBox b WHERE b.value > 10000000000",
+  "expected": [
+   [
+    0,
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Aggregates over an empty match: COUNT is 0 while SUM is null",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT i.value FROM app.num.IntBox i UNION SELECT i.value FROM app.num.IntBox i",
+  "expected": [
+   [
+    5
+   ],
+   [
+    6
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "UNION of identical branches deduplicates rows",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT COUNT(*) AS c FROM app.k.Entry e WHERE e.value.value > 0",
+  "expected": [
+   [
+    2
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Path through null links and unknown fields in WHERE simply fails to match instead of erroring",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SeLeCt   b.value\nFrOm\tapp.num.IntBox b\nWhErE b.value BeTwEeN 5 AnD 6\nOrDeR By b.value;",
+  "expected": [
+   [
+    5
+   ],
+   [
+    6
+   ]
+  ],
+  "ordered": true,
+  "expect_error": false,
+  "note": "Mixed-case keywords, odd whitespace/newlines, and BETWEEN with ORDER BY",
+  "dataset": "ds9"
+ }
+]

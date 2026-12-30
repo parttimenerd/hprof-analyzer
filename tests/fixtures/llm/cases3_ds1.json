@@ -1,0 +1,146 @@
+[
+ {
+  "query": "SELECT n.count AS c, SUBSTR(toString(n.label), 1, 8) AS head, ROW_NUMBER() OVER (ORDER BY toString(n.label)) AS rn, LAG(n.count, 1, 0) OVER (ORDER BY toString(n.label)) AS prevc FROM app.x.Node n ORDER BY toString(n.label)",
+  "expected": [
+   [
+    0,
+    "",
+    1,
+    0
+   ],
+   [
+    1,
+    "café rés",
+    2,
+    0
+   ],
+   [
+    -5,
+    "lorem ip",
+    3,
+    1
+   ],
+   [
+    2,
+    "plain-tw",
+    4,
+    -5
+   ],
+   [
+    4,
+    "🚀🧪",
+    5,
+    2
+   ]
+  ],
+  "ordered": true,
+  "note": "ROW_NUMBER and LAG over decoded-string ordering with empty, accented, long, and emoji strings plus SUBSTR",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count AS c, v.kind AS k FROM app.x.Node n LEFT JOIN (VALUES (\"abc\",\"BYTE\"),(\"a中😀\",\"CHAR\")) AS v(txt,kind) ON v.txt = toString(n.data) WHERE n.count IN (1,2,-5)",
+  "expected": [
+   [
+    1,
+    "BYTE"
+   ],
+   [
+    2,
+    "CHAR"
+   ],
+   [
+    -5,
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "note": "LEFT JOIN inline VALUES against decoded byte[]/char[] data and null reference preservation",
+  "dataset": "ds1"
+ },
+ {
+  "query": "(SELECT toString(n.label) AS txt FROM app.x.Node n WHERE n.count BETWEEN 0 AND 4) UNION (SELECT toString(t.name) AS txt FROM app.x.Tag t WHERE t.active = true)",
+  "expected": [
+   [
+    ""
+   ],
+   [
+    "café résumé"
+   ],
+   [
+    "plain-two"
+   ],
+   [
+    "repeat-me"
+   ],
+   [
+    "🚀🧪"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION deduplication across different path depths (n.label vs t.name) including cross-class duplicate café résumé",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count AS c, toString(n.label) AS lbl FROM \"app[.]x[.]N.*\" n WHERE n.count BETWEEN 0 AND 2 ORDER BY n.count",
+  "expected": [
+   [
+    0,
+    ""
+   ],
+   [
+    1,
+    "café résumé"
+   ],
+   [
+    2,
+    "plain-two"
+   ]
+  ],
+  "ordered": true,
+  "note": "Regex FROM over class names combined with BETWEEN and decoded string projection",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT t.weight AS w, v.lbl AS lbl FROM app.x.Tag t JOIN (VALUES (\"repeat-me\",\"DUP\"),(\"café résumé\",\"SHARE\")) AS v(txt,lbl) ON v.txt = toString(t.name) ORDER BY t.weight",
+  "expected": [
+   [
+    -12,
+    "DUP"
+   ],
+   [
+    0,
+    "SHARE"
+   ],
+   [
+    5000000000,
+    "DUP"
+   ]
+  ],
+  "ordered": true,
+  "note": "JOIN inline VALUES on decoded tag names, producing duplicate matches for repeat-me and ordering by long weight",
+  "dataset": "ds1"
+ },
+ {
+  "query": "SELECT n.count AS c, toString(n.next.label) AS nextLbl, COALESCE(toString(n.next.label), \"NONE\") AS safe FROM INSTANCEOF app.x.Node n WHERE n.count IN (-5,1,2) ORDER BY n.count",
+  "expected": [
+   [
+    -5,
+    "null",
+    "NONE"
+   ],
+   [
+    1,
+    "plain-two",
+    "plain-two"
+   ],
+   [
+    2,
+    "",
+    ""
+   ]
+  ],
+  "ordered": true,
+  "note": "INSTANCEOF FROM with multi-hop n.next.label decoding, null path handling, and COALESCE distinguishing null from empty string",
+  "dataset": "ds1"
+ }
+]

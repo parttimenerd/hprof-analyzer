@@ -1,0 +1,39 @@
+[
+ {
+  "query": "SELECT l.id FROM app.h.Leaf l ORDER BY l.id LIMIT 0",
+  "expected": [],
+  "ordered": false,
+  "expect_error": false,
+  "note": "LIMIT 0 returns zero rows without error.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT COUNT(*) FROM app.h.Leaf l WHERE l.id > 100",
+  "expected": [
+   [
+    0
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "COUNT(*) over an empty match returns 0.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT l.id, l.next.id FROM app.h.Leaf l WHERE l.next.id = 6 OR l.next IS NULL ORDER BY l.id",
+  "expected": [
+   [
+    5,
+    6
+   ],
+   [
+    6,
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Path through a null link yields null in SELECT and does not match equality in WHERE, while IS NULL still matches.",
+  "dataset": "ds2"
+ }
+]

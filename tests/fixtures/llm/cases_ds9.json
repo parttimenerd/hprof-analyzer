@@ -1,0 +1,138 @@
+[
+ {
+  "query": "SELECT toString(b.name), UPPER(toString(b.key)) FROM INSTANCEOF app.k.Base b WHERE b.key IS NOT NULL",
+  "expected": [
+   [
+    "",
+    "KEY-ONE"
+   ],
+   [
+    "键值对",
+    "KEY-ONE"
+   ],
+   [
+    "📦🗂️",
+    "KEY-ONE"
+   ]
+  ],
+  "ordered": false,
+  "note": "Base-class query covers empty, CJK, and emoji strings plus null-link filtering and UPPER on decoded strings.",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT toString(e.key), toString(e.next.next.key) FROM app.k.Entry e",
+  "expected": [
+   [
+    "key-one",
+    "键值对"
+   ],
+   [
+    "key-one",
+    "key-one"
+   ],
+   [
+    "键值对",
+    "key-one"
+   ],
+   [
+    "key-one",
+    "key-one"
+   ]
+  ],
+  "ordered": false,
+  "note": "Three-hop multi-hop toString through cyclic next links, including shared/duplicate key strings and repeated rows.",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT l.value, toString(l.data) FROM app.k.Leaf l ORDER BY l.value DESC",
+  "expected": [
+   [
+    "3",
+    "列😀"
+   ],
+   [
+    "0",
+    "listbytes"
+   ]
+  ],
+  "ordered": true,
+  "note": "toString decoding of char[] and byte[] fields, including Unicode content, ordered by inherited long value.",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT toString(n.name), toString(n.name.value) FROM INSTANCEOF app.k.Mid n WHERE n.value != 0 ORDER BY n.value DESC",
+  "expected": [
+   [
+    "mid",
+    "mid"
+   ],
+   [
+    "📦🗂️",
+    "📦🗂️"
+   ],
+   [
+    "键值对",
+    "键值对"
+   ]
+  ],
+  "ordered": true,
+  "note": "String .value backing-array hop yields decoded text for ASCII, emoji, and CJK names; inherited numeric ordering and filter.",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT toString(e.key), COUNT(*) FROM app.k.Entry e GROUP BY toString(e.key) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "key-one",
+    "3"
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY and HAVING on decoded String text, merging distinct String objects including shared backing arrays.",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT l.size, l.elementData.@length FROM app.k.List l WHERE l.elementData IS NOT NULL ORDER BY l.size DESC",
+  "expected": [
+   [
+    "5",
+    "5"
+   ],
+   [
+    "2",
+    "4"
+   ]
+  ],
+  "ordered": true,
+  "note": "Array @length versus logical size, with the null elementData list excluded by IS NOT NULL.",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT toString(e.key) FROM app.k.Entry e WHERE e.value IS NULL UNION ALL (SELECT SUBSTR(toString(b.name), 1, 10) FROM INSTANCEOF app.k.Base b WHERE toString(b.name) LIKE \"array.*\")",
+  "expected": [
+   [
+    "key-one"
+   ],
+   [
+    "array list"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL across different classes and path shapes: null Entry value link versus long Base name substring.",
+  "dataset": "ds9"
+ },
+ {
+  "query": "SELECT l.size FROM app.k.List l ORDER BY l.size DESC LIMIT 2 OFFSET 1",
+  "expected": [
+   [
+    "2"
+   ],
+   [
+    "0"
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY with LIMIT and OFFSET skipping the largest list size.",
+  "dataset": "ds9"
+ }
+]

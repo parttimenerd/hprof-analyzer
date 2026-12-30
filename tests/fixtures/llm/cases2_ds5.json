@@ -1,0 +1,309 @@
+[
+ {
+  "query": "SELECT n.id, UPPER(toString(n.next.name)), n.next.id + n.next.prev.id FROM app.d.Leaf n WHERE n.next IS NOT NULL ORDER BY n.id",
+  "expected": [
+   [
+    1,
+    "REPEATED",
+    3
+   ],
+   [
+    2,
+    "",
+    5
+   ],
+   [
+    3,
+    "🎯🔥",
+    7
+   ],
+   [
+    4,
+    "REPEATED",
+    9
+   ]
+  ],
+  "ordered": true,
+  "note": "UPPER and toString over multi-hop next.name plus arithmetic across multi-hop int path values",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.prev.id, n.prev.length, n.prev.ok FROM app.d.Leaf n WHERE n.prev IS NOT NULL ORDER BY n.prev.id DESC",
+  "expected": [
+   [
+    4,
+    4,
+    false
+   ],
+   [
+    3,
+    3,
+    true
+   ],
+   [
+    2,
+    2,
+    false
+   ],
+   [
+    1,
+    1,
+    true
+   ]
+  ],
+  "ordered": true,
+  "note": "Reads int long and boolean scalar fields from the same walked prev object",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, toString(n.next.name) FROM app.d.Leaf n WHERE NOT (n.prev IS NULL OR n.next.next IS NULL) AND n.next IS NOT NULL ORDER BY n.id",
+  "expected": [
+   [
+    2,
+    ""
+   ],
+   [
+    3,
+    "🎯🔥"
+   ]
+  ],
+  "ordered": true,
+  "note": "Multi-hop IS NULL and IS NOT NULL combined with NOT OR and AND",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, toString(n.next.name) FROM app.d.Leaf n WHERE n.next IS NOT NULL ORDER BY n.next.id DESC",
+  "expected": [
+   [
+    4,
+    "repeated"
+   ],
+   [
+    3,
+    "🎯🔥"
+   ],
+   [
+    2,
+    ""
+   ],
+   [
+    1,
+    "repeated"
+   ]
+  ],
+  "ordered": true,
+  "note": "ORDER BY on a multi-hop path value while selecting decoded text",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT toString(n.next.name), COUNT(*) FROM app.d.Leaf n GROUP BY toString(n.next.name) HAVING COUNT(*) > 1",
+  "expected": [
+   [
+    "repeated",
+    2
+   ]
+  ],
+  "ordered": false,
+  "note": "GROUP BY toString of a path with HAVING COUNT greater than one and null group excluded",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT SUM(n.next.length), MAX(n.next.id), AVG(n.next.length), MIN(n.next.length) FROM app.d.Leaf n WHERE n.next IS NOT NULL",
+  "expected": [
+   [
+    14,
+    5,
+    3.5,
+    2
+   ]
+  ],
+  "ordered": false,
+  "note": "SUM MAX AVG and MIN aggregates over multi-hop path values",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, CASE WHEN n.next IS NULL THEN \"no-next\" WHEN n.next.id = 4 THEN \"four\" ELSE toString(n.next.name) END FROM app.d.Leaf n ORDER BY n.id",
+  "expected": [
+   [
+    1,
+    "repeated"
+   ],
+   [
+    2,
+    ""
+   ],
+   [
+    3,
+    "four"
+   ],
+   [
+    4,
+    "repeated"
+   ],
+   [
+    5,
+    "no-next"
+   ]
+  ],
+  "ordered": true,
+  "note": "CASE WHEN branching on null-checked multi-hop path and path equality",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, COALESCE(toString(n.next.name), \"none\"), COALESCE(n.next.id, -1) FROM app.d.Leaf n ORDER BY n.id",
+  "expected": [
+   [
+    1,
+    "repeated",
+    2
+   ],
+   [
+    2,
+    "",
+    3
+   ],
+   [
+    3,
+    "🎯🔥",
+    4
+   ],
+   [
+    4,
+    "repeated",
+    5
+   ],
+   [
+    5,
+    "none",
+    -1
+   ]
+  ],
+  "ordered": true,
+  "note": "COALESCE on null toString path and null int path while empty string stays empty",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, toString(n.payload) FROM app.d.Leaf n WHERE n.id IN (1, 2, 3) ORDER BY n.id",
+  "expected": [
+   [
+    1,
+    "文字😀"
+   ],
+   [
+    2,
+    "abcdef"
+   ],
+   [
+    3,
+    "null"
+   ]
+  ],
+  "ordered": true,
+  "note": "toString on char array byte array and null payload references",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, toString(n.name.value) FROM app.d.Leaf n WHERE n.id = 1 UNION ALL (SELECT m.id, toString(m.name) FROM app.d.Mid m WHERE m.id = 11)",
+  "expected": [
+   [
+    1,
+    "日本語の長い文字列テスト"
+   ],
+   [
+    11,
+    "repeated"
+   ]
+  ],
+  "ordered": false,
+  "note": "UNION ALL branches reaching text via String.value array and directly via String field",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT m.id, toString(m.name), m.length FROM INSTANCEOF app.d.Mid m WHERE m.ok = false ORDER BY m.id",
+  "expected": [
+   [
+    2,
+    "repeated",
+    2
+   ],
+   [
+    4,
+    "🎯🔥",
+    4
+   ],
+   [
+    11,
+    "repeated",
+    5000000000
+   ]
+  ],
+  "ordered": true,
+  "note": "FROM Mid includes Leaf subclasses and reads inherited name and id plus long length",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, toString(n.name.value) FROM app.d.Leaf n ORDER BY n.id",
+  "expected": [
+   [
+    1,
+    "日本語の長い文字列テスト"
+   ],
+   [
+    2,
+    "repeated"
+   ],
+   [
+    3,
+    ""
+   ],
+   [
+    4,
+    "🎯🔥"
+   ],
+   [
+    5,
+    "repeated"
+   ]
+  ],
+  "ordered": true,
+  "note": "Unicode empty and shared-array strings decoded through String.value",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT DISTINCT toString(n.name) FROM app.d.Leaf n ORDER BY toString(n.name) ASC LIMIT 2 OFFSET 1",
+  "expected": [
+   [
+    "repeated"
+   ],
+   [
+    "日本語の長い文字列テスト"
+   ]
+  ],
+  "ordered": true,
+  "note": "DISTINCT ORDER BY decoded text with LIMIT and OFFSET skipping empty string",
+  "dataset": "ds5"
+ },
+ {
+  "query": "SELECT n.id, n.next.next.prev.prev.id, toString(n.next.next.prev.prev.name) FROM app.d.Leaf n WHERE n.next.next.prev.prev IS NOT NULL ORDER BY n.id",
+  "expected": [
+   [
+    1,
+    1,
+    "日本語の長い文字列テスト"
+   ],
+   [
+    2,
+    2,
+    "repeated"
+   ],
+   [
+    3,
+    3,
+    ""
+   ]
+  ],
+  "ordered": true,
+  "note": "Four-hop next next prev prev cyclic path returning to the same node",
+  "dataset": "ds5"
+ }
+]

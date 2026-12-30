@@ -1,0 +1,183 @@
+[
+ {
+  "query": "WITH ranked AS (SELECT toString(l.name) AS nm, l.value AS v, ROW_NUMBER() OVER (ORDER BY l.value DESC) AS rn FROM app.e.Leaf l WHERE l.name IS NOT NULL) SELECT rn, v, nm FROM ranked WHERE rn <= 3 ORDER BY rn LIMIT 2 OFFSET 1;",
+  "expected": [
+   [
+    2,
+    2,
+    "line1\nline2\tend"
+   ],
+   [
+    3,
+    1,
+    "null"
+   ]
+  ],
+  "ordered": true,
+  "note": "ROW_NUMBER CTE with outer filter, ORDER BY and LIMIT/OFFSET",
+  "dataset": "ds7"
+ },
+ {
+  "query": "(SELECT toString(l.name) AS s FROM app.e.Leaf l WHERE l.flag = false AND l.name IS NOT NULL) UNION (SELECT toString(l.next.name) AS s FROM app.e.Leaf l WHERE l.flag = true) UNION (SELECT toString(h.key) AS s FROM app.e.Holder h WHERE h.size > 0) ORDER BY s;",
+  "expected": [
+   [
+    "dup"
+   ],
+   [
+    "null"
+   ],
+   [
+    "{}[](),;"
+   ]
+  ],
+  "ordered": true,
+  "note": "Parenthesised UNION with different path depths and dedup/order",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT leaf.v AS v, COALESCE(t.bonus, -1) AS b, t.s AS tag FROM (SELECT toString(l.text) AS s, l.value AS v FROM app.e.Leaf l) leaf LEFT JOIN (VALUES (\"dup\", 10), (\"\", 20), (\"other\", 30)) AS t(s, bonus) ON leaf.s = t.s ORDER BY leaf.v;",
+  "expected": [
+   [
+    0,
+    10,
+    "dup"
+   ],
+   [
+    1,
+    -1,
+    "null"
+   ],
+   [
+    2,
+    -1,
+    "null"
+   ],
+   [
+    3,
+    20,
+    ""
+   ]
+  ],
+  "ordered": true,
+  "note": "FROM-subquery joined to inline VALUES with LEFT JOIN/COALESCE",
+  "dataset": "ds7"
+ },
+ {
+  "query": "WITH tags AS ((SELECT toString(h.key) AS s, h.size AS w FROM app.e.Holder h) UNION ALL (SELECT toString(l.text) AS s, l.value AS w FROM app.e.Leaf l WHERE LENGTH(toString(l.text)) < 50)) SELECT s, w, RANK() OVER (ORDER BY s) AS r, DENSE_RANK() OVER (ORDER BY s) AS dr FROM tags ORDER BY s, w;",
+  "expected": [
+   [
+    "",
+    3,
+    1,
+    1
+   ],
+   [
+    "dup",
+    0,
+    2,
+    2
+   ],
+   [
+    "dup",
+    0,
+    2,
+    2
+   ],
+   [
+    "dup",
+    4,
+    2,
+    2
+   ],
+   [
+    "he said \"hi\", {x=1}\\path",
+    2,
+    5,
+    3
+   ]
+  ],
+  "ordered": true,
+  "note": "RANK and DENSE_RANK windows over UNION ALL CTE ordered by decoded text",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT m.value AS v, m.flag AS f, COALESCE(NULLIF(toString(m.name), \"\"), \"NULL_NAME\") AS nm FROM INSTANCEOF app.e.Mid m WHERE m.flag = false AND EXISTS (SELECT h.size FROM app.e.Holder h WHERE h.size = 4) ORDER BY m.value;",
+  "expected": [
+   [
+    0,
+    false,
+    "NULL_NAME"
+   ],
+   [
+    1,
+    false,
+    "null"
+   ],
+   [
+    3,
+    false,
+    "{}[](),;"
+   ]
+  ],
+  "ordered": true,
+  "note": "INSTANCEOF Mid with inherited name, NULLIF/COALESCE and uncorrelated EXISTS",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT classof(o).@name AS cls, COUNT(*) AS c FROM \"app.e.*\" o GROUP BY classof(o).@name ORDER BY classof(o).@name;",
+  "expected": [
+   [
+    "app.e.Base",
+    1
+   ],
+   [
+    "app.e.Holder",
+    2
+   ],
+   [
+    "app.e.Leaf",
+    4
+   ],
+   [
+    "app.e.Mid",
+    1
+   ]
+  ],
+  "ordered": true,
+  "note": "Regex FROM, classof.@name grouping and ordering",
+  "dataset": "ds7"
+ },
+ {
+  "query": "WITH dec AS (SELECT toString(l.name) AS nm, LENGTH(toString(l.text)) AS len, l.value AS v FROM app.e.Leaf l WHERE l.value BETWEEN 0 AND 2) SELECT DISTINCT nm, len FROM dec WHERE COALESCE(nm, \"?\") NOT IN (\"missing\", \"mid\") AND nm IS NOT NULL ORDER BY len;",
+  "expected": [
+   [
+    "line1\nline2\tend",
+    24
+   ],
+   [
+    "null",
+    484
+   ]
+  ],
+  "ordered": true,
+  "note": "CTE with BETWEEN, NOT IN on decoded strings, DISTINCT and LENGTH",
+  "dataset": "ds7"
+ },
+ {
+  "query": "SELECT COUNT(*) AS total, COUNT(DISTINCT toString(l.text)) AS all_texts, COUNT(DISTINCT toString(l.text)) FILTER (WHERE l.value BETWEEN 1 AND 3) AS nonzero_texts, COUNT(*) FILTER (WHERE l.next IS NULL) AS tail, SUM(l.value) AS total_value, MIN(l.value) AS min_value, MAX(l.value) AS max_value FROM app.e.Leaf l;",
+  "expected": [
+   [
+    4,
+    4,
+    3,
+    1,
+    6,
+    0,
+    3
+   ]
+  ],
+  "ordered": false,
+  "note": "COUNT DISTINCT with FILTER and SUM/MIN/MAX aggregates",
+  "dataset": "ds7"
+ }
+]

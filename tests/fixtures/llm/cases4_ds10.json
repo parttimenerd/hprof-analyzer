@@ -1,0 +1,32 @@
+[
+ {
+  "query": "SELECT COUNT(*) FROM app.z.Record r WHERE r.name = \"missing\"",
+  "expected": [
+   [
+    0
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "COUNT(*) over an empty match must still return one aggregate row with 0.",
+  "dataset": "ds10"
+ },
+ {
+  "query": "SELECT a.value FROM app.num.IntBox a UNION ALL SELECT b.value FROM app.num.IntBox b WHERE b.value > 0",
+  "expected": [
+   [
+    11
+   ],
+   [
+    -11
+   ],
+   [
+    11
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "UNION ALL must preserve duplicate rows, so 11 appears twice and -11 once.",
+  "dataset": "ds10"
+ }
+]

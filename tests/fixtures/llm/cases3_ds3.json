@@ -1,0 +1,298 @@
+[
+ {
+  "query": "WITH decoded AS (SELECT l.value AS v, l.enabled AS en, toString(l.data) AS txt FROM app.t.Leaf l WHERE l.value IN (10,20) AND l.data IS NOT NULL) SELECT d.txt AS txt, d.en AS enabled, d.v + 1 AS bumped, COALESCE(NULLIF(d.txt, \"ab\"), \"EMPTY\") AS normalized FROM decoded d ORDER BY d.v DESC;",
+  "expected": [
+   [
+    "ab",
+    false,
+    21,
+    "EMPTY"
+   ],
+   [
+    "汉字😀",
+    true,
+    11,
+    "汉字😀"
+   ]
+  ],
+  "ordered": true,
+  "note": "CTE decoding char[]/byte[] via toString, NULLIF empty handling, arithmetic, and descending order.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT w.cls AS cls, w.val AS val, w.nm AS nm, w.rn AS rn, w.rk AS rk, w.prev AS prev FROM (SELECT classof(b).@name AS cls, b.value AS val, toString(b.name) AS nm, ROW_NUMBER() OVER (PARTITION BY classof(b).@name ORDER BY b.value DESC) AS rn, RANK() OVER (PARTITION BY classof(b).@name ORDER BY b.value DESC) AS rk, LAG(toString(b.name), 1, \"NONE\") OVER (PARTITION BY classof(b).@name ORDER BY b.value) AS prev FROM INSTANCEOF app.t.Base b) w ORDER BY w.cls, w.rn;",
+  "expected": [
+   [
+    "app.t.Base",
+    0,
+    "root-base",
+    1,
+    1,
+    "NONE"
+   ],
+   [
+    "app.t.Leaf",
+    30,
+    "😀😃😄",
+    1,
+    1,
+    "dup"
+   ],
+   [
+    "app.t.Leaf",
+    20,
+    "dup",
+    2,
+    2,
+    "汉字テスト"
+   ],
+   [
+    "app.t.Leaf",
+    10,
+    "汉字テスト",
+    3,
+    3,
+    "dup"
+   ],
+   [
+    "app.t.Leaf",
+    0,
+    "dup",
+    4,
+    4,
+    "NONE"
+   ],
+   [
+    "app.t.Mid",
+    5,
+    "",
+    1,
+    1,
+    "café"
+   ],
+   [
+    "app.t.Mid",
+    -1,
+    "café",
+    2,
+    2,
+    "NONE"
+   ]
+  ],
+  "ordered": true,
+  "note": "Partitioned ROW_NUMBER/RANK with descending order and LAG using ascending order plus string default across INSTANCEOF hierarchy.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT l.value AS val, toString(l.name) AS name, COALESCE(v.tag, \"UNMAPPED\") AS tag, LENGTH(COALESCE(v.alt, \"?\")) AS altLen FROM app.t.Leaf l LEFT JOIN (VALUES (\"dup\", \"D\", \"xx\"), (\"汉字テスト\", \"CJK\", \"yyy\")) AS v(s, tag, alt) ON toString(l.name) = v.s ORDER BY l.value;",
+  "expected": [
+   [
+    0,
+    "dup",
+    "D",
+    2
+   ],
+   [
+    10,
+    "汉字テスト",
+    "CJK",
+    3
+   ],
+   [
+    20,
+    "dup",
+    "D",
+    2
+   ],
+   [
+    30,
+    "😀😃😄",
+    "UNMAPPED",
+    1
+   ]
+  ],
+  "ordered": true,
+  "note": "LEFT JOIN to inline VALUES on decoded Unicode string, COALESCE for unmatched rows, and LENGTH on ASCII values.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "WITH u AS ((SELECT toString(b.name) AS label, b.value AS v, \"base\" AS src FROM INSTANCEOF app.t.Base b WHERE b.value < 0) UNION ALL (SELECT toString(l.parent.name) AS label, l.value AS v, \"leaf\" AS src FROM app.t.Leaf l WHERE l.value BETWEEN 0 AND 10 AND l.parent IS NOT NULL)) SELECT u.label AS label, u.src AS src, u.v AS v FROM u ORDER BY u.v DESC LIMIT 2 OFFSET 1;",
+  "expected": [
+   [
+    "",
+    "leaf",
+    0
+   ],
+   [
+    "café",
+    "base",
+    -1
+   ]
+  ],
+  "ordered": true,
+  "note": "UNION ALL inside CTE mixing depth-1 name and depth-2 parent.name paths, then ORDER BY with LIMIT/OFFSET.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT classof(x).@name AS cls, COUNT(*) AS cnt, SUM(x.value) AS total FROM app.t.* x WHERE toString(x.name) NOT IN (\"dup\", \"\") GROUP BY classof(x).@name ORDER BY classof(x).@name;",
+  "expected": [
+   [
+    "app.t.Base",
+    1,
+    0
+   ],
+   [
+    "app.t.Leaf",
+    2,
+    40
+   ],
+   [
+    "app.t.Mid",
+    1,
+    -1
+   ]
+  ],
+  "ordered": true,
+  "note": "Glob FROM app.t.* combined with NOT IN on decoded strings, classof grouping, and aggregate SUM over inherited fields.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT l.value AS val, COALESCE(NULLIF(toString(l.parent.name), \"\"), \"EMPTY_PARENT\") AS pname, CASE WHEN l.enabled = true THEN toString(l.parent.parent.name) ELSE \"OFF\" END AS gpname, toString(l.next.name) AS nextName FROM app.t.Leaf l ORDER BY l.value;",
+  "expected": [
+   [
+    0,
+    "EMPTY_PARENT",
+    "OFF",
+    "null"
+   ],
+   [
+    10,
+    "dup",
+    "汉字テスト",
+    "dup"
+   ],
+   [
+    20,
+    "汉字テスト",
+    "OFF",
+    "汉字テスト"
+   ],
+   [
+    30,
+    "😀😃😄",
+    "😀😃😄",
+    "😀😃😄"
+   ]
+  ],
+  "ordered": true,
+  "note": "NULLIF on empty String ref, COALESCE fallback, CASE, depth-3 parent.parent.name traversal, and null next path stringified.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT toString(b.name) AS nm, b.value AS val FROM INSTANCEOF app.t.Base b WHERE EXISTS (SELECT 1 FROM app.t.Leaf l WHERE l.enabled = true AND l.value >= 30) AND b.value BETWEEN 0 AND 30 AND toString(b.name) NOT IN (\"dup\", \"\") ORDER BY b.value DESC;",
+  "expected": [
+   [
+    "😀😃😄",
+    30
+   ],
+   [
+    "汉字テスト",
+    10
+   ],
+   [
+    "root-base",
+    0
+   ]
+  ],
+  "ordered": true,
+  "note": "Uncorrelated EXISTS subquery gating outer results combined with BETWEEN, NOT IN strings, and descending numeric order.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT COUNT(*) AS allLeaves, COUNT(*) FILTER (WHERE l.data IS NOT NULL) AS withData, COUNT(DISTINCT toString(l.name)) AS distinctNames, COUNT(DISTINCT toString(l.parent.name)) FILTER (WHERE l.parent IS NOT NULL) AS distinctParentNames, SUM(l.value) FILTER (WHERE l.enabled = true) AS enabledSum FROM app.t.Leaf l;",
+  "expected": [
+   [
+    4,
+    3,
+    3,
+    4,
+    40
+   ]
+  ],
+  "ordered": false,
+  "note": "Aggregate query stressing COUNT(*) FILTER on null refs, COUNT(DISTINCT decoded paths) with empty-string parent name, and filtered SUM.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "WITH common AS ((SELECT toString(l.name) AS s FROM app.t.Leaf l WHERE l.enabled = true) INTERSECT (SELECT toString(l.parent.name) AS s FROM app.t.Leaf l WHERE l.parent IS NOT NULL)) SELECT c.s AS s, REPLACE(c.s, \"テスト\", \"TEST\") AS edited FROM common c;",
+  "expected": [
+   [
+    "汉字テスト",
+    "汉字TEST"
+   ],
+   [
+    "😀😃😄",
+    "😀😃😄"
+   ]
+  ],
+  "ordered": false,
+  "note": "INTERSECT inside CTE between depth-1 leaf names and depth-2 parent names, then REPLACE on mixed CJK/emoji results.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "WITH vals AS ((SELECT l.value AS v, \"leaf\" AS src FROM app.t.Leaf l) UNION ALL (SELECT b.value AS v, \"long\" AS src FROM app.num.LongBox b)) SELECT x.v AS v, x.src AS src, x.v + 1 AS plusOne, ROW_NUMBER() OVER (ORDER BY x.v DESC) AS rn, DENSE_RANK() OVER (ORDER BY x.v DESC) AS dr, LEAD(x.v, 1, -1) OVER (ORDER BY x.v DESC) AS nextV FROM vals x ORDER BY x.v DESC;",
+  "expected": [
+   [
+    1234567890123,
+    "long",
+    1234567890124,
+    1,
+    1,
+    30
+   ],
+   [
+    30,
+    "leaf",
+    31,
+    2,
+    2,
+    20
+   ],
+   [
+    20,
+    "leaf",
+    21,
+    3,
+    3,
+    10
+   ],
+   [
+    10,
+    "leaf",
+    11,
+    4,
+    4,
+    0
+   ],
+   [
+    0,
+    "leaf",
+    1,
+    5,
+    5,
+    -1234567890123
+   ],
+   [
+    -1234567890123,
+    "long",
+    -1234567890122,
+    6,
+    6,
+    -1
+   ]
+  ],
+  "ordered": true,
+  "note": "UNION ALL CTE mixing int and long values, large-long arithmetic, ROW_NUMBER/DENSE_RANK, and LEAD with default over descending order.",
+  "dataset": "ds3"
+ }
+]

@@ -1,0 +1,36 @@
+[
+ {
+  "query": "SELECT COUNT(*), SUM(l.value), AVG(l.value), MIN(l.value), MAX(l.value) FROM app.t.Leaf l WHERE l.value > 100;",
+  "expected": [
+   [
+    0,
+    "null",
+    "null",
+    "null",
+    "null"
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "Empty-input aggregates: COUNT(*) is 0 while SUM/AVG/MIN/MAX return null on a zero-row match.",
+  "dataset": "ds3"
+ },
+ {
+  "query": "SELECT DISTINCT toString(l.name) FROM app.t.Leaf l;",
+  "expected": [
+   [
+    "dup"
+   ],
+   [
+    "汉字テスト"
+   ],
+   [
+    "😀😃😄"
+   ]
+  ],
+  "ordered": false,
+  "expect_error": false,
+  "note": "DISTINCT over duplicate string contents: leaf2 and leaf4 both resolve to \"dup\", leaving three distinct values.",
+  "dataset": "ds3"
+ }
+]

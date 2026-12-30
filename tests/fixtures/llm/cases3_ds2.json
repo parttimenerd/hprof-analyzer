@@ -1,0 +1,127 @@
+[
+ {
+  "query": "SELECT h.id AS id, toString(h.name) AS txt, RANK() OVER (ORDER BY toString(h.name)) AS rk, DENSE_RANK() OVER (ORDER BY toString(h.name)) AS drk FROM INSTANCEOF app.h.Base h WHERE h.id <= 5 ORDER BY txt, h.id;",
+  "expected": [
+   [
+    5,
+    "",
+    1,
+    1
+   ],
+   [
+    2,
+    "alpha",
+    2,
+    2
+   ],
+   [
+    4,
+    "alpha",
+    2,
+    2
+   ],
+   [
+    1,
+    "base-only",
+    4,
+    3
+   ],
+   [
+    3,
+    "café",
+    5,
+    4
+   ]
+  ],
+  "ordered": true,
+  "note": "RANK and DENSE_RANK over decoded strings with an alpha tie, empty string first, and gaps in RANK.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT h.id AS id, toString(h.name) AS txt, ROW_NUMBER() OVER (ORDER BY toString(h.name)) AS rn, LAG(toString(h.name), 1, \"START\") OVER (ORDER BY toString(h.name)) AS prev, LEAD(toString(h.name), 2, \"END\") OVER (ORDER BY toString(h.name)) AS next2 FROM INSTANCEOF app.h.Base h WHERE h.id IN (1,2,3,5,6) ORDER BY rn;",
+  "expected": [
+   [
+    5,
+    "",
+    1,
+    "START",
+    "base-only"
+   ],
+   [
+    2,
+    "alpha",
+    2,
+    "",
+    "café"
+   ],
+   [
+    1,
+    "base-only",
+    3,
+    "alpha",
+    "数据😀"
+   ],
+   [
+    3,
+    "café",
+    4,
+    "base-only",
+    "END"
+   ],
+   [
+    6,
+    "数据😀",
+    5,
+    "café",
+    "END"
+   ]
+  ],
+  "ordered": true,
+  "note": "ROW_NUMBER plus LAG/LEAD with offset and default values over uniquely ordered decoded strings, including empty string as a prior value.",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT COUNT(*) AS total, COUNT(n.next) AS nonnull_next, COUNT(*) FILTER (WHERE n.next IS NOT NULL) AS linked, COUNT(*) FILTER (WHERE n.next IS NULL) AS tail, COUNT(DISTINCT toString(n.key)) AS distinct_text, COUNT(DISTINCT n.key) AS distinct_keys FROM app.h.MapNode n;",
+  "expected": [
+   [
+    4,
+    3,
+    3,
+    1,
+    2,
+    4
+   ]
+  ],
+  "ordered": false,
+  "note": "Aggregate FILTER on null refs plus COUNT(DISTINCT) contrasting decoded text (2 values) with distinct String object references (4 objects despite shared alpha text).",
+  "dataset": "ds2"
+ },
+ {
+  "query": "SELECT h.id AS id, toString(h.name) AS nm, CASE WHEN toString(h.name) BETWEEN \"a\" AND \"d\" THEN true ELSE false END AS in_range FROM INSTANCEOF app.h.Base h WHERE h.id BETWEEN 2 AND 6 AND toString(h.name) NOT IN (\"base-only\", \"\") ORDER BY h.id;",
+  "expected": [
+   [
+    2,
+    "alpha",
+    true
+   ],
+   [
+    3,
+    "café",
+    true
+   ],
+   [
+    4,
+    "alpha",
+    true
+   ],
+   [
+    6,
+    "数据😀",
+    false
+   ]
+  ],
+  "ordered": true,
+  "note": "Numeric BETWEEN on id, string BETWEEN inside CASE, and NOT IN over inherited decoded name paths excluding empty string.",
+  "dataset": "ds2"
+ }
+]
