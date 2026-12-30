@@ -388,9 +388,25 @@ The database ships with 7 tables and 21 pre-built views covering class histogram
 
 See [docs/sqlite-export.md](docs/sqlite-export.md) for the full schema, OQL→SQL mapping, sample queries (including SQL-only queries OQL cannot express), and performance notes.
 
+### Report and OQL in one run (`--cache`)
+
+Without a query-ready disk cache every OQL query parses the whole dump again, on top of the parse the report needed. Add `--cache` to the run that produces the report and the same single parse also leaves a cache next to the dump (`<dump>.hprof-cache/`); later `query`, REPL, server and MCP queries start from it in seconds:
+
+```sh
+# one parse: report + query-ready cache (+ results of any --query embedded in the report)
+hprof-analyzer heap.hprof report.html --cache --query "SELECT COUNT(*) FROM java.lang.String"
+hprof-analyzer heap report heap.hprof --cache            # same cache, printed report section
+hprof-analyzer heap report heap.hprof --query "SELECT ..."   # --query implies --cache
+
+# later, no re-parse (the cache is used automatically when it is valid)
+hprof-analyzer query heap.hprof --query "SELECT t.name FROM java.lang.Thread t"
+```
+
+On a 5 GB dump the cache adds under 4% to the cache size and no measurable report time, and a query drops from 27 s to 1.5 s. Class-metadata queries, `@retainedHeapSize` queries, `SELECT ... FROM <class> WHERE ...` field queries, `toString(...)`, 2–3 hop reference paths and `@retainedHeapSize` next to field reads are served from the cache by seeking only the objects they touch (on the 34 GB reference dump a `UNION` of a path and a plain-field branch takes 1:05 instead of 12:31, same rows); dominators, edges, unscoped paths, subqueries and queries over most of the heap still parse the dump. See [docs/QUERY-CACHE.md](docs/QUERY-CACHE.md) for the trade-offs, validity rules and troubleshooting.
+
 ## Cached interactive analysis
 
-The `heap` subcommand group runs the full analysis once, writes a cache alongside the dump, and serves all results in ~1 s on every subsequent call. No flags or setup needed. This is the fastest interface for repeated exploration of the same dump.
+The `heap` subcommand group runs the full analysis once, writes a cache alongside the dump, and serves report sections and summaries in ~1 s on every subsequent call. No flags or setup needed. `heap query` and `query` read the cache too when it was written with `--cache` (see above); otherwise they parse the dump. This is the fastest interface for repeated exploration of the same dump.
 
 ```sh
 # First run: full analysis (5–15 min on large dumps), writes cache

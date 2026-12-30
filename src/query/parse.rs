@@ -47,6 +47,7 @@ pub enum Token {
     #[token("=")]
     Eq,
     #[token("!=")]
+    #[token("<>")]
     Ne,
     #[token("<=")]
     Le,
@@ -68,6 +69,10 @@ pub enum Token {
     Percent,
     #[token("||")]
     Concat,
+    // A `.` that does not continue an identifier: `classof(x).@name`. Identifier
+    // tokens swallow their own dots (`s.value.`), so this only lexes after `)`.
+    #[token(".")]
+    Dot,
 
     // @attribute — capture the name after '@' (must be non-empty).
     #[regex(r"@[A-Za-z_][A-Za-z0-9_.$]*", |lex| lex.slice()[1..].to_string())]
@@ -180,6 +185,7 @@ fn token_display(t: &Token) -> String {
         Token::Divide => "'/'".into(),
         Token::Percent => "'%'".into(),
         Token::Concat => "'||'".into(),
+        Token::Dot => "'.'".into(),
         Token::At(s) => format!("'@{s}'"),
         Token::Str(s) => format!("\"{s}\""),
         Token::Float(f) => format!("{f}"),
@@ -194,6 +200,10 @@ fn token_display(t: &Token) -> String {
 /// offending offset and slice.
 pub fn tokenize_spanned(src: &str) -> Result<Vec<(Token, SimpleSpan)>, String> {
     let mut out = Vec::new();
+    // A trailing statement terminator (`SELECT ... ;`) is accepted and ignored:
+    // every SQL-trained user and tool appends one. Only the END of the query is
+    // trimmed, so token offsets into `src` stay valid.
+    let src = src.trim_end_matches(|c: char| c == ';' || c.is_whitespace());
     let mut lex = Token::lexer(src);
     while let Some(res) = lex.next() {
         let span = lex.span();
@@ -417,17 +427,38 @@ where
                 None => base,
             }
         });
+    // `classof(x)` / `classof(x.f.g)` (+ optional MAT `.@name` suffix): class of the
+    // FROM object, or of the object a field path walks to. The path form lowers to
+    // a RefPath with a ClassOf tail (leading alias stripped by `normalize_attr`).
+    let classof_attr = ident_ci("classof")
+        .or(ident_ci("class_name"))
+        .ignore_then(just(Token::LParen))
+        .ignore_then(any_ident())
+        .then_ignore(just(Token::RParen))
+        .then_ignore(
+            just(Token::Dot)
+                .ignore_then(
+                    select! { Token::At(n) if matches!(n.as_str(), "name" | "className") => () },
+                )
+                .or_not(),
+        )
+        .map(|arg: String| {
+            if arg.contains('.') {
+                Attr::RefPath {
+                    hops: arg
+                        .trim_end_matches('.')
+                        .split('.')
+                        .map(str::to_string)
+                        .collect(),
+                    tail: Box::new(Attr::ClassOf),
+                    role: crate::query::ast::RefRole::ProjectionOnly,
+                }
+            } else {
+                Attr::ClassOf
+            }
+        });
     let attr = at_attr
-        .or(ident_ci("classof")
-            .ignore_then(just(Token::LParen))
-            .ignore_then(any_ident())
-            .then_ignore(just(Token::RParen))
-            .map(|_| Attr::ClassOf))
-        .or(ident_ci("class_name")
-            .ignore_then(just(Token::LParen))
-            .ignore_then(any_ident())
-            .then_ignore(just(Token::RParen))
-            .map(|_| Attr::ClassOf))
+        .or(classof_attr)
         .or(dom_fn("dominators").map(Attr::Dominators))
         .or(dom_fn("pathToRoot").map(Attr::PathToRoot))
         .or(dom_fn("dominatorof").map(Attr::DominatorOf))
@@ -2002,11 +2033,23 @@ where
                         union_branches: Vec::new(),
                         union_all: false,
                         union_limit: None,
+                        union_order_by: None,
+                        from_refs: Vec::new(),
                         group_by,
                         having,
                         intersect_branches: Vec::new(),
                         except_branches: Vec::new(),
                     };
+                    resolve_positional_order_by(&mut q);
+                    // Remember which fields were written `<alias>.<field>`: the
+                    // JOIN lift needs it once normalization has stripped the alias.
+                    if !q.joins.is_empty() {
+                        q.from_refs = crate::query::join_lift::collect_from_refs(&q);
+                    }
+                    // Window / ORDER BY keys that are not (unambiguously) output
+                    // columns become hidden trailing select items, so every
+                    // engine evaluates them where the object data exists.
+                    hoist_hidden_keys(&mut q);
                     // Now the alias is known, rewrite dotted `Field`s into N-hop
                     // `RefPath`s (a single segment after alias-strip stays a Field).
                     normalize_query_ref_paths(&mut q);
@@ -2043,33 +2086,88 @@ where
         .or_not();
     // INTERSECT and EXCEPT tails: a bare `SELECT ...` branch (no parenthesized
     // form needed — unlike UNION, INTERSECT/EXCEPT do not have a trailing LIMIT).
-    let intersect_tail = ident_ci("INTERSECT")
+    let set_branch = just(Token::LParen)
         .ignore_then(base_query.clone())
+        .then_ignore(just(Token::RParen))
+        .or(base_query.clone());
+    let intersect_tail = ident_ci("INTERSECT")
+        .ignore_then(set_branch.clone())
         .repeated()
         .collect::<Vec<Query>>();
     let except_tail = ident_ci("EXCEPT")
-        .ignore_then(base_query.clone())
+        .ignore_then(set_branch)
         .repeated()
         .collect::<Vec<Query>>();
+    // Trailing `ORDER BY` / `OFFSET` after a parenthesised last branch bind to the
+    // whole combined result (a bare last branch swallows them itself; see below).
+    let trailing_order = ident_ci("ORDER")
+        .ignore_then(ident_ci("BY"))
+        .ignore_then(
+            expr.clone()
+                .labelled("ORDER BY expression")
+                .then(
+                    ident_ci("ASC")
+                        .to(SortDir::Asc)
+                        .or(ident_ci("DESC").to(SortDir::Desc))
+                        .or_not()
+                        .map(|d| d.unwrap_or(SortDir::Asc)),
+                )
+                .separated_by(just(Token::Comma))
+                .at_least(1)
+                .collect::<Vec<_>>(),
+        )
+        .map(|keys| OrderBy { keys })
+        .or_not();
+    let trailing_offset = ident_ci("OFFSET")
+        .ignore_then(select! { Token::Int(n) if n >= 0 => n as u64 }.labelled("OFFSET count"))
+        .or_not();
+    // The head itself may be parenthesised: `(SELECT ...) UNION (SELECT ...)`.
+    let head_query = just(Token::LParen)
+        .ignore_then(base_query.clone())
+        .then_ignore(just(Token::RParen))
+        .or(base_query.clone());
     // UNION (ALL)? branch: `UNION ALL` keeps duplicates, plain `UNION` deduplicates.
     let union_with_all = ident_ci("UNION")
         .ignore_then(ident_ci("ALL").or_not().map(|a| a.is_some()))
         .then(union_branch)
         .map(|(is_all, (q, paren))| (q, paren, is_all));
-    base_query
-        .clone()
+    head_query
         .then(union_with_all.repeated().collect::<Vec<_>>())
         .then(intersect_tail)
         .then(except_tail)
+        .then(trailing_order)
         .then(trailing_limit)
+        .then(trailing_offset)
         .then_ignore(end())
         .validate(
-            |((((mut head, union_tail), intersects), excepts), trailing): (
-                (((Query, Vec<(Query, bool, bool)>), Vec<Query>), Vec<Query>),
+            |(
+                (((((mut head, union_tail), intersects), excepts), trailing_ob), trailing),
+                trailing_off,
+            ): (
+                (
+                    (
+                        (((Query, Vec<(Query, bool, bool)>), Vec<Query>), Vec<Query>),
+                        Option<OrderBy>,
+                    ),
+                    Option<u64>,
+                ),
                 Option<u64>,
             ),
              e,
              emitter| {
+                // A trailing ORDER BY after the last branch orders the whole
+                // concatenated result; with no UNION it is the query's own.
+                let has_union = !union_tail.is_empty();
+                if let Some(ob) = trailing_ob {
+                    if has_union {
+                        head.union_order_by = Some(ob);
+                    } else {
+                        head.order_by = Some(ob);
+                    }
+                }
+                if let Some(o) = trailing_off {
+                    head.offset = Some(o);
+                }
                 // DECISION (MAT gap #6): a trailing `LIMIT n` after a UNION binds
                 // UNION-WIDE (applied to the whole concatenated result), matching
                 // Eclipse MAT — NOT to a single branch. Two forms reach here:
@@ -2101,9 +2199,23 @@ where
                                 head.union_limit = Some(n);
                             }
                             if last.order_by.is_some() {
-                                head.order_by = last.order_by.take();
+                                head.union_order_by = last.order_by.take();
+                            }
+                            // An OFFSET swallowed together with the LIMIT binds
+                            // union-wide too (it would otherwise skip rows of the
+                            // last branch only).
+                            if let Some(o) = last.offset.take() {
+                                head.offset = Some(o);
                             }
                         }
+                    }
+                }
+                // A trailing `LIMIT n` that follows an OFFSET (`... OFFSET 1 LIMIT 2`)
+                // is not absorbed by the base query; without a UNION it used to be
+                // dropped silently, returning every row.
+                if head.union_branches.is_empty() {
+                    if let Some(n) = trailing {
+                        head.limit = Some(n);
                     }
                 }
                 // INTERSECT and EXCEPT: validate that they are not mixed in the
@@ -2146,6 +2258,150 @@ where
                 head
             },
         )
+}
+
+/// Name prefix of a hidden key column (never part of a query's visible result).
+pub(crate) const HIDDEN_KEY_PREFIX: &str = "__hk";
+
+/// True for the alias of a hidden key column added by [`hoist_hidden_keys`].
+pub(crate) fn is_hidden_key(name: &str) -> bool {
+    name.strip_prefix(HIDDEN_KEY_PREFIX)
+        .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `ORDER BY 2 DESC`: a 1-based column position names that SELECT item. The
+/// literal used to be an (ignored) constant sort key.
+fn resolve_positional_order_by(q: &mut Query) {
+    let Some(ob) = q.order_by.as_mut() else {
+        return;
+    };
+    for (key, _) in ob.keys.iter_mut() {
+        let Expr::Lit(crate::query::ast::Value::Int(n)) = key else {
+            continue;
+        };
+        if *n < 1 || *n as usize > q.select.len() {
+            continue;
+        }
+        let i = *n as usize - 1;
+        if let Some(Some(alias)) = q.select_aliases.get(i) {
+            *key = Expr::Attr(Attr::Field(alias.clone()));
+        } else if let Some(e) = select_item_as_alias_expr(&q.select[i]) {
+            *key = e;
+        }
+    }
+}
+
+/// Make every key a later stage needs a real column of the heap scan.
+///
+/// A window's `PARTITION BY` / `ORDER BY` keys and `LAG`/`LEAD` argument are
+/// resolved against the query's output columns by name. A key that is not an
+/// output column (`ROW_NUMBER() OVER (ORDER BY i.price)` with only `i.qty`
+/// selected), or whose name an output alias shadows (`SELECT i.price AS qty ..
+/// ORDER BY i.qty`), used to be silently dropped, and the ranking degraded to
+/// "all rows tie". Each such key is appended as a hidden select item
+/// `__hkN` (and the key rewritten to name it), which every execution path
+/// (scan, cached, escalated/late) already carries through prune, sort and
+/// LIMIT like any column; `collapse_union_results` removes it from the output.
+///
+/// Must run BEFORE ref-path normalization: the raw key still says whether it
+/// was written `i.qty` (the FROM object's field) or bare `qty` (a SELECT alias).
+fn hoist_hidden_keys(q: &mut Query) {
+    use crate::query::ast::FromSource;
+    if q.distinct
+        || q.retained_set
+        || !q.group_by.is_empty()
+        || !q.joins.is_empty()
+        || !matches!(
+            q.from,
+            FromSource::Class(_) | FromSource::Object { .. } | FromSource::Entries { .. }
+        )
+        || q.select.iter().any(|s| {
+            matches!(
+                s,
+                SelectItem::Aggregate { .. }
+                    | SelectItem::Star
+                    | SelectItem::Path { .. }
+                    | SelectItem::Jsonify { .. }
+            )
+        })
+    {
+        return;
+    }
+    let has_window = q
+        .select
+        .iter()
+        .any(|s| matches!(s, SelectItem::Window { .. }));
+    if q.select_aliases.len() < q.select.len() {
+        q.select_aliases.resize(q.select.len(), None);
+    }
+    let aliases: std::collections::HashSet<String> =
+        q.select_aliases.iter().flatten().cloned().collect();
+    let mut hidden: Vec<Expr> = Vec::new();
+    let mut hoist = |e: &mut Expr, hidden: &mut Vec<Expr>| {
+        match e {
+            // A SELECT alias reference is resolved by the alias rewrite later.
+            Expr::Attr(Attr::Field(n)) if aliases.contains(n.as_str()) => return,
+            Expr::Lit(_) => return,
+            _ => {}
+        }
+        let idx = match hidden.iter().position(|h| *h == *e) {
+            Some(i) => i,
+            None => {
+                hidden.push(e.clone());
+                hidden.len() - 1
+            }
+        };
+        *e = Expr::Attr(Attr::Field(format!("{HIDDEN_KEY_PREFIX}{idx}")));
+    };
+    if has_window {
+        for item in q.select.iter_mut() {
+            if let SelectItem::Window { arg, over, .. } = item {
+                // Only a bare attribute argument: LAG/LEAD reject any other
+                // expression at plan time (kept as that error).
+                if let Some(a) = arg {
+                    if matches!(**a, Expr::Attr(_)) {
+                        hoist(a, &mut hidden);
+                    }
+                }
+                for e in over.partition_by.iter_mut() {
+                    hoist(e, &mut hidden);
+                }
+                for (e, _) in over.order_by.iter_mut() {
+                    hoist(e, &mut hidden);
+                }
+            }
+        }
+    }
+    // `ORDER BY i.qty` while `qty` is also the alias of another column.
+    if let (Some(ob), Some(from_alias)) = (q.order_by.as_mut(), q.alias.as_deref()) {
+        for (key, _) in ob.keys.iter_mut() {
+            let Expr::Attr(Attr::Field(name)) = key else {
+                continue;
+            };
+            let Some(field) = name.strip_prefix(&format!("{from_alias}.")) else {
+                continue;
+            };
+            if field.contains('.') || !aliases.contains(field) {
+                continue;
+            }
+            // Same field projected under its own name: not a collision.
+            let shadowed = q.select.iter().zip(&q.select_aliases).any(|(it, al)| {
+                al.as_deref() == Some(field)
+                    && !matches!(it, SelectItem::Attr(Attr::Field(f)) if f == name || f == field)
+            });
+            if shadowed {
+                hoist(key, &mut hidden);
+            }
+        }
+    }
+    for (i, e) in hidden.into_iter().enumerate() {
+        q.select.push(match e {
+            Expr::Attr(a) => SelectItem::Attr(a),
+            other => SelectItem::Expr(Box::new(other)),
+        });
+        q.select_aliases
+            .push(Some(format!("{HIDDEN_KEY_PREFIX}{i}")));
+    }
 }
 
 /// Rewrite dotted `Attr::Field` values in a query into N-hop `Attr::RefPath`s,
@@ -2362,10 +2618,15 @@ fn tostring_path(arg: &str, alias: Option<&str>) -> Option<Attr> {
     }
     let hops: Vec<String> = stripped.split('.').map(str::to_string).collect();
     let last = hops.last().cloned().unwrap_or_default();
+    let foreign = alias.is_some_and(|al| !arg.starts_with(&format!("{al}.")));
     Some(Attr::RefPath {
         hops,
         tail: Box::new(Attr::ToString(last)),
-        role: crate::query::ast::RefRole::ProjectionOnly,
+        role: if foreign {
+            crate::query::ast::RefRole::ForeignHead
+        } else {
+            crate::query::ast::RefRole::ProjectionOnly
+        },
     })
 }
 
@@ -2471,7 +2732,7 @@ fn normalize_predicate(pred: &mut Predicate, alias: Option<&str>) {
 }
 
 /// Recurse into an `Expr`, normalizing all `Attr` leaves with `normalize_attr`.
-fn normalize_expr(e: &mut Expr, alias: Option<&str>) {
+pub(crate) fn normalize_expr(e: &mut Expr, alias: Option<&str>) {
     match e {
         Expr::Attr(a) => normalize_attr(a, alias),
         Expr::Lit(_) => {}
@@ -2557,6 +2818,9 @@ fn normalize_attr(a: &mut Attr, alias: Option<&str>) {
         if let Some(al) = alias {
             if hops.first().map(String::as_str) == Some(al) {
                 hops.remove(0);
+            } else if !hops.is_empty() {
+                // leading hop is not our own alias: a foreign head (correlation marker)
+                *role = RefRole::ForeignHead;
             }
         }
         if hops.is_empty() {
@@ -2612,10 +2876,17 @@ fn normalize_attr(a: &mut Attr, alias: Option<&str>) {
         return;
     }
     let (tail, hops) = segs.split_last().unwrap();
+    // Was our own alias stripped? If an alias is known and the name did not start
+    // with it, the leading segment is a foreign head (see `RefRole::ForeignHead`).
+    let foreign = alias.is_some_and(|al| !name.starts_with(&format!("{al}.")));
     *a = Attr::RefPath {
         hops: hops.iter().map(|s| s.to_string()).collect(),
         tail: Box::new(Attr::Field((*tail).to_string())),
-        role: RefRole::ProjectionOnly,
+        role: if foreign {
+            RefRole::ForeignHead
+        } else {
+            RefRole::ProjectionOnly
+        },
     };
 }
 
@@ -3556,6 +3827,16 @@ fn parse_tokens(
     src: &str,
     ctx: &ParseContext<'_>,
 ) -> Result<Query, String> {
+    let mut q = parse_tokens_raw(toks, src, ctx)?;
+    crate::query::plan::normalize_late_leaves(&mut q);
+    Ok(q)
+}
+
+fn parse_tokens_raw(
+    toks: &[(Token, SimpleSpan)],
+    src: &str,
+    ctx: &ParseContext<'_>,
+) -> Result<Query, String> {
     let Some((cte_parts, main_toks)) = split_with_clause(toks)? else {
         let eoi: SimpleSpan = (src.len()..src.len()).into();
         let stream = Stream::from_iter(toks.to_vec()).map(eoi, |(t, s)| (t, s));
@@ -3595,7 +3876,9 @@ fn parse_tokens(
         }
         ctes.push(Cte { name, query: body });
     }
-    let mut main = parse_tokens(main_toks, src, ctx)?;
+    // Raw parse: the caller normalizes (and join-lifts) AFTER the CTE references
+    // are substituted, so `FROM x JOIN …` lifts over the CTE body, not the name.
+    let mut main = parse_tokens_raw(main_toks, src, ctx)?;
     substitute_ctes(&mut main, &ctes);
     main.ctes = ctes;
     Ok(main)
@@ -3730,7 +4013,10 @@ pub fn parse_diagnostics(src: &str, ctx: &ParseContext<'_>) -> Result<Query, Vec
     let eoi: SimpleSpan = (src.len()..src.len()).into();
     let stream = Stream::from_iter(toks).map(eoi, |(t, s): (Token, SimpleSpan)| (t, s));
     match parser().parse(stream).into_result() {
-        Ok(q) => Ok(q),
+        Ok(mut q) => {
+            crate::query::plan::normalize_late_leaves(&mut q);
+            Ok(q)
+        }
         Err(errs) => {
             let mut diags: Vec<ParseDiagnostic> = Vec::new();
             for e in &errs {
@@ -3908,6 +4194,8 @@ mod tests {
             union_branches: Vec::new(),
             union_all: false,
             union_limit: None,
+            union_order_by: None,
+            from_refs: Vec::new(),
             group_by: Vec::new(),
             having: None,
             intersect_branches: Vec::new(),
@@ -7882,5 +8170,98 @@ mod tests {
         // The CLI rendering is unchanged: still the ariadne text.
         let rendered = parse_or_report("SELECT *\nFROM java.lang.String WHERE )").unwrap_err();
         assert!(rendered.contains("query"), "{rendered}");
+    }
+
+    // ── classof(path) and the MAT `classof(x).@name` suffix ──────────────────
+
+    fn first_where_lhs(q: &Query) -> crate::query::ast::Expr {
+        match q.where_.as_ref().expect("WHERE") {
+            Predicate::Compare { lhs, .. } => lhs.clone(),
+            other => panic!("expected Compare, got {other:?}"),
+        }
+    }
+
+    /// `classof(n.val).@name` used to fail in the tokenizer (no token for the `.`
+    /// after `)`); it is the same class-name value as `classof(n.val)`.
+    #[test]
+    fn classof_path_with_at_name_suffix_parses_as_refpath_classof() {
+        for src in [
+            r#"SELECT n FROM X n WHERE classof(n.val).@name = "a.B""#,
+            r#"SELECT n FROM X n WHERE (classof(n.val).@name = "a.B")"#,
+            r#"SELECT n FROM X n WHERE classof(n.val) = "a.B""#,
+            r#"SELECT n FROM X n WHERE CLASSOF(n.val).@className = "a.B""#,
+        ] {
+            let q = parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            match first_where_lhs(&q) {
+                crate::query::ast::Expr::Attr(Attr::RefPath { hops, tail, .. }) => {
+                    assert_eq!(hops, vec!["val".to_string()], "{src}");
+                    assert!(matches!(*tail, Attr::ClassOf), "{src}");
+                }
+                other => panic!("{src}: expected RefPath{{val, ClassOf}}, got {other:?}"),
+            }
+        }
+    }
+
+    /// The bare alias form keeps meaning "class of the FROM object", with or
+    /// without the `.@name` suffix.
+    #[test]
+    fn classof_bare_alias_with_and_without_suffix() {
+        for src in [
+            "SELECT classof(s) FROM java.lang.String s",
+            "SELECT classof(s).@name FROM java.lang.String s",
+        ] {
+            let q = parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            assert_eq!(q.select, vec![attr_sel(Attr::ClassOf)], "{src}");
+        }
+    }
+
+    /// Deeper paths keep every hop below the alias.
+    #[test]
+    fn classof_deep_path_keeps_all_hops() {
+        let q = parse("SELECT classof(n.val.cache.store).@name FROM X n").unwrap();
+        match &q.select[..] {
+            [SelectItem::Attr(Attr::RefPath { hops, tail, .. })] => {
+                assert_eq!(hops, &["val", "cache", "store"]);
+                assert!(matches!(**tail, Attr::ClassOf));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // ── SQL-style spellings: `<>`, parenthesised set-operation branches ──────
+
+    #[test]
+    fn angle_bracket_not_equal_is_ne() {
+        let q = parse("SELECT s FROM java.lang.String s WHERE s.hash <> 0").unwrap();
+        match q.where_ {
+            Some(Predicate::Compare { op, .. }) => assert_eq!(op, CompareOp::Ne),
+            other => panic!("{other:?}"),
+        }
+        // `<` and `<=` are unaffected
+        assert!(parse("SELECT s FROM java.lang.String s WHERE s.hash < 1").is_ok());
+        assert!(parse("SELECT s FROM java.lang.String s WHERE s.hash <= 1").is_ok());
+    }
+
+    #[test]
+    fn parenthesised_head_and_set_branches_parse() {
+        for src in [
+            "(SELECT a FROM A a) UNION (SELECT b FROM B b)",
+            "(SELECT a FROM A a) UNION ALL (SELECT b FROM B b) ORDER BY a",
+            "(SELECT a FROM A a) UNION (SELECT b FROM B b) ORDER BY a DESC LIMIT 5 OFFSET 2",
+            "SELECT a FROM A a INTERSECT (SELECT b FROM B b)",
+            "(SELECT a FROM A a) EXCEPT (SELECT b FROM B b)",
+        ] {
+            let q = parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let branches =
+                q.union_branches.len() + q.intersect_branches.len() + q.except_branches.len();
+            assert_eq!(branches, 1, "{src}");
+        }
+        let q =
+            parse("(SELECT a FROM A a) UNION (SELECT b FROM B b) ORDER BY a DESC LIMIT 5 OFFSET 2")
+                .unwrap();
+        // The ORDER BY after the last branch orders the whole union result.
+        assert!(q.union_order_by.is_some() && q.order_by.is_none());
+        assert_eq!(q.union_limit, Some(5));
+        assert_eq!(q.offset, Some(2));
     }
 }

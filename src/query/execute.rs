@@ -37,6 +37,10 @@ pub struct QueryExecState {
     /// rather than on rows — because a carry's rows are projected from the carried
     /// indices and may be reordered/capped by the late stage.
     row_src_by_slot: std::collections::HashMap<usize, Vec<u32>>,
+    /// Per-slot re-aggregation logs of scan-time aggregates (GROUP BY and
+    /// non-shallow pure aggregates) on reachable-only runs; consumed by
+    /// `prune_cross_phase_reachable`, which re-aggregates over reachable objects.
+    group_logs: std::collections::HashMap<usize, GroupLog>,
 }
 
 impl QueryExecState {
@@ -55,6 +59,9 @@ impl QueryExecState {
         if let Some(v) = src {
             self.row_src_by_slot.insert(slot, v);
         }
+    }
+    pub(crate) fn push_group_log(&mut self, slot: usize, log: GroupLog) {
+        self.group_logs.insert(slot, log);
     }
     pub fn push_cross_phase(&mut self, slot: usize, name: String, plan: QueryPlan, carry: Carry) {
         self.pending.push(CrossPhaseEntry {
@@ -110,6 +117,14 @@ impl QueryExecState {
     pub fn prune_cross_phase_reachable(&mut self, dfn: &[u32]) {
         use crate::query::carry::CarryLayout;
         use crate::query::plan::StageOp;
+
+        // Scan-time aggregates (GROUP BY, field-argument aggregates) folded every
+        // matched object; re-fold only the reachable ones.
+        for (slot, log) in std::mem::take(&mut self.group_logs) {
+            if let Some((_, r)) = self.finished.iter_mut().find(|(s, _)| *s == slot) {
+                log.apply(dfn, r);
+            }
+        }
 
         for entry in &mut self.pending {
             let row_expanding = entry.plan.late_ops.iter().any(|op| {
@@ -284,6 +299,8 @@ pub struct SingleScanExecutor<'a, R: ClassResolver> {
     /// + LIMIT truncate so the caller can prune rows by GC-reachability using the
     ///   EXACT source index (not a lossy re-read of the projected row value).
     row_src: Option<Vec<u32>>,
+    /// Reachable-only re-aggregation log (see [`GroupLog`]); `None` unless armed.
+    gb_log: Option<GroupLog>,
     /// GROUP BY accumulator: maps each unique key vector (encoded as a canonical
     /// Debug string to avoid Float/Hash issues) to (original key Vec, per-column
     /// AggAcc row). `None` when StageKind != GroupBy.
@@ -308,6 +325,12 @@ pub struct SingleScanExecutor<'a, R: ClassResolver> {
     /// can sort on them even when they were not selected. Empty when all ORDER BY
     /// keys appear in the SELECT list (the common case, zero overhead).
     extra_sort_attrs: Vec<Expr>,
+    /// Carry mode: ORDER BY keys that are not output columns, as (position in the
+    /// ORDER BY list, key). Plain-field keys are captured at scan time because
+    /// the late window has no instance data to read them from.
+    late_sort_keys: Vec<(usize, Expr)>,
+    /// Plain-field values the late phase cannot recompute (see `plan::late_slots`).
+    late_slots: Vec<crate::query::plan::LateSlot>,
     /// PARTITION BY attrs not in the projected columns, appended as hidden
     /// trailing values after the ORDER BY extras so `apply_window_functions`
     /// can resolve them (OQL-40). Stripped after window evaluation.
@@ -629,7 +652,10 @@ pub(crate) fn eval_agg_arg_shallow_only(item: &SelectItem, shallow: u32) -> Opti
     }
     match item {
         SelectItem::Aggregate { func, arg, .. } => match func {
-            AggFunc::Count => Some(QueryValue::Int(1)), // contributes 1 per object
+            // COUNT(*) contributes 1 per object; COUNT(expr) skips NULLs, which the
+            // shallow array cannot tell.
+            AggFunc::Count if matches!(arg.as_ref(), SelectItem::Star) => Some(QueryValue::Int(1)),
+            AggFunc::Count => None,
             AggFunc::Sum | AggFunc::Avg | AggFunc::Stddev | AggFunc::Min | AggFunc::Max => {
                 match arg.as_ref() {
                     SelectItem::Star => None, // COUNT(*) is handled above; SUM(*) is invalid
@@ -646,6 +672,241 @@ pub(crate) fn eval_agg_arg_shallow_only(item: &SelectItem, shallow: u32) -> Opti
     }
 }
 
+/// Finalize a GROUP BY accumulator map into output rows: key-ordered groups,
+/// HAVING, window functions, ORDER BY and LIMIT. Shared by the scan-time
+/// finish and the reachable-only re-aggregation ([`GroupLog::apply`]).
+pub(crate) fn finalize_group_rows(
+    query: &Query,
+    plan: &QueryPlan,
+    columns: &[QueryColumn],
+    like_regexes: &std::collections::HashMap<String, regex::Regex>,
+    group_map: std::collections::HashMap<String, (Vec<QueryValue>, Vec<AggAcc>)>,
+) -> Vec<Vec<QueryValue>> {
+    let mut rows: Vec<Vec<QueryValue>> = Vec::with_capacity(group_map.len());
+    // HashMap iteration order differs run to run; emit groups in key order
+    // so an un-ORDERed GROUP BY is reproducible.
+    let mut groups: Vec<_> = group_map.into_iter().collect();
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_key_str, (key, accs)) in groups {
+        // Finalize all accumulators first (consuming them).
+        let finalized: Vec<QueryValue> = accs.into_iter().map(finalize_agg_acc).collect();
+        // Build one output row: aggregates from finalized acc, non-aggregates
+        // from the GROUP BY key vector matched by position in group_by_exprs.
+        let row: Vec<QueryValue> = query
+            .select
+            .iter()
+            .enumerate()
+            .map(|(i, item)| match item {
+                SelectItem::Aggregate { .. } => {
+                    finalized.get(i).cloned().unwrap_or(QueryValue::Null)
+                }
+                // Window columns are filled in post-GROUP-BY by apply_window_functions.
+                SelectItem::Window { .. } => QueryValue::Null,
+                _ => {
+                    // Non-aggregate: find the matching GROUP BY key by position.
+                    // group_by_exprs[j] corresponds to key[j]; find the first
+                    // group_by_expr that structurally matches this select item.
+                    let col_name = column_name(item);
+                    let gb_match = plan.group_by_exprs.iter().enumerate().find(|(_, ge)| {
+                        // Match by column name equality: the select item's
+                        // display name should match the group-by expr's name.
+                        let ge_name = expr_name(ge);
+                        ge_name == col_name
+                            || match (ge, item) {
+                                (Expr::Attr(ga), SelectItem::Attr(a)) => ga == a,
+                                (Expr::Attr(ga), SelectItem::Expr(e)) => {
+                                    matches!(e.as_ref(), Expr::Attr(ea) if ea == ga)
+                                }
+                                _ => false,
+                            }
+                    });
+                    match gb_match {
+                        Some((j, _)) => key.get(j).cloned().unwrap_or(QueryValue::Null),
+                        // E-01: no matching GROUP BY key → NULL, not first key.
+                        None => QueryValue::Null,
+                    }
+                }
+            })
+            .collect();
+        // Apply HAVING filter.
+        let having_ok = plan
+            .having_terms
+            .iter()
+            .all(|term| eval_having_term(&term.pred, &row, &key, query, columns, like_regexes));
+        if having_ok {
+            rows.push(row);
+        }
+    }
+    // Apply window functions (post-GROUP-BY, pre-ORDER-BY).
+    apply_window_functions(&mut rows, columns, query, 0, &[]);
+    // Apply ORDER BY.
+    if let Some(ob) = &query.order_by {
+        let resolved = resolve_order_by_keys(query, columns, ob);
+        if !resolved.is_empty() {
+            sort_rows_by_columns(&mut rows, &resolved);
+        }
+    }
+    // Apply LIMIT.
+    if let Some(limit) = plan.limit {
+        if rows.len() > limit as usize {
+            rows.truncate(limit as usize);
+        }
+    }
+    rows
+}
+
+/// Per-matched-object log of a scan-time aggregate (GROUP BY, or a pure
+/// aggregate whose arguments the shallow-size recompute cannot rebuild), kept
+/// only on reachable-only runs. The scan folds EVERY matched object into the
+/// accumulators before GC reachability is known; once it is, [`GroupLog::apply`]
+/// re-folds just the reachable records and re-finalizes the result, so the
+/// answer matches the one over reachable objects only.
+///
+/// Compact: 16 bytes per object (source index, interned group id, FILTER
+/// bitmask) plus one `QueryValue` per non-`*` aggregate argument.
+pub(crate) struct GroupLog {
+    query: Query,
+    plan: QueryPlan,
+    like_regexes: std::collections::HashMap<String, regex::Regex>,
+    /// Interned group keys: id -> (canonical key string, key vector).
+    key_ids: std::collections::HashMap<String, u32>,
+    keys: Vec<(String, Vec<QueryValue>)>,
+    src: Vec<u32>,
+    kid: Vec<u32>,
+    filt: Vec<u64>,
+    /// Select positions whose aggregate argument value is stored (non-`*`).
+    val_items: Vec<usize>,
+    vals: Vec<QueryValue>,
+}
+
+impl GroupLog {
+    fn new(
+        query: &Query,
+        plan: &QueryPlan,
+        like_regexes: &std::collections::HashMap<String, regex::Regex>,
+    ) -> Option<Self> {
+        // The FILTER bitmask is one u64; wider SELECT lists keep the unpruned result.
+        if query.select.len() > 64 {
+            return None;
+        }
+        let val_items = query
+            .select
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| match it {
+                SelectItem::Aggregate { arg, .. } if !matches!(arg.as_ref(), SelectItem::Star) => {
+                    Some(i)
+                }
+                _ => None,
+            })
+            .collect();
+        Some(Self {
+            query: query.clone(),
+            plan: plan.clone(),
+            like_regexes: like_regexes.clone(),
+            key_ids: std::collections::HashMap::new(),
+            keys: Vec::new(),
+            src: Vec::new(),
+            kid: Vec::new(),
+            filt: Vec::new(),
+            val_items,
+            vals: Vec::new(),
+        })
+    }
+
+    fn record(
+        &mut self,
+        src: usize,
+        key_str: &str,
+        key: &[QueryValue],
+        values: &[QueryValue],
+        filter_passes: &[bool],
+    ) {
+        let id = match self.key_ids.get(key_str) {
+            Some(&id) => id,
+            None => {
+                let id = self.keys.len() as u32;
+                self.key_ids.insert(key_str.to_string(), id);
+                self.keys.push((key_str.to_string(), key.to_vec()));
+                id
+            }
+        };
+        self.src.push(src as u32);
+        self.kid.push(id);
+        let mut mask = 0u64;
+        for (i, &p) in filter_passes.iter().enumerate() {
+            if p {
+                mask |= 1 << i;
+            }
+        }
+        self.filt.push(mask);
+        for &i in &self.val_items {
+            self.vals.push(values[i].clone());
+        }
+    }
+
+    /// Re-aggregate over the reachable records and overwrite `r`'s rows.
+    fn apply(&self, dfn: &[u32], r: &mut QueryResult) {
+        let grouped = !self.query.group_by.is_empty();
+        // A pure aggregate yields exactly one row; anything else means the scan
+        // result is not the plain aggregate this log describes (LIMIT 0, error).
+        if r.error.is_some() || (!grouped && r.rows.len() != 1) {
+            return;
+        }
+        let select = &self.query.select;
+        let stride = self.val_items.len();
+        let mut map: std::collections::HashMap<String, (Vec<QueryValue>, Vec<AggAcc>)> =
+            std::collections::HashMap::new();
+        if !grouped {
+            // Zero reachable objects still produce one (empty-aggregate) row.
+            map.insert(
+                String::new(),
+                (Vec::new(), select.iter().map(init_agg_acc).collect()),
+            );
+        }
+        for rec in 0..self.src.len() {
+            let reachable = dfn
+                .get(self.src[rec] as usize)
+                .is_some_and(|&d| d != u32::MAX);
+            if !reachable {
+                continue;
+            }
+            let (key_str, key) = &self.keys[self.kid[rec] as usize];
+            let entry = map
+                .entry(key_str.clone())
+                .or_insert_with(|| (key.clone(), select.iter().map(init_agg_acc).collect()));
+            let mask = self.filt[rec];
+            let base = rec * stride;
+            for (i, (acc, item)) in entry.1.iter_mut().zip(select.iter()).enumerate() {
+                if mask & (1 << i) == 0 {
+                    continue;
+                }
+                let value = match item {
+                    SelectItem::Aggregate { arg, .. } => {
+                        if matches!(arg.as_ref(), SelectItem::Star) {
+                            QueryValue::Int(1)
+                        } else {
+                            let pos = self.val_items.iter().position(|&x| x == i).unwrap_or(0);
+                            self.vals[base + pos].clone()
+                        }
+                    }
+                    _ => QueryValue::Null,
+                };
+                fold_agg_acc(acc, value);
+            }
+        }
+        let columns = query_columns(&self.query);
+        let rows = if grouped {
+            finalize_group_rows(&self.query, &self.plan, &columns, &self.like_regexes, map)
+        } else {
+            let (_, accs) = map.into_values().next().unwrap_or_default();
+            vec![accs.into_iter().map(finalize_agg_acc).collect()]
+        };
+        r.row_count = rows.len() as u64;
+        r.rows = rows;
+    }
+}
+
 /// Recompute a P1-finished aggregate QueryResult using only the pruned
 /// (reachable-only) source indices and the shallow-size array. Returns a
 /// replacement QueryResult or `None` when the recomputation is unsupported
@@ -658,6 +919,18 @@ pub(crate) fn recompute_agg_from_reachable(
 ) -> Option<QueryResult> {
     // Only handle pure aggregate queries (no GROUP BY) with a single output row.
     if !query.group_by.is_empty() || original.rows.len() != 1 {
+        return None;
+    }
+    // FILTER (WHERE ..) needs per-object field values the shallow array lacks.
+    if query.select.iter().any(|it| {
+        matches!(
+            it,
+            SelectItem::Aggregate {
+                filter: Some(_),
+                ..
+            }
+        )
+    }) {
         return None;
     }
     // Try to recompute each aggregate column from the pruned source indices.
@@ -1117,11 +1390,14 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             agg_acc,
             target_index,
             row_src: None,
+            gb_log: None,
             group_map,
             exists_bools: Vec::new(),
             exists_cursor: std::cell::Cell::new(0),
             in_cursor: std::cell::Cell::new(0),
             extra_sort_attrs,
+            late_sort_keys: Vec::new(),
+            late_slots: Vec::new(),
             extra_window_attrs,
         }
     }
@@ -1156,6 +1432,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             agg_acc: None,
             target_index,
             row_src: None,
+            gb_log: None,
             group_map: None,
             exists_bools: Vec::new(),
             exists_cursor: std::cell::Cell::new(0),
@@ -1163,6 +1440,19 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             // Carry mode finishes in stage_runner, not here; ORDER BY is handled
             // there. No extra sort attrs needed at scan time.
             extra_sort_attrs: Vec::new(),
+            late_sort_keys: match &query.order_by {
+                Some(ob) => {
+                    let cols = query_columns(query);
+                    ob.keys
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (k, _))| order_by_column_index(query, &cols, k).is_none())
+                        .map(|(i, (k, _))| (i, k.clone()))
+                        .collect()
+                }
+                None => Vec::new(),
+            },
+            late_slots: crate::query::plan::late_slots(query),
             extra_window_attrs: Vec::new(),
         }
     }
@@ -1210,6 +1500,39 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
         if self.carry.is_none() {
             self.row_src = Some(Vec::new());
         }
+    }
+
+    /// Arm the reachable-only re-aggregation log: needed for GROUP BY, and for a
+    /// pure aggregate the shallow-size recompute cannot rebuild (field arguments,
+    /// FILTER, DISTINCT, percentiles). Carry executors are pruned on their seeds.
+    pub fn arm_group_log(&mut self) {
+        if self.carry.is_some() || self.gb_log.is_some() {
+            return;
+        }
+        let needs_log = if self.group_map.is_some() {
+            true
+        } else if self.agg_acc.is_some() {
+            !self.query.select.iter().all(|it| {
+                !matches!(
+                    it,
+                    SelectItem::Aggregate {
+                        filter: Some(_),
+                        ..
+                    }
+                ) && eval_agg_arg_shallow_only(it, 0).is_some()
+                    || matches!(init_agg_acc(it), AggAcc::None)
+            })
+        } else {
+            false
+        };
+        if needs_log {
+            self.gb_log = GroupLog::new(self.query, self.plan, &self.like_regexes);
+        }
+    }
+
+    /// Hand the reachable-only re-aggregation log to the caller (end of scan).
+    pub(crate) fn take_group_log(&mut self) -> Option<GroupLog> {
+        self.gb_log.take()
     }
 
     /// Whether this query's FROM pattern can match an array class, so the scan
@@ -1302,12 +1625,17 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
         }
     }
 
+    /// Dense indices carried so far (empty for a non-carry executor).
+    pub(crate) fn carry_indices(&self) -> Vec<u32> {
+        self.carry.as_ref().map(|c| c.indices()).unwrap_or_default()
+    }
+
     /// Consume a carry executor, returning the accumulated carry. Panics if this
     /// executor is not in carry mode (caller must check `is_carry`).
     pub fn take_carry(self) -> Carry {
         self.carry.expect("take_carry on a non-carry executor")
     }
-    fn class_matches(&self, class_id: u64) -> bool {
+    pub(crate) fn class_matches(&self, class_id: u64) -> bool {
         // A FROM-subquery source has no class pattern of its own: identity is
         // constrained by the outer semi-join against the inner result, so the
         // scan must consider every object here.
@@ -2434,80 +2762,13 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
         let columns = query_columns(self.query);
         // GROUP BY mode: finalize all per-group accumulators into result rows.
         if let Some(group_map) = self.group_map {
-            let mut rows: Vec<Vec<QueryValue>> = Vec::with_capacity(group_map.len());
-            for (_key_str, (key, accs)) in group_map {
-                // Finalize all accumulators first (consuming them).
-                let finalized: Vec<QueryValue> = accs.into_iter().map(finalize_agg_acc).collect();
-                // Build one output row: aggregates from finalized acc, non-aggregates
-                // from the GROUP BY key vector matched by position in group_by_exprs.
-                let row: Vec<QueryValue> = self
-                    .query
-                    .select
-                    .iter()
-                    .enumerate()
-                    .map(|(i, item)| match item {
-                        SelectItem::Aggregate { .. } => {
-                            finalized.get(i).cloned().unwrap_or(QueryValue::Null)
-                        }
-                        // Window columns are filled in post-GROUP-BY by apply_window_functions.
-                        SelectItem::Window { .. } => QueryValue::Null,
-                        _ => {
-                            // Non-aggregate: find the matching GROUP BY key by position.
-                            // group_by_exprs[j] corresponds to key[j]; find the first
-                            // group_by_expr that structurally matches this select item.
-                            let col_name = column_name(item);
-                            let gb_match =
-                                self.plan.group_by_exprs.iter().enumerate().find(|(_, ge)| {
-                                    // Match by column name equality: the select item's
-                                    // display name should match the group-by expr's name.
-                                    let ge_name = expr_name(ge);
-                                    ge_name == col_name
-                                        || match (ge, item) {
-                                            (Expr::Attr(ga), SelectItem::Attr(a)) => ga == a,
-                                            (Expr::Attr(ga), SelectItem::Expr(e)) => {
-                                                matches!(e.as_ref(), Expr::Attr(ea) if ea == ga)
-                                            }
-                                            _ => false,
-                                        }
-                                });
-                            match gb_match {
-                                Some((j, _)) => key.get(j).cloned().unwrap_or(QueryValue::Null),
-                                // E-01: no matching GROUP BY key → NULL, not first key.
-                                None => QueryValue::Null,
-                            }
-                        }
-                    })
-                    .collect();
-                // Apply HAVING filter.
-                let having_ok = self.plan.having_terms.iter().all(|term| {
-                    eval_having_term(
-                        &term.pred,
-                        &row,
-                        &key,
-                        self.query,
-                        &columns,
-                        &self.like_regexes,
-                    )
-                });
-                if having_ok {
-                    rows.push(row);
-                }
-            }
-            // Apply window functions (post-GROUP-BY, pre-ORDER-BY).
-            apply_window_functions(&mut rows, &columns, self.query, 0, &[]);
-            // Apply ORDER BY.
-            if let Some(ob) = &self.query.order_by {
-                let resolved = resolve_order_by_keys(self.query, &columns, ob);
-                if !resolved.is_empty() {
-                    sort_rows_by_columns(&mut rows, &resolved);
-                }
-            }
-            // Apply LIMIT.
-            if let Some(limit) = self.plan.limit {
-                if rows.len() > limit as usize {
-                    rows.truncate(limit as usize);
-                }
-            }
+            let rows = finalize_group_rows(
+                self.query,
+                self.plan,
+                &columns,
+                &self.like_regexes,
+                group_map,
+            );
             let row_count = rows.len() as u64;
             return (
                 QueryResult {
@@ -2772,9 +3033,45 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                                 v => Some((col, v)),
                             }
                         }
+                        // Arithmetic over plain fields (`n.count * 2`): the late
+                        // phase has no blob, so it would read Null.
+                        SelectItem::Expr(e) if crate::query::plan::expr_is_scan_fields_only(e) => {
+                            match self.eval_expr(e, src_idx, class_id, blob) {
+                                QueryValue::Null | QueryValue::ObjRef { .. } => None,
+                                v => Some((col, v)),
+                            }
+                        }
                         _ => None,
                     })
                     .collect();
+                // ORDER BY keys that are not output columns: the late window has no
+                // blob, so a plain-field key is captured here (column index
+                // `select.len() + k`, k = its position among the hidden keys).
+                let n_sel = self.query.select.len();
+                let mut vals = vals;
+                for (ki, e) in &self.late_sort_keys {
+                    if crate::query::plan::expr_is_scan_fields_only(e) {
+                        match self.eval_expr(e, src_idx, class_id, blob) {
+                            QueryValue::Null | QueryValue::ObjRef { .. } => {}
+                            v => vals.push((n_sel + ki, v)),
+                        }
+                    }
+                }
+                for (si, slot) in self.late_slots.iter().enumerate() {
+                    let col = crate::query::plan::LATE_SLOT_BASE + si;
+                    match slot {
+                        crate::query::plan::LateSlot::Val(e) => {
+                            match self.eval_expr(e, src_idx, class_id, blob) {
+                                QueryValue::Null => {}
+                                v => vals.push((col, v)),
+                            }
+                        }
+                        crate::query::plan::LateSlot::Cond(p) => {
+                            let t = self.eval_pred(p, src_idx, class_id, blob) == Some(true);
+                            vals.push((col, QueryValue::Bool(t)));
+                        }
+                    }
+                }
                 if let Some(carry) = &mut self.carry {
                     for (col, v) in vals {
                         carry.set_scan_value(src_idx as u32, col, v);
@@ -2822,6 +3119,7 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                     }
                 })
                 .collect();
+            let key_str_log: Option<String> = self.gb_log.as_ref().map(|_| key_str.clone());
             #[allow(clippy::unnecessary_unwrap)]
             let entry = self
                 .group_map
@@ -2837,6 +3135,9 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                     continue;
                 }
                 fold_agg_acc(acc, values[i].clone());
+            }
+            if let (Some(log), Some(ks)) = (&mut self.gb_log, &key_str_log) {
+                log.record(src_idx, ks, &key, &values, &filter_passes);
             }
             self.matched += 1;
             return;
@@ -2882,6 +3183,9 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
             // Capture source index for reachable-only aggregate recomputation.
             if let Some(v) = &mut self.row_src {
                 v.push(src_idx as u32);
+            }
+            if let Some(log) = &mut self.gb_log {
+                log.record(src_idx, "", &[], &values, &filter_passes);
             }
             return;
         }
@@ -2950,8 +3254,37 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
         if !self.array_where_passes(src_idx, class_name, length) {
             return;
         }
-        if let Some(carry) = &mut self.carry {
-            carry.push_index(src_idx as u32);
+        if self.carry.is_some() {
+            let before = self.carry.as_ref().map_or(0, |c| c.len());
+            if let Some(carry) = &mut self.carry {
+                carry.push_index(src_idx as u32);
+            }
+            let kept = self.carry.as_ref().is_some_and(|c| c.len() > before);
+            if kept {
+                // The late window has no array header: keep `@length` (alone as a
+                // late slot, or as a plain SELECT column) from this scan.
+                let mut vals: Vec<(usize, QueryValue)> = Vec::new();
+                for (si, slot) in self.late_slots.iter().enumerate() {
+                    if let crate::query::plan::LateSlot::Val(e) = slot {
+                        if crate::query::plan::expr_is_length_only(e) {
+                            match self.eval_expr_array(e, src_idx, class_name, length) {
+                                QueryValue::Null => {}
+                                v => vals.push((crate::query::plan::LATE_SLOT_BASE + si, v)),
+                            }
+                        }
+                    }
+                }
+                for (col, it) in self.query.select.iter().enumerate() {
+                    if matches!(it, SelectItem::Attr(Attr::Length)) {
+                        vals.push((col, QueryValue::Int(length as i64)));
+                    }
+                }
+                if let Some(carry) = &mut self.carry {
+                    for (col, v) in vals {
+                        carry.set_scan_value(src_idx as u32, col, v);
+                    }
+                }
+            }
             return;
         }
         // GROUP BY mode: fold this array object into the per-group accumulators.
@@ -2993,6 +3326,7 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                     }
                 })
                 .collect();
+            let key_str_log: Option<String> = self.gb_log.as_ref().map(|_| key_str.clone());
             #[allow(clippy::unnecessary_unwrap)]
             let entry = self
                 .group_map
@@ -3008,6 +3342,9 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                     continue;
                 }
                 fold_agg_acc(acc, values[i].clone());
+            }
+            if let (Some(log), Some(ks)) = (&mut self.gb_log, &key_str_log) {
+                log.record(src_idx, ks, &key, &values, &filter_passes);
             }
             self.matched += 1;
             return;
@@ -3049,6 +3386,9 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
             // Capture source index for reachable-only aggregate recomputation.
             if let Some(v) = &mut self.row_src {
                 v.push(src_idx as u32);
+            }
+            if let Some(log) = &mut self.gb_log {
+                log.record(src_idx, "", &[], &values, &filter_passes);
             }
             return;
         }
@@ -3956,8 +4296,18 @@ pub(crate) fn order_by_column_index(
 ) -> Option<usize> {
     let key_name = expr_name(key);
     let bare = strip_leading_alias(&key_name, q.alias.as_deref());
-    columns.iter().position(|c| {
+    let by_name = columns.iter().position(|c| {
         c.name == key_name || strip_leading_alias(&c.name, q.alias.as_deref()) == bare
+    });
+    if by_name.is_some() {
+        return by_name;
+    }
+    // The key may name a SELECT item that carries an alias
+    // (`SELECT toString(x.n) AS label ... ORDER BY toString(x.n)`): compare the
+    // item's own rendered name too, otherwise the ORDER BY silently did nothing.
+    q.select.iter().take(columns.len()).position(|it| {
+        let n = column_name(it);
+        n == key_name || strip_leading_alias(&n, q.alias.as_deref()) == bare
     })
 }
 
@@ -6146,6 +6496,8 @@ mod tests {
             union_branches: Vec::new(),
             union_all: false,
             union_limit: None,
+            union_order_by: None,
+            from_refs: Vec::new(),
             group_by: Vec::new(),
             having: None,
             intersect_branches: Vec::new(),

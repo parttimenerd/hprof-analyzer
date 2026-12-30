@@ -1503,6 +1503,8 @@ mod tests {
             union_branches: vec![],
             union_all: false,
             union_limit: None,
+            union_order_by: None,
+            from_refs: Vec::new(),
             group_by: vec![],
             having: None,
             intersect_branches: vec![],

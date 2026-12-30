@@ -1701,6 +1701,56 @@ impl Pass1Snapshot {
         }
     }
 
+    /// Rebuild a query-only [`Pass1`] from a cached snapshot plus the per-object
+    /// `kind` / `class_ids` tables stored in `arrays.bin`, WITHOUT reading the dump.
+    ///
+    /// Everything a warm OQL session reads (class table, strings, id map, kinds,
+    /// class ids) is real; the validation counters, root bookkeeping and
+    /// MAT-only tables that a warm session never consults are left empty.
+    pub fn into_query_pass1(self, kind: Vec<u8>, class_ids: Vec<u32>) -> Pass1 {
+        Pass1 {
+            follower: None,
+            class_statics: HashMap::new(),
+            static_field_names: HashMap::new(),
+            strings: self.strings,
+            class_map: self.class_map,
+            class_serial_to_addr: self.class_serial_to_addr,
+            id_map: crate::id_map::IdMap::from_pages(self.id_map_pages),
+            class_ids,
+            class_addr_table: self.class_addr_table,
+            alloc_stack_serial: Vec::new(),
+            kind,
+            elem_count: Vec::new(),
+            gc_root_addrs: self.gc_root_addrs,
+            gc_root_types: Vec::new(),
+            thread_serial_to_obj_id: HashMap::new(),
+            thread_local_pairs: Vec::new(),
+            stack_frames: self.stack_frames,
+            stack_traces: self.stack_traces,
+            stack_trace_thread: self.stack_trace_thread,
+            id_size: self.id_size,
+            format: String::new(),
+            file_size: self.file_size,
+            header_timestamp_ms: self.header_timestamp_ms,
+            has_sticky_class_roots: false,
+            instance_count: 0,
+            obj_array_count: 0,
+            prim_array_count: 0,
+            class_dump_count: 0,
+            utf8_records: 0,
+            load_class_records: 0,
+            unload_class_records: 0,
+            stack_frame_records: 0,
+            stack_trace_records: 0,
+            heap_dump_segments: 0,
+            gc_root_tag_counts: std::collections::HashMap::new(),
+            hprof_offsets: Vec::new(),
+            record_chunks: Vec::new(),
+            truncated_input: false,
+            redacted: false,
+        }
+    }
+
     /// Resolve an object address to its dense index using the serialized IdMap
     /// pages — the same two-level lookup as `IdMap::index_of`, without
     /// rebuilding the map. Used by `heap inspect` to turn a raw reference

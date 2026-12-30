@@ -8,6 +8,7 @@ pub mod carry;
 pub mod complete;
 pub mod execute;
 pub mod histogram;
+pub mod join_lift;
 pub mod jsonify;
 pub mod model;
 pub mod optimize;
@@ -39,6 +40,41 @@ impl fmt::Display for QueryError {
 }
 
 impl std::error::Error for QueryError {}
+
+/// Parse a capture-cap value: a positive integer, or `unlimited` / `none` / `0`
+/// for no cap. Shared by the `--refwalk-edge-cap` / `--string-values-cap` flags
+/// and their `HPROF_REFWALK_EDGE_CAP` / `HPROF_STRING_VALUES_CAP` env vars.
+pub fn parse_cap(s: &str) -> Result<usize, String> {
+    let t = s.trim().to_ascii_lowercase();
+    if matches!(t.as_str(), "unlimited" | "none" | "off" | "0") {
+        return Ok(usize::MAX);
+    }
+    t.replace(['_', ','], "")
+        .parse::<usize>()
+        .map_err(|_| format!("expected a positive integer or `unlimited`, got `{s}`"))
+}
+
+/// Apply the OQL capture caps. Each argument is the CLI value if given; otherwise
+/// the matching environment variable is consulted; otherwise the cap stays
+/// unlimited (the default). A bad env value is reported on stderr and ignored.
+pub fn configure_caps(refwalk_edges: Option<usize>, string_values: Option<usize>) {
+    let from_env = |var: &str| -> Option<usize> {
+        let v = std::env::var(var).ok()?;
+        match parse_cap(&v) {
+            Ok(n) => Some(n),
+            Err(e) => {
+                eprintln!("warning: ignoring {var}: {e}");
+                None
+            }
+        }
+    };
+    if let Some(n) = refwalk_edges.or_else(|| from_env("HPROF_REFWALK_EDGE_CAP")) {
+        refwalk::set_edge_cap(n);
+    }
+    if let Some(n) = string_values.or_else(|| from_env("HPROF_STRING_VALUES_CAP")) {
+        stringvals::set_string_values_cap(n);
+    }
+}
 
 /// Upper bound on the combined row count of a `UNION` result. Each branch is
 /// already row-capped individually; this caps the concatenated total so a

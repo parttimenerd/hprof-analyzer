@@ -1990,6 +1990,7 @@ mod tests {
                 dc_off: &dc_off,
                 dc_tgt: &dc_tgt,
                 n_objects: n,
+                query_tables: None,
             })
             .expect("write arrays");
         let (inb_off, inb_tgt) = crate::build_simple_inbound_csr(fwd_off, fwd_tgt, n);

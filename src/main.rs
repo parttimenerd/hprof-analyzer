@@ -218,6 +218,34 @@ struct Cli {
     #[arg(long = "query-path-depth", value_name = "N", default_value_t = DEFAULT_QUERY_PATH_DEPTH, value_parser = parse_query_path_depth)]
     query_path_depth: usize,
 
+    /// Make this run leave a query-ready disk cache next to the dump
+    /// (`<dump>.hprof-cache/`), so later `query` / REPL / MCP queries on the
+    /// same dump start from it instead of re-parsing (seconds instead of
+    /// minutes). The report and any `--query` results come from that same
+    /// single parse. Uses the cached analysis pipeline (as `heap report`), so
+    /// `--mat`, `--obj-graph`, `--dev`/`--bundle-path` are not available with
+    /// it. See docs/QUERY-CACHE.md. Analyze-only.
+    #[arg(long)]
+    cache: bool,
+
+    /// Cap on captured reference-path edges for OQL queries that walk fields
+    /// (`n.key.value`, `n.val.cache.store.@retainedHeapSize`, ...). Unlimited by
+    /// default: edges are captured by field NAME across all classes, so a finite
+    /// default silently starved real dumps (e.g. 200M+ `HashMap$Node` objects
+    /// exhaust any small cap and later paths read `null`). Memory grows ~12
+    /// bytes per edge; set N to bound it (results are then flagged truncated),
+    /// or `unlimited`. Also: env HPROF_REFWALK_EDGE_CAP.
+    #[arg(long = "refwalk-edge-cap", value_name = "N|unlimited", global = true, value_parser = hprof_analyzer::query::parse_cap)]
+    refwalk_edge_cap: Option<usize>,
+
+    /// Cap on String instances captured while decoding `toString(...)` in OQL.
+    /// Unlimited by default (~25 bytes per captured String plus decoded text
+    /// while decoding; ~10 GB extra on a dump with 50M Strings). Set N to bound
+    /// RSS; Strings past the cap are then recovered only for the paths a query
+    /// walks. Also: env HPROF_STRING_VALUES_CAP.
+    #[arg(long = "string-values-cap", value_name = "N|unlimited", global = true, value_parser = hprof_analyzer::query::parse_cap)]
+    string_values_cap: Option<usize>,
+
     /// Restrict OQL results to GC-reachable objects (Eclipse MAT parity). Off by
     /// default for analyze so the report stays byte-identical; opt in to prune
     /// unreachable objects from `--query` results.
@@ -362,9 +390,14 @@ enum Cmd {
     /// reference-graph attributes (@retainedHeapSize, dominators(x), @inbounds,
     /// path(a,b), ...) need the full report instead. See docs/OQL.md.
     ///
-    /// PERFORMANCE NOTE: OQL always does a full heap scan (no indexes). If your
-    /// queries are too slow, export to SQLite first and query with SQL — typically
-    /// 30-60x faster for aggregate queries:
+    /// PERFORMANCE NOTE: this command parses the whole dump on every run
+    /// (minutes on a 30 GB dump) unless the dump has a query-ready disk cache.
+    /// Create it once, in the same run that produces the report, and repeat
+    /// queries are answered from the cache next to the dump in seconds:
+    ///   hprof-analyzer heap report --cache dump.hprof   (see docs/QUERY-CACHE.md)
+    /// Queries that need dominators, reference paths, toString() or subqueries
+    /// still parse the dump. Alternatively export to SQLite and query with SQL
+    /// (typically 30-60x faster for aggregate queries):
     ///   hprof-analyzer heap export-db dump.hprof dump.sqlite  (see docs/sqlite-export.md)
     ///
     /// OQL FEATURES AVAILABLE IN THE QUERY-ONLY PATH:
@@ -477,6 +510,15 @@ enum Cmd {
         /// lenient and ignore this flag.
         #[arg(long, global = true)]
         force: bool,
+        /// Make the disk cache query-ready: also persist the per-object
+        /// `kind`/`class_ids` tables (about 0.4 MB per million objects, in
+        /// `arrays.bin`, no extra pass on a fresh analysis), so later `query` /
+        /// REPL / server / MCP queries start from the cache in seconds instead
+        /// of re-parsing the dump. On an existing cache without them this costs
+        /// one extra pass 1. Works on its own (no --query needed). Also enabled
+        /// by HPROF_QUERY_CACHE=1. See docs/QUERY-CACHE.md.
+        #[arg(long, global = true)]
+        cache: bool,
     },
     /// Start an MCP server that exposes heap-analysis tools via stdin/stdout.
     ///
@@ -715,6 +757,15 @@ enum HeapCmd {
         /// it is discarded and the dump re-analyzed.
         #[arg(long)]
         find_duplicates: bool,
+        /// Also run this OQL query on the dump after the report, from the disk
+        /// cache this run writes (same single parse; repeatable). Implies
+        /// --cache. Prints each result table after the report section.
+        #[arg(long, value_name = "OQL")]
+        query: Vec<String>,
+        /// Also run the queries in this file (one per line, `#` comments; a
+        /// `-- @viz` line attaches to the next query). Implies --cache.
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]
+        query_file: Option<String>,
     },
     /// Print a class histogram sorted by retained size.
     Histogram {
@@ -1679,6 +1730,7 @@ fn main() {
     install_panic_hook();
 
     let cli = Cli::parse();
+    hprof_analyzer::query::configure_caps(cli.refwalk_edge_cap, cli.string_values_cap);
     match cli.cmd {
         None => run_default(cli),
         Some(Cmd::Update { channel }) => {
@@ -1973,8 +2025,9 @@ fn main() {
             category,
             category_config,
             force,
+            cache,
         }) => {
-            if let Err(e) = run_heap_cmd(cmd, category, category_config.as_deref(), force) {
+            if let Err(e) = run_heap_cmd(cmd, category, category_config.as_deref(), force, cache) {
                 fail(e);
             }
         }
@@ -2046,6 +2099,7 @@ fn run_heap_cmd(
     category: Vec<String>,
     category_config: Option<&std::path::Path>,
     force: bool,
+    cache_flag: bool,
 ) -> anyhow::Result<()> {
     use hprof_analyzer::{analyze_with_cache, cache::CacheMode, mcp::oql_docs};
     // Validate category specs before passing them to the lib.
@@ -2067,6 +2121,12 @@ fn run_heap_cmd(
     let mut lib_opts = hprof_analyzer::AnalyzeOptions::default()
         .with_category_specs(&category)
         .with_category_config(category_config);
+    // `--query`/`--query-file` on `heap report` run from the cache this run writes.
+    lib_opts.query_cache |= cache_flag
+        || matches!(
+            &cmd,
+            HeapCmd::Report { query, query_file, .. } if !query.is_empty() || query_file.is_some()
+        );
     lib_opts.find_duplicates = matches!(
         &cmd,
         HeapCmd::Report {
@@ -2224,6 +2284,8 @@ fn run_heap_cmd(
             json,
             redact,
             find_duplicates: _,
+            query,
+            query_file,
         } => {
             let sess = load(&dump, CacheMode::Full)?;
             truncation_gate(&sess, &dump)?;
@@ -2244,6 +2306,15 @@ fn run_heap_cmd(
                 println!("{}", serde_json::to_string_pretty(&val)?);
             } else {
                 println!("{}", hprof_analyzer::render_report_section(report, sec));
+            }
+            // Queries given with the report run from the cache just written:
+            // one parse in total.
+            if !query.is_empty() || query_file.is_some() {
+                let mut qopts = DetailLevel::Default.options();
+                qopts.queries = query;
+                qopts.query_file = query_file;
+                qopts.reachable_only = true;
+                run_queries(&dump, qopts, json).map_err(|e| anyhow::anyhow!("{e}"))?;
             }
         }
         HeapCmd::Histogram {
@@ -3865,15 +3936,25 @@ fn run_default(cli: Cli) {
             }
             None => None,
         };
-        let result = run(
-            &input,
-            cli.output.as_deref(),
-            fmt,
-            cli.verbose,
-            cvec::Codec::Deflate1,
-            opts,
-            mat,
-        );
+        let result = if cli.cache {
+            if mat.is_some() || cli.obj_graph.is_some() || cli.dev || cli.bundle_path.is_some() {
+                fail(
+                    "--cache cannot be combined with --mat, --obj-graph, --dev or --bundle-path \
+                     (the cached pipeline does not produce them); drop one of the two",
+                );
+            }
+            run_cached(&input, cli.output.as_deref(), fmt, opts)
+        } else {
+            run(
+                &input,
+                cli.output.as_deref(),
+                fmt,
+                cli.verbose,
+                cvec::Codec::Deflate1,
+                opts,
+                mat,
+            )
+        };
         // Written for failed runs too: a breakdown up to the failure helps most.
         if let Some(path) = &cli.perf_report {
             if let Err(e) = trace::write_perf_report(path) {
@@ -4968,7 +5049,15 @@ fn run_queries(input: &str, opts: AnalyzeOptions, json_out: bool) -> io::Result<
     let query_texts: Vec<String> = collected.iter().map(|c| c.text.clone()).collect();
     let sources: Vec<Option<(String, usize)>> =
         collected.iter().map(|c| c.source.clone()).collect();
-    let parsed = parse_plan_queries(&query_texts, &sources, opts.query_path_depth, &opts)?;
+    let parsed_all = parse_plan_queries(&query_texts, &sources, opts.query_path_depth, &opts)?;
+    // Warm path: with a query-ready disk cache (`heap report --cache`) each query
+    // the cache can answer is answered without parsing the dump (see
+    // docs/QUERY-CACHE.md); only the rest goes through the scanning pipeline.
+    let (mut warm_slots, warm_miss) = run_oql::warm_split(input, &parsed_all, opts.reachable_only)?;
+    let rest_idx: Vec<usize> = (0..parsed_all.len())
+        .filter(|&i| warm_slots[i].is_none())
+        .collect();
+    let parsed: Vec<_> = rest_idx.iter().map(|&i| parsed_all[i].clone()).collect();
     let (flat, union_groups) = query::run::expand_union_queries(&parsed);
 
     // Subqueries need a two-phase (inner-then-outer) scan; `run_single_dump`
@@ -5006,7 +5095,9 @@ fn run_queries(input: &str, opts: AnalyzeOptions, json_out: bool) -> io::Result<
     let values_only = parsed
         .iter()
         .all(|(q, _)| matches!(q.from, crate::query::ast::FromSource::Values { .. }));
-    let mut query_results = if values_only || uses_subqueries {
+    let rest_results = if parsed.is_empty() {
+        Vec::new()
+    } else if values_only || uses_subqueries {
         query::run::run_single_dump(input, &parsed, opts.reachable_only)?
     } else if needs_full {
         run_oql_escalated(input, &flat, &union_groups, opts.reachable_only, &opts)?
@@ -5127,11 +5218,35 @@ fn run_queries(input: &str, opts: AnalyzeOptions, json_out: bool) -> io::Result<
 
         query::run::collapse_union_results(flat_results, &union_groups)
     };
+    // Put the scanned results back next to the ones the cache answered.
+    let mut rest_iter = rest_results.into_iter();
+    for &i in &rest_idx {
+        warm_slots[i] = rest_iter.next();
+    }
+    let mut query_results: Vec<query::model::QueryResult> =
+        warm_slots.into_iter().flatten().collect();
+    debug_assert_eq!(query_results.len(), parsed_all.len());
+    // Say why a query parsed the dump when a disk cache could have served it.
+    match &warm_miss {
+        Some(run_oql::WarmMiss::NoCache(why))
+            if std::fs::metadata(input).is_ok_and(|m| m.len() >= 64 << 20) =>
+        {
+            eprintln!("note: query parsed the whole dump: {why}");
+        }
+        Some(run_oql::WarmMiss::QueryShape) => {
+            eprintln!(
+                "note: query parsed the whole dump: its shape (dominators, edges, subqueries, \
+                 array FROM, a FROM class covering most of the heap, or reference paths / \
+                 toString too wide to seek) is not served from the cache"
+            );
+        }
+        _ => {}
+    }
 
     // Fill in blank oql text and default names (from-target-derived, else
     // `q{N}`) for the printed tables.
-    finalize_query_labels(&mut query_results, &query_texts, &parsed);
-    annotate_missing_classes(input, &mut query_results, &parsed);
+    finalize_query_labels(&mut query_results, &query_texts, &parsed_all);
+    annotate_missing_classes(input, &mut query_results, &parsed_all);
     attach_viz(&mut query_results, &collected);
 
     if json_out {
@@ -6845,6 +6960,109 @@ fn run_once(
 
     log(verbose, "total", t_total.elapsed().as_secs_f64());
     t_dark!("write+total done");
+    Ok(())
+}
+
+struct CachedParts {
+    report: report::Report,
+    cache: hprof_analyzer::cache::CacheDir,
+}
+
+impl From<hprof_analyzer::cache::CachedSession> for CachedParts {
+    fn from(s: hprof_analyzer::cache::CachedSession) -> Self {
+        CachedParts {
+            report: s.report,
+            cache: s.cache,
+        }
+    }
+}
+
+/// Top-level report with `--cache`: one parse through the cached pipeline
+/// (`analyze_with_cache`, as `heap report`), which writes the query-ready disk
+/// cache, then the report is rendered and any `--query` results are embedded.
+/// Queries run from the cache just written when their shape allows, else by a
+/// scan (the same fallbacks as the `query` subcommand).
+fn run_cached(
+    input: &str,
+    output: Option<&str>,
+    format: OutputFormat,
+    mut opts: AnalyzeOptions,
+) -> io::Result<()> {
+    opts.query_cache = true;
+    let path = std::path::Path::new(input);
+    let show_progress = io::stderr().is_terminal();
+    let sess = hprof_analyzer::analyze_with_cache(
+        path,
+        &opts,
+        hprof_analyzer::cache::CacheMode::Full,
+        |stage| {
+            if show_progress {
+                eprint!("\r\x1b[K[hprof] {stage}...");
+            }
+        },
+    )?;
+    if show_progress {
+        eprint!("\r\x1b[K");
+    }
+    let CachedParts { mut report, cache } = CachedParts::from(sess);
+
+    let collected = collect_query_texts(&opts)?;
+    if !collected.is_empty() {
+        let query_texts: Vec<String> = collected.iter().map(|c| c.text.clone()).collect();
+        let sources: Vec<Option<(String, usize)>> =
+            collected.iter().map(|c| c.source.clone()).collect();
+        let parsed = parse_plan_queries(&query_texts, &sources, opts.query_path_depth, &opts)?;
+        // Each query the fresh cache can answer is answered from it; the rest is scanned.
+        let (mut slots, _miss) = run_oql::warm_split(input, &parsed, opts.reachable_only)?;
+        let rest_idx: Vec<usize> = (0..parsed.len()).filter(|&i| slots[i].is_none()).collect();
+        if !rest_idx.is_empty() {
+            let rest: Vec<_> = rest_idx.iter().map(|&i| parsed[i].clone()).collect();
+            let (flat, union_groups) = query::run::expand_union_queries(&rest);
+            let uses_subqueries = rest.iter().any(|(_, p)| {
+                p.from_subplan.is_some()
+                    || !p.in_subplans.is_empty()
+                    || !p.exists_subplans.is_empty()
+            });
+            let values_only = rest
+                .iter()
+                .all(|(q, _)| matches!(q.from, crate::query::ast::FromSource::Values { .. }));
+            let scanned = if values_only || uses_subqueries {
+                query::run::run_single_dump(input, &rest, opts.reachable_only)?
+            } else {
+                run_oql_escalated(input, &flat, &union_groups, opts.reachable_only, &opts)?
+            };
+            for (&i, r) in rest_idx.iter().zip(scanned) {
+                slots[i] = Some(r);
+            }
+        }
+        let mut results: Vec<query::model::QueryResult> = slots.into_iter().flatten().collect();
+        finalize_query_labels(&mut results, &query_texts, &parsed);
+        attach_viz(&mut results, &collected);
+        report.queries = results;
+        // Keep the results with the cached report too (MCP / `heap report` read it).
+        if let Err(e) = cache.write_report(&report) {
+            eprintln!("hprof-cache: could not store the query results in the cached report: {e}");
+        }
+    }
+
+    let out_text = match format {
+        OutputFormat::Md => report::render_markdown(&report),
+        OutputFormat::MdGraphs => report::render_markdown_graphs(&report),
+        OutputFormat::Json => serde_json::to_string(&report).map_err(io::Error::other)?,
+        OutputFormat::Html => html::render_html(&report),
+    };
+    write_output(output, &out_text).map_err(|e| {
+        let target = output.unwrap_or("<stdout>");
+        io::Error::new(e.kind(), format!("cannot write '{target}': {e}"))
+    })?;
+    // Machine-readable and Markdown copies of the query results beside the report.
+    if let (Some(out), false) = (output, report.queries.is_empty()) {
+        let json = serde_json::to_string_pretty(&report.queries).map_err(io::Error::other)?;
+        std::fs::write(format!("{out}.queries.json"), json)?;
+        let mut md = String::new();
+        report::render_custom_queries(&report.queries, &mut md);
+        std::fs::write(format!("{out}.queries.md"), md)?;
+    }
     Ok(())
 }
 

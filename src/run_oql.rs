@@ -542,7 +542,39 @@ pub fn run_oql_escalated(
                 continue;
             }
             if let Some(src) = row_src_by_slot.get(&slot) {
+                // A pure aggregate (no GROUP BY, every SELECT item an aggregate)
+                // yields ONE summary row built from every scanned object, so the
+                // per-row filter below cannot prune it: re-aggregate over the
+                // reachable subset instead (as `resume_with_string_values` does).
+                let pure_agg = flat.get(slot).is_some_and(|(q, _)| {
+                    q.group_by.is_empty()
+                        && !q.select.is_empty()
+                        && q.select
+                            .iter()
+                            .all(|it| matches!(it, query::ast::SelectItem::Aggregate { .. }))
+                });
+                if pure_agg {
+                    if let Some((q, _)) = flat.get(slot) {
+                        let pruned: Vec<u32> = src
+                            .iter()
+                            .copied()
+                            .filter(|&i| dfn.get(i as usize).is_some_and(|&d| d != u32::MAX))
+                            .collect();
+                        if let Some(new_r) =
+                            query::execute::recompute_agg_from_reachable(r, q, &pruned, &g.shallow)
+                        {
+                            *r = new_r;
+                        }
+                    }
+                    continue;
+                }
                 query::run::filter_result_by_src(r, src, dfn);
+                // The scan deferred this row-mode result's window functions (they
+                // must rank over the reachable rows only): fill them in now,
+                // BEFORE the LIMIT (a window ranks the whole result).
+                if let Some((q, _)) = flat.get(slot) {
+                    query::run::apply_deferred_windows(r, q);
+                }
                 // Re-apply per-query LIMIT after reachability pruning (mirrors the
                 // fast path in run_single_dump). When a sibling query forces
                 // escalation the scan could not early-stop, so the result may
@@ -602,6 +634,17 @@ pub fn run_oql_escalated(
         .enumerate()
         .map(|(slot, result)| {
             if let Some((q, plan)) = flat.get(slot) {
+                // A `FROM (VALUES ...)` slot has no heap rows: the scan above only
+                // produced placeholders for it. Run it as rows (its JOINs run
+                // inside); the group head leaves LIMIT / OFFSET to the collapse.
+                if matches!(q.from, query::ast::FromSource::Values { .. }) {
+                    let mut vq = q.clone();
+                    if union_groups.iter().any(|g| g.head == slot) {
+                        vq.limit = None;
+                        vq.offset = None;
+                    }
+                    return query::run::execute_values_query(&vq, plan);
+                }
                 if !plan.join_plans.is_empty() {
                     return query::run::apply_joins_and_project(
                         result,
@@ -618,4 +661,194 @@ pub fn run_oql_escalated(
     let results = query::run::collapse_union_results(flat_results, union_groups);
 
     Ok(results)
+}
+
+// ── Warm path: answer queries from the on-disk cache, without scanning ──────
+
+/// A session assembled from the disk cache, plus the retained-size array
+/// (read on the first query that needs it: 8 bytes per object).
+#[cfg(feature = "native")]
+pub struct WarmSession {
+    pub cache: query::run::ReplCache,
+    retained: std::sync::OnceLock<Option<Vec<u64>>>,
+}
+
+#[cfg(feature = "native")]
+impl WarmSession {
+    fn retained(&self) -> Option<&[u64]> {
+        self.retained
+            .get_or_init(|| {
+                let cd = crate::cache::CacheDir::existing_for_dump(std::path::Path::new(
+                    self.cache.source.file_path(),
+                ))?;
+                cd.read_retained().ok().flatten()
+            })
+            .as_deref()
+    }
+}
+
+/// Process-wide warm session: the last `(dump path, reachable_only)` assembled
+/// from the disk cache. A long-lived process (MCP server, REPL, HTTP server)
+/// pays the load (seconds, not a dump scan) once; later queries reuse it.
+#[cfg(feature = "native")]
+static WARM_SESSION: std::sync::Mutex<Option<(String, bool, std::sync::Arc<WarmSession>)>> =
+    std::sync::Mutex::new(None);
+
+/// Why [`run_oql_warm`] could not serve a batch (used for the one-line hint).
+#[cfg(feature = "native")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WarmMiss {
+    /// No usable query cache for this dump (reason: one line).
+    NoCache(String),
+    /// The cache is fine but this query shape needs a scan.
+    QueryShape,
+    /// The warm path was not attempted (VALUES-only or subquery batches).
+    Skipped,
+}
+
+/// Serve `queries` from the on-disk cache when possible.
+///
+/// `Ok(Ok(results))` when answered without parsing the dump (reading nothing,
+/// or only the matching objects' records), `Ok(Err(miss))` when the caller must
+/// fall back to the scanning pipeline. Uses the same executors the scan feeds,
+/// over the same objects in the same order; `@retainedHeapSize` comes from the
+/// cached retained sizes instead of a dominator build.
+#[cfg(feature = "native")]
+pub fn run_oql_warm(
+    dump: &str,
+    queries: &[(query::ast::Query, query::plan::QueryPlan)],
+    reachable_only: bool,
+) -> io::Result<Result<Vec<query::model::QueryResult>, WarmMiss>> {
+    use query::run::{
+        ReplCache, batch_has_late_stage, batch_needs_retained, cache_eligible, cache_eligible_with,
+        late_targetable, retained_resident, run_resident_only, run_resident_with_retained,
+        run_targeted, run_targeted_late, targeted_candidates,
+    };
+    if queries.is_empty() {
+        return Ok(Err(WarmMiss::QueryShape));
+    }
+    // A batch no cached path can serve (toString, reference paths, retained size
+    // next to field reads, dominators, ...) must not load the cache first: the
+    // loaded session would sit in memory for the whole fallback parse.
+    let may_warm = queries.iter().all(|(q, p)| {
+        cache_eligible_with(q, p, true)
+            || (p.finalize_at == query::plan::Phase::P1
+                && !p.needs.string_values
+                && !p.needs.ref_walk
+                && !p.needs.retained)
+            || late_targetable(p)
+    });
+    if !may_warm {
+        return Ok(Err(WarmMiss::QueryShape));
+    }
+    let session = {
+        let mut slot = WARM_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        match slot.as_ref() {
+            Some((p, r, c)) if p == dump && *r == reachable_only => Ok(c.clone()),
+            _ => {
+                let source = crate::source::HprofSource::from(dump);
+                match ReplCache::from_disk(&source, reachable_only)? {
+                    Ok(cache) => {
+                        let c = std::sync::Arc::new(WarmSession {
+                            cache,
+                            retained: std::sync::OnceLock::new(),
+                        });
+                        *slot = Some((dump.to_string(), reachable_only, c.clone()));
+                        Ok(c)
+                    }
+                    Err(why) => Err(why),
+                }
+            }
+        }
+    };
+    let session = match session {
+        Ok(s) => s,
+        Err(why) => return Ok(Err(WarmMiss::NoCache(why))),
+    };
+    let cache = &session.cache;
+    if queries.iter().all(|(q, p)| cache_eligible(q, p)) {
+        return Ok(Ok(run_resident_only(cache, queries, reachable_only)?));
+    }
+    // Class-metadata queries beyond the REPL's resident shapes: `@displayName`
+    // plans, and plans that also read @retainedHeapSize, for which the cached
+    // retained sizes replace the dominator-tree build the scan would run.
+    if queries.iter().all(|(q, p)| cache_eligible_with(q, p, true)) {
+        if queries.iter().any(|(q, p)| retained_resident(q, p)) {
+            if let Some(ret) = session.retained() {
+                return Ok(Ok(run_resident_with_retained(
+                    cache,
+                    queries,
+                    reachable_only,
+                    ret,
+                )?));
+            }
+        } else {
+            return Ok(Ok(run_resident_only(cache, queries, reachable_only)?));
+        }
+    }
+    // Reference paths, `toString` and retained sizes next to field reads: the
+    // FROM-class instances are read by seek, later hops and String arrays by
+    // further seeks, retained sizes come from the cache.
+    let retained = if batch_needs_retained(queries) {
+        session.retained()
+    } else {
+        None
+    };
+    let retained_ok = retained.is_some() || !batch_needs_retained(queries);
+    let cands = targeted_candidates(cache, queries, reachable_only, retained_ok);
+    if cands.is_none() {
+        query::run::warm_trace(&format!(
+            "no targeted plan (retained available: {retained_ok}; shape, class size guard or offsets)"
+        ));
+    }
+    if let Some(cands) = cands {
+        if batch_has_late_stage(queries) {
+            if let Some(r) = run_targeted_late(cache, queries, reachable_only, &cands, retained)? {
+                return Ok(Ok(r));
+            }
+        } else if let Some(r) = run_targeted(cache, queries, reachable_only, &cands)? {
+            return Ok(Ok(r));
+        }
+    }
+    Ok(Err(WarmMiss::QueryShape))
+}
+
+/// Serve each query of a batch from the cache on its own: `slots[i]` is the
+/// result of query `i` when the cache answered it, `None` when it must be run
+/// by the scanning pipeline (VALUES-only and subquery queries, shapes the cache
+/// cannot serve, or no usable cache). The second value is why the first miss
+/// happened. Splitting keeps one scan-only query from forcing a scan of the
+/// whole batch.
+#[cfg(feature = "native")]
+#[allow(clippy::type_complexity)]
+pub fn warm_split(
+    dump: &str,
+    queries: &[(query::ast::Query, query::plan::QueryPlan)],
+    reachable_only: bool,
+) -> io::Result<(Vec<Option<query::model::QueryResult>>, Option<WarmMiss>)> {
+    let mut slots: Vec<Option<query::model::QueryResult>> =
+        (0..queries.len()).map(|_| None).collect();
+    let mut miss = None;
+    for (i, pair) in queries.iter().enumerate() {
+        let (q, p) = pair;
+        let no_warm_shape = p.from_subplan.is_some()
+            || !p.in_subplans.is_empty()
+            || !p.exists_subplans.is_empty()
+            || matches!(q.from, query::ast::FromSource::Values { .. });
+        if no_warm_shape {
+            continue;
+        }
+        match run_oql_warm(dump, std::slice::from_ref(pair), reachable_only)? {
+            Ok(mut r) if r.len() == 1 => slots[i] = r.pop(),
+            Ok(_) => {}
+            Err(WarmMiss::NoCache(why)) => {
+                // No usable cache: nothing can be warm, do not retry per query.
+                return Ok((slots, Some(WarmMiss::NoCache(why))));
+            }
+            Err(m) => {
+                miss.get_or_insert(m);
+            }
+        }
+    }
+    Ok((slots, miss))
 }

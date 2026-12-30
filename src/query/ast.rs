@@ -37,6 +37,14 @@ pub struct Query {
     /// when no trailing union LIMIT is present. Distinct from `limit`, which is
     /// the per-branch/per-query LIMIT.
     pub union_limit: Option<u64>,
+    /// Union-wide trailing `ORDER BY` (applies to the concatenated result). Kept
+    /// apart from `order_by`, which is the branch-local ordering of this query's
+    /// own rows: `(SELECT .. ORDER BY a LIMIT 1) UNION ALL (SELECT ..)` must not
+    /// re-sort the merged result by `a`.
+    pub union_order_by: Option<OrderBy>,
+    /// Fields written `<FROM alias>.<field>` in a query with JOINs (recorded before
+    /// alias stripping; see `join_lift::collect_from_refs`). Empty without JOINs.
+    pub from_refs: Vec<String>,
     /// GROUP BY expression list (empty = no GROUP BY).
     pub group_by: Vec<Expr>,
     /// HAVING predicate, evaluated post-aggregation (None = no HAVING).
@@ -365,6 +373,11 @@ impl Expr {
 pub enum RefRole {
     PredicateCritical,
     ProjectionOnly,
+    /// Marker set by the parser on a path whose leading hop is NOT the query's own
+    /// FROM alias (`t.b` in `SELECT ... FROM C s WHERE t.b = 1`): the leading hop is a
+    /// foreign alias, which is how correlated subqueries are detected. Paths that
+    /// start with the query's own alias are stripped of it and never carry this.
+    ForeignHead,
 }
 
 /// The FROM clause target.

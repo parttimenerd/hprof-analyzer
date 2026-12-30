@@ -1160,11 +1160,12 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
 
     // Subqueries (FROM (...) and WHERE ... IN (...)) must be non-correlated:
     // the inner query may not reference an alias bound by the outer query.
+    let outer_aliases: Vec<String> = q.alias.iter().cloned().collect();
     if let Some(inner) = q.from.as_subquery() {
-        reject_if_correlated(inner)?;
+        reject_if_correlated(inner, &outer_aliases)?;
     }
     if let Some(pred) = &q.where_ {
-        reject_in_subqueries_if_correlated(pred)?;
+        reject_in_subqueries_if_correlated(pred, &outer_aliases)?;
     }
 
     // Reject unsupported / non-emulable `receiver.method(args)` calls up front:
@@ -1222,7 +1223,13 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
         collect_exists_subplans(pred, &mut exists_subplans, depth_cap)?;
     }
 
-    let select_arity = q.select.len();
+    // Hidden key columns (see `parse::hoist_hidden_keys`) are not part of the shape.
+    let select_arity = q
+        .select_aliases
+        .iter()
+        .filter(|a| a.as_deref().is_some_and(crate::query::parse::is_hidden_key))
+        .count();
+    let select_arity = q.select.len().saturating_sub(select_arity);
     let mut needs = QueryNeeds::default();
     let mut is_aggregate = false;
 
@@ -1233,6 +1240,28 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
                 note_attr_need(arg, &mut needs)?;
                 // OQL-25: collect needs and subqueries from aggregate FILTER predicates.
                 if let Some(pred) = filter {
+                    // The scan sees no decoded text of a referenced object, so a
+                    // FILTER on `toString(x.field)` silently counted every row (or
+                    // none): refuse it instead of answering wrongly. The retained
+                    // late path evaluates it, so a `@retainedHeapSize` aggregate
+                    // keeps working.
+                    let uses_retained = q.select.iter().any(|it| {
+                        matches!(it, SelectItem::Aggregate { arg, .. }
+                            if matches!(arg.as_ref(), SelectItem::Attr(Attr::RetainedHeapSize)))
+                    });
+                    if !uses_retained
+                        && matches!(q.from, crate::query::ast::FromSource::Class(_))
+                        && !is_string_class_name(q.from.class_name())
+                        && filter_reads_decoded_text(pred, q.alias.as_deref())
+                    {
+                        return Err(QueryError(
+                            "an aggregate FILTER (WHERE ...) over toString(<field>) is not \
+                             supported: the text of a referenced object is not available while \
+                             the aggregate folds. Move the condition to WHERE (it applies to \
+                             every aggregate), or aggregate over a subquery."
+                                .into(),
+                        ));
+                    }
                     collect_pred_needs(pred, &mut needs)?;
                     collect_in_subplans(pred, &mut in_subplans, depth_cap)?;
                     collect_exists_subplans(pred, &mut exists_subplans, depth_cap)?;
@@ -1316,8 +1345,9 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
             && q.where_.is_none()
             && q.having.is_none()
             && q.group_by.is_empty()
+            && q.joins.is_empty()
             && q.order_by.is_none();
-        if !is_pure_count_star {
+        if !is_pure_count_star && !crate::query::run::can_run_from_subquery_projected_rows(q) {
             return Err(QueryError(
                 "aggregates over a FROM-subquery are not supported: an aggregate folds \
                  during the scan, before the subquery semi-join is applied, so the result \
@@ -1327,29 +1357,31 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
             ));
         }
         // Pure COUNT(*) — short-circuit: no outer scan needed.
-        return Ok(QueryPlan {
-            kind: StageKind::CountFromSubquery,
-            needs: QueryNeeds::default(),
-            where_terms: Vec::new(),
-            finalize_at: Phase::P1,
-            carry: CarryLayout::IndexOnly,
-            late_ops: Vec::new(),
-            limit: scan_limit(q),
-            scan_limit: None,
-            order_sensitive: false,
-            select_arity: 1,
-            union_branches: Vec::new(),
-            union_limit: None,
-            from_subplan,
-            in_subplans: Vec::new(),
-            exists_subplans: Vec::new(),
-            deferred_projections: Vec::new(),
-            group_by_exprs: Vec::new(),
-            having_terms: Vec::new(),
-            intersect_branch_plans: Vec::new(),
-            except_branch_plans: Vec::new(),
-            join_plans: Vec::new(),
-        });
+        if is_pure_count_star {
+            return Ok(QueryPlan {
+                kind: StageKind::CountFromSubquery,
+                needs: QueryNeeds::default(),
+                where_terms: Vec::new(),
+                finalize_at: Phase::P1,
+                carry: CarryLayout::IndexOnly,
+                late_ops: Vec::new(),
+                limit: scan_limit(q),
+                scan_limit: None,
+                order_sensitive: false,
+                select_arity: 1,
+                union_branches: Vec::new(),
+                union_limit: None,
+                from_subplan,
+                in_subplans: Vec::new(),
+                exists_subplans: Vec::new(),
+                deferred_projections: Vec::new(),
+                group_by_exprs: Vec::new(),
+                having_terms: Vec::new(),
+                intersect_branch_plans: Vec::new(),
+                except_branch_plans: Vec::new(),
+                join_plans: Vec::new(),
+            });
+        }
     }
     let mut where_terms = Vec::new();
     if let Some(pred) = &q.where_ {
@@ -1442,6 +1474,10 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
                 }
             }
         }
+    }
+
+    if let Some(w) = &q.where_ {
+        reject_field_refpath_under_or_not(w)?;
     }
 
     // Collect HAVING needs and terms.
@@ -1835,7 +1871,14 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
     // hops carry the address frontier). We take the max hop count of each role
     // so a single walk of the deepest path subsumes shorter co-prefixed ones.
     let where_hops = q.where_.as_ref().map(pred_refpath_hops).unwrap_or(0);
-    let select_hops = q.select.iter().map(select_refpath_hops).max().unwrap_or(0);
+    // `v.lab` naming a JOIN-source column is a row column, not a heap path.
+    let join_aliases: Vec<&str> = q.joins.iter().map(|j| j.source.alias()).collect();
+    let select_hops = q
+        .select
+        .iter()
+        .map(|it| select_refpath_hops_excl(it, &join_aliases))
+        .max()
+        .unwrap_or(0);
     // GROUP BY expressions may contain RefPath hops (e.g. GROUP BY s.value.@objectAddress).
     // These can't be resolved at scan time (the ref graph doesn't exist yet), so we treat
     // them as projection-only RefPaths and force carry mode + P2 finalization so the
@@ -1857,6 +1900,44 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
         })
         .max()
         .unwrap_or(0);
+    // JOIN keys (`ON toString(t.name) = v.txt`) are evaluated per row in the late
+    // phase like a projection: they need the same string table / edges.
+    let mut join_hops = 0usize;
+    for j in &q.joins {
+        let e = if crate::query::run::expr_references_alias(&j.on.lhs, j.source.alias()) {
+            &j.on.rhs
+        } else {
+            &j.on.lhs
+        };
+        let ne = norm_window_expr(q, e);
+        expr_for_each_attr(&ne, &mut |a| {
+            note_attr_need_attr(a, &mut needs);
+            if let Attr::RefPath { hops, .. } = a {
+                join_hops = join_hops.max(hops.len());
+            }
+        });
+    }
+    // Window keys/arguments (`OVER (ORDER BY LENGTH(toString(n.name)))`) are
+    // evaluated per row in the late phase too.
+    for it in &q.select {
+        if let SelectItem::Window { arg, over, .. } = it {
+            let keys = arg
+                .iter()
+                .map(|a| a.as_ref())
+                .chain(over.partition_by.iter())
+                .chain(over.order_by.iter().map(|(e, _)| e));
+            for e in keys {
+                let ne = norm_window_expr(q, e);
+                expr_for_each_attr(&ne, &mut |a| {
+                    note_attr_need_attr(a, &mut needs);
+                    if let Attr::RefPath { hops, .. } = a {
+                        join_hops = join_hops.max(hops.len());
+                    }
+                });
+            }
+        }
+    }
+    let group_by_hops = group_by_hops.max(join_hops);
     if where_hops > 0 || select_hops > 0 || group_by_hops > 0 {
         needs.ref_walk = true;
         // A predicate-critical walk must complete before filtering, so its ops
@@ -2173,7 +2254,15 @@ fn collect_in_subplans(
         Predicate::InSubquery { lhs, inner } => {
             enforce_in_subquery_projection(lhs, inner)?;
             let inner_plan = plan_query(inner, depth_cap)?;
-            if plan_has_subqueries(&inner_plan) {
+            // A VALUE `IN` is resolved by running its inner query first, so the
+            // inner may itself contain value `IN`s (they resolve recursively);
+            // identity IN / EXISTS / FROM-subqueries stay one level deep.
+            let nested_non_value = inner_plan.from_subplan.is_some()
+                || !inner_plan.exists_subplans.is_empty()
+                || inner_plan.in_subplans.iter().any(|i| !is_value_in(&i.lhs));
+            if (is_value_in(lhs) && nested_non_value)
+                || (!is_value_in(lhs) && plan_has_subqueries(&inner_plan))
+            {
                 return Err(QueryError(
                     "nested subqueries are not supported: the inner query of IN (<subquery>) \
                      must not itself contain IN, EXISTS, or FROM (<subquery>) clauses"
@@ -2243,6 +2332,18 @@ fn collect_exists_subplans(
 /// addresses, so the inner must `SELECT @objectAddress` or `SELECT @objectId`,
 /// and the inner projection must match the outer `lhs` attribute.
 fn enforce_in_subquery_projection(lhs: &Attr, inner: &Query) -> Result<(), QueryError> {
+    // A VALUE `IN` (`toString(n.k) IN (SELECT toString(s.name) ...)`, `n.count IN
+    // (SELECT ...)`): the inner is run first and its single column becomes a
+    // literal list in the outer predicate (see `run::resolve_value_in_subqueries`).
+    if is_value_in(lhs) {
+        if inner.select.len() != 1 {
+            return Err(QueryError(format!(
+                "IN-subquery must select exactly one column, got {}",
+                inner.select.len()
+            )));
+        }
+        return Ok(());
+    }
     let inner_attr = if inner.select.len() == 1 {
         match &inner.select[0] {
             SelectItem::Attr(a @ (Attr::ObjectAddress | Attr::ObjectId)) => Some(a),
@@ -2280,18 +2381,34 @@ fn enforce_in_subquery_projection(lhs: &Attr, inner: &Query) -> Result<(), Query
     Ok(())
 }
 
+/// True when the outer side of an `IN (<subquery>)` is a value (text, number,
+/// path) rather than an object identity (`@objectAddress` / `@objectId`).
+pub(crate) fn is_value_in(lhs: &Attr) -> bool {
+    !matches!(lhs, Attr::ObjectAddress | Attr::ObjectId)
+}
+
+/// `@retainedHeapSize` itself, or a reference path that ends in it
+/// (`n.val.cache.store.@retainedHeapSize`): both need the retained-size phase.
+pub(crate) fn attr_is_retained(a: &Attr) -> bool {
+    match a {
+        Attr::RetainedHeapSize => true,
+        Attr::RefPath { tail, .. } => attr_is_retained(tail),
+        _ => false,
+    }
+}
+
 fn uses_retained(q: &Query) -> bool {
     let in_select = q.select.iter().any(select_uses_retained);
     let in_where = q.where_.as_ref().map(pred_uses_retained).unwrap_or(false);
     let in_order = q.order_by.as_ref().is_some_and(|ob| {
         ob.keys
             .iter()
-            .any(|(k, _)| expr_any_attr(k, |a| matches!(a, Attr::RetainedHeapSize)))
+            .any(|(k, _)| expr_any_attr(k, attr_is_retained))
     });
     let in_group_by = q
         .group_by
         .iter()
-        .any(|ge| expr_any_attr(ge, |a| matches!(a, Attr::RetainedHeapSize)));
+        .any(|ge| expr_any_attr(ge, attr_is_retained));
     in_select || in_where || in_order || in_group_by
 }
 
@@ -2424,9 +2541,9 @@ pub fn pred_uses_class_metadata(p: &Predicate) -> bool {
 }
 fn select_uses_retained(it: &SelectItem) -> bool {
     match it {
-        SelectItem::Attr(Attr::RetainedHeapSize) => true,
+        SelectItem::Attr(a) => attr_is_retained(a),
         SelectItem::Aggregate { arg, .. } => select_uses_retained(arg),
-        SelectItem::Expr(e) => expr_any_attr(e, |a| matches!(a, Attr::RetainedHeapSize)),
+        SelectItem::Expr(e) => expr_any_attr(e, attr_is_retained),
         _ => false,
     }
 }
@@ -2457,8 +2574,7 @@ pub(crate) fn pred_uses_retained(p: &Predicate) -> bool {
         }
         Predicate::Not(a) => pred_uses_retained(a),
         Predicate::Compare { lhs, rhs, .. } => {
-            expr_any_attr(lhs, |a| matches!(a, Attr::RetainedHeapSize))
-                || expr_any_attr(rhs, |a| matches!(a, Attr::RetainedHeapSize))
+            expr_any_attr(lhs, attr_is_retained) || expr_any_attr(rhs, attr_is_retained)
         }
         _ => false,
     }
@@ -2603,15 +2719,24 @@ pub(crate) fn expr_uses_length(e: &Expr) -> bool {
 
 /// The maximum RefPath hop count across every `Attr::RefPath` reachable in a
 /// SELECT projection (following aggregate arguments). `0` if none.
-fn select_refpath_hops(it: &SelectItem) -> usize {
+fn select_refpath_hops_excl(it: &SelectItem, join_aliases: &[&str]) -> usize {
+    let is_join_col = |hops: &[String]| hops.len() == 1 && join_aliases.contains(&hops[0].as_str());
     match it {
-        SelectItem::Attr(Attr::RefPath { hops, .. }) => hops.len(),
-        SelectItem::Aggregate { arg, .. } => select_refpath_hops(arg),
+        SelectItem::Attr(Attr::RefPath { hops, .. }) => {
+            if is_join_col(hops) {
+                0
+            } else {
+                hops.len()
+            }
+        }
+        SelectItem::Aggregate { arg, .. } => select_refpath_hops_excl(arg, join_aliases),
         SelectItem::Expr(e) => {
             let mut max = 0;
             expr_for_each_attr(e, &mut |a| {
                 if let Attr::RefPath { hops, .. } = a {
-                    max = max.max(hops.len());
+                    if !is_join_col(hops) {
+                        max = max.max(hops.len());
+                    }
                 }
             });
             max
@@ -2669,6 +2794,42 @@ pub fn validate_fields(q: &Query, schema: &dyn FieldSchema) -> Result<(), QueryE
     let Some(known) = schema.class_field_names(class) else {
         return Ok(());
     };
+
+    // `SELECT s.coder FROM java.lang.String` (no alias): the parser keeps `s` as a
+    // foreign path head, which resolved to NULL for every row without an error.
+    // With no alias, no joins and a head that is not a field of the class, no
+    // alias can be meant: say so instead of returning silent NULLs.
+    if q.alias.is_none() && q.joins.is_empty() && q.from.as_subquery().is_none() {
+        let mut bad: Option<String> = None;
+        let mut check = |a: &Attr| {
+            if let Attr::RefPath { hops, tail, .. } = a {
+                if matches!(tail.as_ref(), Attr::Field(_)) {
+                    if let Some(h) = hops.first() {
+                        if !known.iter().any(|f| f == h) && bad.is_none() {
+                            bad = Some(h.clone());
+                        }
+                    }
+                }
+            }
+        };
+        for item in &q.select {
+            match item {
+                SelectItem::Attr(a) => check(a),
+                SelectItem::Expr(e) => expr_for_each_attr(e, &mut check),
+                _ => {}
+            }
+        }
+        if let Some(Predicate::Compare { lhs, rhs, .. }) = &q.where_ {
+            expr_for_each_attr(lhs, &mut check);
+            expr_for_each_attr(rhs, &mut check);
+        }
+        if let Some(h) = bad {
+            return Err(QueryError(format!(
+                "unknown alias `{h}`: `FROM {class}` binds no alias, so `{h}.<field>` cannot \
+                 be resolved. Write `FROM {class} {h}`"
+            )));
+        }
+    }
 
     let mut referenced = Vec::new();
     for item in &q.select {
@@ -2825,7 +2986,7 @@ fn collect_pred_fields(pred: &Predicate, out: &mut Vec<String>) {
 /// The alias head of a dotted field reference, e.g. `s.count` → `Some("s")`.
 /// Bare fields (`count`) and non-field attrs yield `None`. A dotted `@`-attr is
 /// impossible (the lexer captures `@a.b` whole), so only `Attr::Field` matters.
-fn attr_alias_head(a: &Attr) -> Option<&str> {
+fn attr_alias_head<'a>(a: &'a Attr, outer: &[String]) -> Option<&'a str> {
     match a {
         Attr::Field(name) => name.split_once('.').map(|(head, _)| head),
         // A RefPath's alias head is its first hop; after the query's own alias
@@ -2843,7 +3004,17 @@ fn attr_alias_head(a: &Attr) -> Option<&str> {
         {
             None
         }
-        Attr::RefPath { hops, .. } => hops.first().map(|s| s.as_str()),
+        // A path's first hop is a leftover OUTER alias only if it names one: an
+        // inner `s.regName.value` / `toString(s.f)` strips its own alias, leaving a
+        // FIELD name first, which is not a correlated reference.
+        Attr::RefPath { hops, role, .. } => {
+            let head = hops.first().map(|s| s.as_str());
+            if *role == RefRole::ForeignHead {
+                head
+            } else {
+                head.filter(|h| outer.iter().any(|o| o == h))
+            }
+        }
         _ => None,
     }
 }
@@ -2852,10 +3023,10 @@ fn attr_alias_head(a: &Attr) -> Option<&str> {
 /// query, excluding the query's own bound alias and any bare (dot-free) field.
 /// A head left over after excluding the bound alias came from *outside* this
 /// query — the signature of a correlated subquery.
-fn referenced_alias_heads(q: &Query) -> std::collections::HashSet<String> {
+fn referenced_alias_heads(q: &Query, outer: &[String]) -> std::collections::HashSet<String> {
     let mut heads = std::collections::HashSet::new();
     let push = |a: &Attr, heads: &mut std::collections::HashSet<String>| {
-        if let Some(h) = attr_alias_head(a) {
+        if let Some(h) = attr_alias_head(a, outer) {
             heads.insert(h.to_string());
         }
     };
@@ -2876,7 +3047,7 @@ fn referenced_alias_heads(q: &Query) -> std::collections::HashSet<String> {
             // a literal depth, so it introduces no correlation.
             SelectItem::Jsonify { .. } => {}
             SelectItem::Expr(e) => expr_for_each_attr(e, &mut |a| {
-                if let Some(h) = attr_alias_head(a) {
+                if let Some(h) = attr_alias_head(a, outer) {
                     heads.insert(h.to_string());
                 }
             }),
@@ -2885,7 +3056,7 @@ fn referenced_alias_heads(q: &Query) -> std::collections::HashSet<String> {
         }
     }
     if let Some(pred) = &q.where_ {
-        collect_pred_alias_heads(pred, &mut heads);
+        collect_pred_alias_heads(pred, &mut heads, outer);
     }
     if let Some(a) = q.alias.as_deref() {
         heads.remove(a);
@@ -2893,21 +3064,25 @@ fn referenced_alias_heads(q: &Query) -> std::collections::HashSet<String> {
     heads
 }
 
-fn collect_pred_alias_heads(pred: &Predicate, heads: &mut std::collections::HashSet<String>) {
+fn collect_pred_alias_heads(
+    pred: &Predicate,
+    heads: &mut std::collections::HashSet<String>,
+    outer: &[String],
+) {
     match pred {
         Predicate::And(a, b) | Predicate::Or(a, b) => {
-            collect_pred_alias_heads(a, heads);
-            collect_pred_alias_heads(b, heads);
+            collect_pred_alias_heads(a, heads, outer);
+            collect_pred_alias_heads(b, heads, outer);
         }
-        Predicate::Not(a) => collect_pred_alias_heads(a, heads),
+        Predicate::Not(a) => collect_pred_alias_heads(a, heads, outer),
         Predicate::Compare { lhs, rhs, .. } => {
             expr_for_each_attr(lhs, &mut |a| {
-                if let Some(h) = attr_alias_head(a) {
+                if let Some(h) = attr_alias_head(a, outer) {
                     heads.insert(h.to_string());
                 }
             });
             expr_for_each_attr(rhs, &mut |a| {
-                if let Some(h) = attr_alias_head(a) {
+                if let Some(h) = attr_alias_head(a, outer) {
                     heads.insert(h.to_string());
                 }
             });
@@ -2925,8 +3100,8 @@ fn collect_pred_alias_heads(pred: &Predicate, heads: &mut std::collections::Hash
 /// A subquery is correlated iff it references an alias head it does not itself
 /// bind (its own FROM alias). We reject such queries with an actionable message
 /// rather than attempting per-outer-row re-execution (out of scope).
-fn reject_if_correlated(inner: &Query) -> Result<(), QueryError> {
-    if let Some(head) = referenced_alias_heads(inner).into_iter().next() {
+fn reject_if_correlated(inner: &Query, outer: &[String]) -> Result<(), QueryError> {
+    if let Some(head) = referenced_alias_heads(inner, outer).into_iter().next() {
         return Err(QueryError(format!(
             "correlated subqueries are not yet supported: inner query references outer alias \
              `{head}`. Use a non-correlated subquery instead (the inner query must not \
@@ -2940,8 +3115,8 @@ fn reject_if_correlated(inner: &Query) -> Result<(), QueryError> {
 /// message explaining that correlated EXISTS (where the inner query references
 /// the outer row alias) requires per-row re-execution which is not yet
 /// implemented.
-fn reject_if_correlated_exists(inner: &Query) -> Result<(), QueryError> {
-    if let Some(head) = referenced_alias_heads(inner).into_iter().next() {
+fn reject_if_correlated_exists(inner: &Query, outer: &[String]) -> Result<(), QueryError> {
+    if let Some(head) = referenced_alias_heads(inner, outer).into_iter().next() {
         return Err(QueryError(format!(
             "correlated EXISTS is not yet supported: inner query references outer alias `{head}`. \
              Correlated EXISTS requires per-outer-row subquery re-execution which is not yet \
@@ -2955,17 +3130,23 @@ fn reject_if_correlated_exists(inner: &Query) -> Result<(), QueryError> {
 /// Walk a WHERE predicate tree and reject any `IN (<subquery>)` whose inner
 /// query is correlated. Nested inners are checked recursively so a correlated
 /// subquery buried inside another subquery is still caught.
-fn reject_in_subqueries_if_correlated(pred: &Predicate) -> Result<(), QueryError> {
+fn reject_in_subqueries_if_correlated(
+    pred: &Predicate,
+    outer: &[String],
+) -> Result<(), QueryError> {
     match pred {
         Predicate::And(a, b) | Predicate::Or(a, b) => {
-            reject_in_subqueries_if_correlated(a)?;
-            reject_in_subqueries_if_correlated(b)
+            reject_in_subqueries_if_correlated(a, outer)?;
+            reject_in_subqueries_if_correlated(b, outer)
         }
-        Predicate::Not(a) => reject_in_subqueries_if_correlated(a),
+        Predicate::Not(a) => reject_in_subqueries_if_correlated(a, outer),
         Predicate::InSubquery { inner, .. } => {
-            reject_if_correlated(inner)?;
+            reject_if_correlated(inner, outer)?;
             if let Some(p) = &inner.where_ {
-                reject_in_subqueries_if_correlated(p)?;
+                // the inner query's own alias is an "outer" alias for ITS subqueries
+                let mut nested: Vec<String> = outer.to_vec();
+                nested.extend(inner.alias.clone());
+                reject_in_subqueries_if_correlated(p, &nested)?;
             }
             Ok(())
         }
@@ -2974,9 +3155,11 @@ fn reject_in_subqueries_if_correlated(pred: &Predicate) -> Result<(), QueryError
             // Use the EXISTS-specific rejection so users get a targeted message
             // explaining that correlated EXISTS is planned but not yet supported,
             // and pointing them toward non-correlated alternatives.
-            reject_if_correlated_exists(inner)?;
+            reject_if_correlated_exists(inner, outer)?;
             if let Some(p) = &inner.where_ {
-                reject_in_subqueries_if_correlated(p)?;
+                let mut nested: Vec<String> = outer.to_vec();
+                nested.extend(inner.alias.clone());
+                reject_in_subqueries_if_correlated(p, &nested)?;
             }
             Ok(())
         }
@@ -3235,6 +3418,397 @@ fn collect_agg_exprs<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
         }
         Expr::Cast { expr, .. } => collect_agg_exprs(expr, out),
         Expr::Attr(_) | Expr::Lit(_) => {}
+    }
+}
+
+/// Rewrite plain field leaves that share a predicate (or CASE) with a multi-hop
+/// path into ZERO-hop paths (`n.count` -> path `[]` + tail `count`). The late
+/// phase has no instance blob, so a bare field would read NULL there; a zero-hop
+/// path instead reads the value the scan captured for the object itself (the
+/// same per-object tail table that serves `x.a.count`). Applied once, right after
+/// parsing, so the planner, the scan and the late phase all see the same query.
+pub(crate) fn normalize_late_leaves(q: &mut Query) {
+    // An expression wrapping an aggregate runs as rows over the aggregate.
+    crate::query::join_lift::lift_aggregate_exprs(q);
+    // A heap query joined to VALUES runs as rows after the join (see join_lift).
+    crate::query::join_lift::lift(q);
+    if let Some(w) = q.where_.take() {
+        q.where_ = Some(normalize_pred(w));
+    }
+    let join_aliases: Vec<&str> = q.joins.iter().map(|j| j.source.alias()).collect();
+    let late_walk = q
+        .select
+        .iter()
+        .any(|it| select_refpath_hops_excl(it, &join_aliases) > 0)
+        || q.where_.as_ref().is_some_and(|w| pred_refpath_hops(w) > 0)
+        || q.group_by.iter().any(|e| {
+            let mut n = 0;
+            expr_for_each_attr(e, &mut |a| {
+                if matches!(a, Attr::RefPath { .. }) {
+                    n += 1;
+                }
+            });
+            n > 0
+        });
+    if late_walk {
+        for it in &mut q.select {
+            if let SelectItem::Expr(e) = it {
+                lower_case_conds(e);
+                // Arithmetic / functions mixing a path with a plain field
+                // (`l.next.id * 10 + l.rank`): the field would read NULL late.
+                let mut has_path = false;
+                expr_for_each_attr(e, &mut |a| {
+                    if matches!(a, Attr::RefPath { .. }) {
+                        has_path = true;
+                    }
+                });
+                if has_path {
+                    let owned = std::mem::replace(e.as_mut(), Expr::Lit(Value::Null));
+                    **e = lower_expr(owned, RefRole::ProjectionOnly);
+                }
+            }
+        }
+    }
+    for b in &mut q.union_branches {
+        normalize_late_leaves(b);
+    }
+}
+
+fn normalize_pred(p: Predicate) -> Predicate {
+    let late = pred_uses_refpath(&p);
+    normalize_pred_in(p, late)
+}
+
+/// `late`: the whole WHERE walks a reference path, so a plain-field OR/NOT group
+/// next to it (`path IS NULL AND NOT (l.next IS NULL)`) is deferred to the late
+/// phase with it and must read its fields there too.
+fn normalize_pred_in(p: Predicate, late: bool) -> Predicate {
+    match p {
+        Predicate::And(a, b) => Predicate::And(
+            Box::new(normalize_pred_in(*a, late)),
+            Box::new(normalize_pred_in(*b, late)),
+        ),
+        Predicate::Or(..) | Predicate::Not(..)
+            if has_field_leaf(&p) && (late || pred_uses_refpath(&p)) =>
+        {
+            lower_pred(p, RefRole::PredicateCritical)
+        }
+        Predicate::Or(a, b) => Predicate::Or(
+            Box::new(normalize_pred_in(*a, late)),
+            Box::new(normalize_pred_in(*b, late)),
+        ),
+        Predicate::Not(a) => Predicate::Not(Box::new(normalize_pred_in(*a, late))),
+        other => other,
+    }
+}
+
+fn lower_attr(a: Attr, role: RefRole) -> Attr {
+    match a {
+        Attr::Field(f) => Attr::RefPath {
+            hops: Vec::new(),
+            tail: Box::new(Attr::Field(f)),
+            role,
+        },
+        other => other,
+    }
+}
+
+fn lower_expr(e: Expr, role: RefRole) -> Expr {
+    let b = |e: Box<Expr>| Box::new(lower_expr(*e, role));
+    match e {
+        Expr::Attr(a) => Expr::Attr(lower_attr(a, role)),
+        Expr::Binary { op, lhs, rhs } => Expr::Binary {
+            op,
+            lhs: b(lhs),
+            rhs: b(rhs),
+        },
+        Expr::Unary { op, arg } => Expr::Unary { op, arg: b(arg) },
+        Expr::Method {
+            receiver,
+            name,
+            args,
+        } => Expr::Method {
+            receiver: b(receiver),
+            name,
+            args: args.into_iter().map(|a| lower_expr(a, role)).collect(),
+        },
+        Expr::Case { branches, else_ } => Expr::Case {
+            branches: branches
+                .into_iter()
+                .map(|(c, t)| (lower_pred(c, role), lower_expr(t, role)))
+                .collect(),
+            else_: else_.map(b),
+        },
+        Expr::Coalesce(args) => {
+            Expr::Coalesce(args.into_iter().map(|a| lower_expr(a, role)).collect())
+        }
+        Expr::NullIf { lhs, rhs } => Expr::NullIf {
+            lhs: b(lhs),
+            rhs: b(rhs),
+        },
+        Expr::Cast { expr, target } => Expr::Cast {
+            expr: b(expr),
+            target,
+        },
+        other => other,
+    }
+}
+
+fn lower_pred(p: Predicate, role: RefRole) -> Predicate {
+    match p {
+        Predicate::And(a, b) => Predicate::And(
+            Box::new(lower_pred(*a, role)),
+            Box::new(lower_pred(*b, role)),
+        ),
+        Predicate::Or(a, b) => Predicate::Or(
+            Box::new(lower_pred(*a, role)),
+            Box::new(lower_pred(*b, role)),
+        ),
+        Predicate::Not(a) => Predicate::Not(Box::new(lower_pred(*a, role))),
+        Predicate::Compare { lhs, op, rhs } => Predicate::Compare {
+            lhs: lower_expr(lhs, role),
+            op,
+            rhs: lower_expr(rhs, role),
+        },
+        other => other,
+    }
+}
+
+/// Lower the field leaves of every CASE condition inside `e` (conditions are
+/// evaluated in the late window of a path-resolving query).
+fn lower_case_conds(e: &mut Expr) {
+    match e {
+        Expr::Case { branches, else_ } => {
+            for (c, t) in branches.iter_mut() {
+                *c = lower_pred(
+                    std::mem::replace(c, Predicate::Bool(true)),
+                    RefRole::ProjectionOnly,
+                );
+                lower_case_conds(t);
+            }
+            if let Some(x) = else_ {
+                lower_case_conds(x);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } | Expr::NullIf { lhs, rhs } => {
+            lower_case_conds(lhs);
+            lower_case_conds(rhs);
+        }
+        Expr::Unary { arg, .. } => lower_case_conds(arg),
+        Expr::Cast { expr, .. } => lower_case_conds(expr),
+        Expr::Coalesce(args) => args.iter_mut().for_each(lower_case_conds),
+        Expr::Method { receiver, args, .. } => {
+            lower_case_conds(receiver);
+            args.iter_mut().for_each(lower_case_conds);
+        }
+        _ => {}
+    }
+}
+
+/// True if an expression reads at least one plain instance field and nothing
+/// that only exists after the scan (paths, decoded text, retained size, ...).
+/// One value the late phase cannot recompute (it has no instance blob) and
+/// that the carry-mode scan therefore captures per object. Slot `i` lives at
+/// scan-value column `LATE_SLOT_BASE + i`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum LateSlot {
+    /// Value of a plain-field expression (aggregate argument, GROUP BY key,
+    /// window key). Reference-valued fields are kept (COUNT(n.next)).
+    Val(Expr),
+    /// Truth value of a plain-field predicate (aggregate `FILTER (WHERE ..)`).
+    Cond(Predicate),
+}
+
+pub(crate) const LATE_SLOT_BASE: usize = 1 << 20;
+
+/// A window key/argument as the late phase sees it: alias-stripped and with
+/// `toString(x.f)` lowered to a path, like the SELECT items it is matched with.
+pub(crate) fn norm_window_expr(q: &Query, e: &Expr) -> Expr {
+    let mut e = e.clone();
+    crate::query::parse::normalize_expr(&mut e, q.alias.as_deref());
+    e
+}
+
+fn expr_is_field_value(e: &Expr) -> bool {
+    matches!(e, Expr::Attr(Attr::Field(_))) || expr_is_scan_fields_only(e) || expr_is_length_only(e)
+}
+
+/// `@length` (optionally combined with attrs the late window recomputes): an
+/// array's element count is known only from its header during the scan, so
+/// carry mode captures it per array as a late slot.
+pub(crate) fn expr_is_length_only(e: &Expr) -> bool {
+    expr_any_attr(e, |a| matches!(a, Attr::Length))
+        && !expr_any_attr(e, |a| {
+            !matches!(
+                a,
+                Attr::Length | Attr::ObjectId | Attr::ObjectAddress | Attr::UsedHeapSize
+            )
+        })
+}
+
+/// True if an aggregate FILTER predicate needs the decoded text of a referenced
+/// object: `toString(x.field)` (raw or lowered to a path) or a plain field
+/// compared with a string literal (a String is a reference, never a scalar).
+fn filter_reads_decoded_text(p: &Predicate, alias: Option<&str>) -> bool {
+    match p {
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            filter_reads_decoded_text(a, alias) || filter_reads_decoded_text(b, alias)
+        }
+        Predicate::Not(a) => filter_reads_decoded_text(a, alias),
+        Predicate::Compare { lhs, rhs, .. } => {
+            let tostring = |e: &Expr| {
+                expr_any_attr(e, |a| match a {
+                    Attr::ToString(s) => !s.is_empty() && Some(s.as_str()) != alias,
+                    Attr::RefPath { tail, .. } => matches!(tail.as_ref(), Attr::ToString(_)),
+                    _ => false,
+                })
+            };
+            let field_vs_str = |a: &Expr, b: &Expr| {
+                matches!(a, Expr::Attr(Attr::Field(_)))
+                    && matches!(b, Expr::Lit(crate::query::ast::Value::Str(_)))
+            };
+            tostring(lhs) || tostring(rhs) || field_vs_str(lhs, rhs) || field_vs_str(rhs, lhs)
+        }
+        _ => false,
+    }
+}
+
+fn pred_is_scan_only(p: &Predicate) -> bool {
+    let mut has_field = false;
+    let mut other = false;
+    pred_for_each_attr(p, &mut |a| match a {
+        Attr::Field(_) => has_field = true,
+        Attr::ObjectId | Attr::ObjectAddress | Attr::UsedHeapSize => {}
+        _ => other = true,
+    });
+    has_field && !other && !matches!(p, Predicate::InSubquery { .. } | Predicate::Exists { .. })
+}
+
+/// The slots a carry-mode query needs, in a deterministic order shared by the
+/// scan (capture) and the late phase (lookup).
+pub(crate) fn late_slots(q: &Query) -> Vec<LateSlot> {
+    let mut out: Vec<LateSlot> = Vec::new();
+    let mut add = |s: LateSlot| {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    let add_val = |e: &Expr, add: &mut dyn FnMut(LateSlot)| {
+        if expr_is_field_value(e) {
+            add(LateSlot::Val(e.clone()));
+        }
+    };
+    for it in &q.select {
+        match it {
+            SelectItem::Aggregate { arg, filter, .. } => {
+                match arg.as_ref() {
+                    SelectItem::Attr(a @ (Attr::Field(_) | Attr::Length)) => {
+                        add(LateSlot::Val(Expr::Attr(a.clone())));
+                    }
+                    SelectItem::Expr(e) => add_val(e, &mut add),
+                    _ => {}
+                }
+                if let Some(p) = filter {
+                    if pred_is_scan_only(p) {
+                        add(LateSlot::Cond(p.clone()));
+                    }
+                }
+            }
+            SelectItem::Window { arg, over, .. } => {
+                if let Some(a) = arg {
+                    add_val(&norm_window_expr(q, a), &mut add);
+                }
+                for e in &over.partition_by {
+                    add_val(&norm_window_expr(q, e), &mut add);
+                }
+                for (e, _) in &over.order_by {
+                    add_val(&norm_window_expr(q, e), &mut add);
+                }
+            }
+            _ => {}
+        }
+    }
+    for e in &q.group_by {
+        add_val(e, &mut add);
+    }
+    for j in &q.joins {
+        let alias = j.source.alias();
+        let e = if crate::query::run::expr_references_alias(&j.on.lhs, alias) {
+            &j.on.rhs
+        } else {
+            &j.on.lhs
+        };
+        add_val(&norm_window_expr(q, e), &mut add);
+    }
+    out
+}
+
+pub(crate) fn expr_is_scan_fields_only(e: &Expr) -> bool {
+    expr_any_attr(e, |a| matches!(a, Attr::Field(_)))
+        && !expr_any_attr(e, |a| {
+            !matches!(
+                a,
+                Attr::Field(_) | Attr::ObjectId | Attr::ObjectAddress | Attr::UsedHeapSize
+            )
+        })
+}
+
+/// True if the comparison reads only the row's own instance fields (and the
+/// attrs the late window can recompute), i.e. one the scan applies itself.
+fn leaf_is_scan_only_field(p: &Predicate) -> bool {
+    let Predicate::Compare { lhs, rhs, .. } = p else {
+        return false;
+    };
+    let any = |f: &dyn Fn(&Attr) -> bool| expr_any_attr(lhs, f) || expr_any_attr(rhs, f);
+    any(&|a| matches!(a, Attr::Field(_)))
+        && !any(&|a| {
+            !matches!(
+                a,
+                Attr::Field(_) | Attr::ObjectId | Attr::ObjectAddress | Attr::UsedHeapSize
+            )
+        })
+}
+
+fn has_field_leaf(p: &Predicate) -> bool {
+    match p {
+        Predicate::And(a, b) | Predicate::Or(a, b) => has_field_leaf(a) || has_field_leaf(b),
+        Predicate::Not(a) => has_field_leaf(a),
+        _ => leaf_is_scan_only_field(p),
+    }
+}
+
+/// A multi-hop path is resolved only after the scan, when the row's own field
+/// values are gone; the late filter then trusts the scan for field comparisons.
+/// That is sound under AND, but under OR / NOT the scan cannot decide a field
+/// leaf alone, so the mix used to return the wrong rows (`n.count = 99 OR
+/// n.next.next IS NULL` matched every row). Reject it until the field results
+/// are carried into the late phase.
+fn reject_field_refpath_under_or_not(p: &Predicate) -> Result<(), QueryError> {
+    match p {
+        Predicate::And(a, b) => {
+            reject_field_refpath_under_or_not(a)?;
+            reject_field_refpath_under_or_not(b)
+        }
+        Predicate::Or(a, b) => {
+            if pred_uses_refpath(p) && has_field_leaf(p) {
+                return Err(QueryError(
+                    "a multi-hop path (e.g. `x.a.b`) cannot be combined with a plain field \
+                     comparison under OR / NOT in the same WHERE term (the field value is \
+                     no longer available when the path is resolved); combine them with AND, \
+                     or split the query with UNION"
+                        .into(),
+                ));
+            }
+            reject_field_refpath_under_or_not(a)?;
+            reject_field_refpath_under_or_not(b)
+        }
+        Predicate::Not(a) => {
+            if pred_uses_refpath(a) && has_field_leaf(a) {
+                return reject_field_refpath_under_or_not(&Predicate::Or(a.clone(), a.clone()));
+            }
+            reject_field_refpath_under_or_not(a)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -4634,13 +5208,13 @@ mod tests {
     fn referenced_alias_heads_skips_own_alias_and_bare_fields() {
         // `s.count` head `s` is the bound alias (excluded); `count` is bare (no head).
         let q = parse("SELECT s.count FROM java.lang.String s WHERE count > 0").unwrap();
-        assert!(referenced_alias_heads(&q).is_empty());
+        assert!(referenced_alias_heads(&q, &[]).is_empty());
     }
 
     #[test]
     fn referenced_alias_heads_collects_foreign_head() {
         let q = parse("SELECT * FROM java.lang.String s WHERE s.a = 1 AND t.b = 2").unwrap();
-        let heads = referenced_alias_heads(&q);
+        let heads = referenced_alias_heads(&q, &[]);
         assert!(
             heads.contains("t"),
             "expected foreign head `t`, got: {heads:?}"
@@ -5789,5 +6363,38 @@ mod tests {
             Phase::P1,
             "FROM ENTRIES must not finalize at P1 (needs carry mode)"
         );
+    }
+}
+
+#[cfg(test)]
+mod correlated_path_tests {
+    use super::*;
+    use crate::query::parse::parse;
+
+    fn pq(q: &Query) -> Result<QueryPlan, QueryError> {
+        plan_query(q, crate::query::DEFAULT_PATH_DEPTH_CAP)
+    }
+
+    /// An inner query that reads its OWN alias through a path (`toString(s.f)`,
+    /// `s.a.b IS NOT NULL`) is not correlated: after alias stripping the first
+    /// hop is a field name. This used to be rejected as "references outer alias".
+    #[test]
+    fn inner_own_alias_paths_are_not_correlated() {
+        for oql in [
+            "SELECT n.x FROM C n WHERE toString(n.k) IN (SELECT toString(s.regName) FROM D s WHERE s.regName IS NOT NULL)",
+            "SELECT n.x FROM C n WHERE toString(n.k) IN (SELECT toString(s.a.b) FROM D s)",
+        ] {
+            let q = parse(oql).unwrap_or_else(|e| panic!("{oql}: {e:?}"));
+            pq(&q).unwrap_or_else(|e| panic!("{oql} must plan, got {e:?}"));
+        }
+    }
+
+    /// A genuinely correlated path (leading hop is the OUTER alias) is still rejected.
+    #[test]
+    fn inner_path_through_outer_alias_is_still_correlated() {
+        let q = parse("SELECT n.x FROM C n WHERE n.id IN (SELECT s.a FROM D s WHERE n.p.q = s.a)")
+            .unwrap();
+        let err = pq(&q).expect_err("correlated path must be rejected");
+        assert!(format!("{err:?}").contains("correlated"), "{err:?}");
     }
 }

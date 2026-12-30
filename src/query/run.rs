@@ -222,6 +222,80 @@ struct RefWalkState<'q, R: ClassResolver> {
     /// visit_arrays so pass2 calls visit_object_array_elements.
     needs_array_elements: bool,
     resolver: &'q R,
+    /// `Some` when edge capture is SCOPED (see [`ScopePlan`]); `None` keeps the
+    /// legacy capture of every hop field from every instance.
+    scope: Option<ScopePlan>,
+    /// Memo for scoped capture: class id -> field ids to capture from its instances
+    /// at level 0, plus the later-level `(blob offset, field id)` slots to record
+    /// inline (see [`InlineLater`]).
+    class_fids: HashMap<u64, (Vec<u32>, Vec<(usize, u32)>)>,
+    /// Later-level edges captured during the main scan (no re-scan), when cheap.
+    inline: Option<InlineLater>,
+    /// Scoped capture: dense indices reached by the level-0 edges (the next
+    /// level's sources).
+    frontier: Bitset,
+    /// Every interned field id, for the unscoped path.
+    all_fids: Vec<u32>,
+}
+
+/// Max later-level edges recorded inline during the main scan before giving up
+/// and re-scanning per level (a field name shared by millions of objects).
+const INLINE_LATER_BUDGET: usize = 4_000_000;
+
+/// Later hop levels (`x.a.b.c`: `b`, `c`) captured during the SAME scan as level
+/// 0, restricted to the classes that declare those fields, instead of one extra
+/// full dump read per level. Afterwards `extend_scoped_refwalk` keeps only the
+/// edges whose source the previous level reached, so the edge table is identical
+/// to what the per-level scans produce. Gives up (re-scan, same result) when more
+/// than [`INLINE_LATER_BUDGET`] edges would be recorded.
+struct InlineLater {
+    /// Union of the field ids read at levels >= 1.
+    fids: Vec<u32>,
+    /// `(src_dense, field_id, dst_dense)` of every captured edge.
+    raw: Vec<(u32, u32, u32)>,
+    overflowed: bool,
+    /// `java.lang.String.value` is served from the toString capture (every String
+    /// is already recorded there), not recorded as one edge per String.
+    string_value_fid: Option<u32>,
+}
+
+/// Which fields scoped capture records, and from which objects. A query's path
+/// `x.a.b.c` reads `a` from the FROM object, `b` from what `a` reached, and `c`
+/// from what `b` reached. Capturing by field NAME from every instance floods the
+/// edge table on a real dump (hundreds of millions of `HashMap$Node.key/value`),
+/// so instead: level 0 only from instances of the owning query's FROM class, and
+/// each later level from a second scan restricted to the objects the previous
+/// level reached.
+struct ScopePlan {
+    /// Per participating executor: (index into `execs`, field ids read at level 0).
+    level0: Vec<(usize, Vec<u32>)>,
+    /// `later[k - 1]` = field ids read at level `k >= 1`, unioned over executors.
+    later: Vec<Vec<u32>>,
+}
+
+/// Growable bitset over dense object indices.
+#[derive(Default)]
+pub(crate) struct Bitset(Vec<u64>);
+
+impl Bitset {
+    pub(crate) fn set(&mut self, i: u32) {
+        let w = (i >> 6) as usize;
+        if w >= self.0.len() {
+            self.0.resize(w + 1, 0);
+        }
+        self.0[w] |= 1u64 << (i & 63);
+    }
+    pub(crate) fn get(&self, i: u32) -> bool {
+        self.0
+            .get((i >> 6) as usize)
+            .is_some_and(|w| w & (1u64 << (i & 63)) != 0)
+    }
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(|&w| w == 0)
+    }
+    fn count(&self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
+    }
 }
 
 /// Sidecar capture state for toString(s) queries. Armed only when at least one
@@ -264,6 +338,18 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
     /// `visit_array` (arming only takes effect on row-mode executors; carry /
     /// aggregate executors ignore it). When `capture` is false (the default),
     /// nothing is armed and every run stays byte/RSS-identical.
+    /// Arm the reachable-only re-aggregation log of aggregate executors (GROUP
+    /// BY, field-argument aggregates). Only the full scan pipeline resolves
+    /// reachability afterwards (`prune_cross_phase_reachable`), so only it asks.
+    pub fn with_group_log(mut self, capture: bool) -> Self {
+        if capture {
+            for ex in &mut self.execs {
+                ex.arm_group_log();
+            }
+        }
+        self
+    }
+
     pub fn with_src_capture(mut self, capture: bool) -> Self {
         self.capture_src = capture;
         if capture {
@@ -294,11 +380,213 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
         let resolver = execs.first().map(|e| e.resolver())?;
         Some(StringCaptureState {
             capture: crate::query::stringvals::StringCapture::new(
-                crate::query::stringvals::STRING_VALUES_CAP,
+                crate::query::stringvals::string_values_cap(),
             ),
             off_cache: HashMap::new(),
             resolver,
         })
+    }
+
+    /// Decide whether edge capture can be scoped, and to what. Scoping needs every
+    /// RefWalk query to read plain `x.a.b` paths from a class-pattern FROM; the
+    /// collection/array machinery (`FROM ENTRIES`, `@fillRatio`, array elements)
+    /// and FROM-subquery / `FROM OBJECTS` sources keep the legacy capture.
+    fn plan_scope(
+        execs: &[SingleScanExecutor<'q, R>],
+        field_names: &[String],
+        needs_array_elements: bool,
+    ) -> Option<ScopePlan> {
+        // Escape hatch for debugging / A-B comparison against the legacy capture.
+        if needs_array_elements || std::env::var_os("HPROF_UNSCOPED_REFWALK").is_some() {
+            return None;
+        }
+        let mut level0 = Vec::new();
+        let mut later: Vec<Vec<u32>> = Vec::new();
+        for (i, ex) in execs.iter().enumerate() {
+            if !ex.plan().needs.ref_walk {
+                continue;
+            }
+            let from = &ex.query().from;
+            if from.class_spec().is_none()
+                || from.as_subquery().is_some()
+                || matches!(from, crate::query::ast::FromSource::Entries { .. })
+            {
+                return None;
+            }
+            let mut l0: Vec<u32> = Vec::new();
+            for (lvl, name) in crate::query::refwalk::refwalk_field_levels(ex.query()) {
+                let fid = field_names.iter().position(|n| *n == name)? as u32;
+                if lvl == 0 {
+                    if !l0.contains(&fid) {
+                        l0.push(fid);
+                    }
+                } else {
+                    if later.len() < lvl {
+                        later.resize(lvl, Vec::new());
+                    }
+                    if !later[lvl - 1].contains(&fid) {
+                        later[lvl - 1].push(fid);
+                    }
+                }
+            }
+            level0.push((i, l0));
+        }
+        if level0.is_empty() {
+            return None;
+        }
+        Some(ScopePlan { level0, later })
+    }
+
+    /// Scoped capture, levels >= 1: one dump read per extra hop level. Each reads
+    /// every instance, but records edges only from the objects the previous
+    /// level reached, so the edge table stays proportional to the queried paths.
+    /// A no-op for unscoped runs and for single-hop queries.
+    pub(crate) fn extend_scoped_refwalk<O>(
+        &mut self,
+        open: O,
+        id_size: u8,
+        seek: Option<&crate::pass2::seekread::SeekCtx>,
+    ) -> std::io::Result<()>
+    where
+        O: Fn() -> std::io::Result<crate::reader::HprofReader>,
+    {
+        let Some(state) = self.refwalk.as_mut() else {
+            return Ok(());
+        };
+        let Some(scope) = state.scope.as_ref() else {
+            return Ok(());
+        };
+        let later = scope.later.clone();
+        let width = state.resolver.ref_width();
+        let mut frontier = std::mem::take(&mut state.frontier);
+        // Later levels already captured during the main scan: derive them in
+        // memory, no further dump read.
+        if let Some(inl) = state.inline.take() {
+            let strings = self.string_capture.as_ref().map(|s| &s.capture);
+            let servable = !inl.overflowed
+                && inl
+                    .string_value_fid
+                    .is_none_or(|_| strings.is_some_and(|c| !c.truncated));
+            if servable {
+                for ids in &later {
+                    if ids.is_empty() || frontier.is_empty() {
+                        break;
+                    }
+                    let mut next = Bitset::default();
+                    for &(src, fid, dst) in &inl.raw {
+                        if frontier.get(src) && ids.contains(&fid) {
+                            state.edges.push(src, fid, dst);
+                            next.set(dst);
+                        }
+                    }
+                    if let (Some(vf), Some(c)) = (inl.string_value_fid, strings) {
+                        if ids.contains(&vf) {
+                            for (sidx, arr) in c.entries() {
+                                if !frontier.get(sidx) {
+                                    continue;
+                                }
+                                if let Some(dst) = state.resolver.index_of_addr(arr) {
+                                    state.edges.push(sidx, vf, dst as u32);
+                                    next.set(dst as u32);
+                                }
+                            }
+                        }
+                    }
+                    frontier = next;
+                }
+                state.edges.dedup_field_edges();
+                return Ok(());
+            }
+        }
+        for ids in &later {
+            if ids.is_empty() || frontier.is_empty() {
+                break;
+            }
+            let mut next = Bitset::default();
+            let mut memo: HashMap<u64, Vec<(usize, u32)>> = HashMap::new();
+            let resolver = state.resolver;
+            let names = &state.field_names;
+            // One object's edges for this level: shared by the seek and scan paths.
+            let mut visit = |src: usize,
+                             class_id: u64,
+                             blob: &[u8],
+                             out: &mut Vec<(u32, u32, u32)>,
+                             next: &mut Bitset| {
+                let plan = memo.entry(class_id).or_insert_with(|| {
+                    ids.iter()
+                        .filter_map(|&fid| {
+                            let (off, ty) = resolver.field(class_id, &names[fid as usize])?;
+                            (ty == HprofType::Object).then_some((off as usize, fid))
+                        })
+                        .collect()
+                });
+                for &(off, fid) in plan.iter() {
+                    if off + width > blob.len() {
+                        continue;
+                    }
+                    let addr = blob[off..off + width]
+                        .iter()
+                        .fold(0u64, |a, &b| (a << 8) | b as u64);
+                    if addr == 0 {
+                        continue;
+                    }
+                    if let Some(dst) = resolver.index_of_addr(addr) {
+                        out.push((src as u32, fid, dst as u32));
+                        next.set(dst as u32);
+                    }
+                }
+            };
+            // Few frontier objects and offsets available: read just those records.
+            let mut done = false;
+            if let Some(sk) = seek {
+                let count = frontier.count();
+                if count <= crate::pass2::seekread::SEEK_MAX_OBJECTS {
+                    if let Some(offs) = sk.offsets_of(&|i| frontier.get(i)) {
+                        let mut out: Vec<(u32, u32, u32)> = Vec::new();
+                        let mut seek_next = Bitset::default();
+                        let mut consistent = true;
+                        let ok = sk
+                            .instances(&offs, |dense, addr, class_id, blob| {
+                                // Offsets from another dump would land here.
+                                if resolver.index_of_addr(addr) == Some(dense as usize) {
+                                    visit(dense as usize, class_id, blob, &mut out, &mut seek_next);
+                                } else {
+                                    consistent = false;
+                                }
+                            })
+                            .is_ok();
+                        if ok && consistent {
+                            for (s, f, d) in out {
+                                state.edges.push(s, f, d);
+                            }
+                            next = seek_next;
+                            done = true;
+                        }
+                    }
+                }
+            }
+            if !done {
+                let edges = &mut state.edges;
+                let mut out: Vec<(u32, u32, u32)> = Vec::new();
+                crate::pass2::scan_all_instances(&open, id_size, |obj_addr, class_id, blob| {
+                    let Some(src) = resolver.index_of_addr(obj_addr) else {
+                        return;
+                    };
+                    if !frontier.get(src as u32) {
+                        return;
+                    }
+                    out.clear();
+                    visit(src, class_id, blob, &mut out, &mut next);
+                    for &(s, f, d) in &out {
+                        edges.push(s, f, d);
+                    }
+                })?;
+            }
+            frontier = next;
+        }
+        // Level-0 edges may be recorded again by a later level's scan.
+        state.edges.dedup_field_edges();
+        Ok(())
     }
 
     /// Build the RefWalk sidecar if any exec needs it: intern the union of hop
@@ -377,15 +665,48 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
         let field_names = crate::query::refwalk::intern_hop_fields(&per_query_hops);
         let tail_names = crate::query::refwalk::intern_hop_fields(&per_query_tails);
         let resolver = execs.first().map(|e| e.resolver())?;
+        let all_fids: Vec<u32> = (0..field_names.len() as u32).collect();
+        let scope = Self::plan_scope(execs, &field_names, needs_array_elements);
+        let strings_armed = execs.iter().any(|e| e.plan().needs.string_values);
+        let inline = scope.as_ref().and_then(|sc| {
+            if std::env::var_os("HPROF_NO_INLINE_LATER").is_some() {
+                return None;
+            }
+            let mut fids: Vec<u32> = Vec::new();
+            for ids in &sc.later {
+                for &f in ids {
+                    if !fids.contains(&f) {
+                        fids.push(f);
+                    }
+                }
+            }
+            if fids.is_empty() {
+                return None;
+            }
+            let string_value_fid = if strings_armed {
+                fids.iter()
+                    .copied()
+                    .find(|&f| field_names[f as usize] == "value")
+            } else {
+                None
+            };
+            Some(InlineLater {
+                fids,
+                raw: Vec::new(),
+                overflowed: false,
+                string_value_fid,
+            })
+        });
         Some(RefWalkState {
-            edges: crate::query::refwalk::RefWalkEdges::new(
-                crate::query::refwalk::REFWALK_EDGE_CAP,
-            ),
+            scope,
+            inline,
+            class_fids: HashMap::new(),
+            frontier: Bitset::default(),
+            all_fids,
+            edges: crate::query::refwalk::RefWalkEdges::new(crate::query::refwalk::edge_cap()),
             field_names,
             tail_names,
-            tails: crate::query::refwalk::RefWalkTails::new(
-                crate::query::refwalk::REFWALK_EDGE_CAP,
-            ),
+            tails: crate::query::refwalk::RefWalkTails::new(crate::query::refwalk::edge_cap()),
             needs_length_tail,
             needs_address_tail,
             needs_array_elements,
@@ -421,8 +742,11 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
         let mut state = crate::query::execute::QueryExecState::new();
         let slots = self.slots;
         let capture_src = self.capture_src;
-        for (i, ex) in self.execs.into_iter().enumerate() {
+        for (i, mut ex) in self.execs.into_iter().enumerate() {
             let slot = slots[i];
+            if let Some(log) = ex.take_group_log() {
+                state.push_group_log(slot, log);
+            }
             if ex.is_carry() {
                 let plan = ex.plan().clone();
                 let carry = ex.take_carry();
@@ -469,7 +793,7 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
     /// ordering reason as `take_refwalk_csr`.
     pub fn take_refwalk_tails(
         &mut self,
-    ) -> Option<std::collections::HashMap<u32, crate::query::model::QueryValue>> {
+    ) -> Option<std::collections::HashMap<u64, crate::query::model::QueryValue>> {
         let tails = std::mem::replace(
             &mut self.refwalk.as_mut()?.tails,
             crate::query::refwalk::RefWalkTails::new(0),
@@ -493,6 +817,24 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
             .unwrap_or(false)
     }
 
+    /// Dense indices the late stage will read decoded text for as query SEEDS
+    /// (`toString(s)` / `WHERE toString(s)` on the FROM objects themselves).
+    /// `None` when some toString query is not carry-mode: its needs are not
+    /// known up front, so the caller must decode every captured String.
+    pub fn string_seed_indices(&self) -> Option<Vec<u32>> {
+        let mut out = Vec::new();
+        for ex in &self.execs {
+            if !ex.plan().needs.string_values {
+                continue;
+            }
+            if !ex.is_carry() {
+                return None;
+            }
+            out.extend(ex.carry_indices());
+        }
+        Some(out)
+    }
+
     /// Take the string-capture side table for post-scan decoding.
     /// `None` when toString(s) was never armed (non-toString run).
     pub fn take_string_capture(&mut self) -> Option<crate::query::stringvals::StringCapture> {
@@ -503,6 +845,59 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
         ))
     }
 
+    pub(crate) fn string_capture_armed(&self) -> bool {
+        self.string_capture.is_some()
+    }
+
+    /// `None` when no reference walk is armed, else whether its edge capture is
+    /// scoped (level 0 only from FROM-class instances). The warm targeted path
+    /// serves only scoped walks: it never sees the non-FROM instances an
+    /// unscoped capture would read.
+    pub(crate) fn refwalk_scoped(&self) -> Option<bool> {
+        self.refwalk.as_ref().map(|s| s.scope.is_some())
+    }
+
+    /// Drop the inline later-level edge capture. It is recorded from every
+    /// instance the scan visits, which on the warm targeted path is only the
+    /// FROM class, so it would be incomplete; the per-level seeks of
+    /// `extend_scoped_refwalk` produce the same edges.
+    pub(crate) fn disable_inline_refwalk(&mut self) {
+        if let Some(s) = self.refwalk.as_mut() {
+            s.inline = None;
+        }
+    }
+
+    /// True when a walk's tail is a plain field of the object it lands on, whose
+    /// value `capture_refwalk` records while that object is visited.
+    pub(crate) fn has_refwalk_tails(&self) -> bool {
+        self.refwalk
+            .as_ref()
+            .is_some_and(|s| !s.tail_names.is_empty())
+    }
+
+    /// Record only the tail field values of one instance (the walk's landing
+    /// objects are not visited on the warm targeted path; they are read by seek).
+    pub(crate) fn capture_refwalk_tails_only(
+        &mut self,
+        src_idx: usize,
+        class_id: u64,
+        blob: &[u8],
+    ) {
+        let Some(state) = self.refwalk.as_mut() else {
+            return;
+        };
+        for name in &state.tail_names {
+            let Some((off, ty)) = state.resolver.field(class_id, name) else {
+                continue;
+            };
+            if let Some(v) = crate::query::refwalk::decode_primitive_tail(off, ty, blob) {
+                state
+                    .tails
+                    .insert(src_idx as u32, crate::query::refwalk::field_kind(name), v);
+            }
+        }
+    }
+
     /// Decode the needed reference fields from one instance blob and record their
     /// edges; also capture any tail field this object owns. No-op when unarmed.
     fn capture_refwalk(&mut self, src_idx: usize, class_id: u64, blob: &[u8]) {
@@ -510,7 +905,77 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
             return;
         };
         let width = state.resolver.ref_width();
-        for (field_id, name) in state.field_names.iter().enumerate() {
+        if let Some(scope) = state.scope.as_ref() {
+            if !state.class_fids.contains_key(&class_id) {
+                let mut ids: Vec<u32> = Vec::new();
+                for (ei, l0) in &scope.level0 {
+                    if self.execs[*ei].class_matches(class_id) {
+                        for f in l0 {
+                            if !ids.contains(f) {
+                                ids.push(*f);
+                            }
+                        }
+                    }
+                }
+                let mut later_slots: Vec<(usize, u32)> = Vec::new();
+                if let Some(inl) = state.inline.as_ref() {
+                    let is_string = inl.string_value_fid.is_some()
+                        && state
+                            .resolver
+                            .class_name(class_id)
+                            .is_some_and(crate::query::stringvals::is_string_class_name);
+                    for &fid in &inl.fids {
+                        if is_string && Some(fid) == inl.string_value_fid {
+                            continue;
+                        }
+                        if let Some((off, HprofType::Object)) = state
+                            .resolver
+                            .field(class_id, &state.field_names[fid as usize])
+                        {
+                            later_slots.push((off as usize, fid));
+                        }
+                    }
+                }
+                state.class_fids.insert(class_id, (ids, later_slots));
+            }
+        }
+        let empty_fids: (Vec<u32>, Vec<(usize, u32)>) = (Vec::new(), Vec::new());
+        let (fids, later_slots): (&[u32], &[(usize, u32)]) = if state.scope.is_some() {
+            let e = &state.class_fids[&class_id];
+            (&e.0, &e.1)
+        } else {
+            (&state.all_fids, &empty_fids.1)
+        };
+        if !later_slots.is_empty() {
+            if let Some(inl) = state.inline.as_mut() {
+                if !inl.overflowed {
+                    for &(off, fid) in later_slots {
+                        let end = off + width;
+                        if end > blob.len() {
+                            continue;
+                        }
+                        let mut addr: u64 = 0;
+                        for &b in &blob[off..end] {
+                            addr = (addr << 8) | b as u64;
+                        }
+                        if addr == 0 {
+                            continue;
+                        }
+                        if let Some(dst) = state.resolver.index_of_addr(addr) {
+                            if inl.raw.len() >= INLINE_LATER_BUDGET {
+                                inl.overflowed = true;
+                                inl.raw = Vec::new();
+                                break;
+                            }
+                            inl.raw.push((src_idx as u32, fid, dst as u32));
+                        }
+                    }
+                }
+            }
+        }
+        let scoped = state.scope.is_some();
+        for &field_id in fids {
+            let name = &state.field_names[field_id as usize];
             let Some((off, ty)) = state.resolver.field(class_id, name) else {
                 continue;
             };
@@ -530,9 +995,10 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
                 continue; // null reference → no edge
             }
             if let Some(dst) = state.resolver.index_of_addr(addr) {
-                state
-                    .edges
-                    .push(src_idx as u32, field_id as u32, dst as u32);
+                state.edges.push(src_idx as u32, field_id, dst as u32);
+                if scoped {
+                    state.frontier.set(dst as u32);
+                }
             }
         }
         // Capture tail field values owned by THIS object (keyed by its own dense
@@ -542,7 +1008,9 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
                 continue;
             };
             if let Some(v) = crate::query::refwalk::decode_primitive_tail(off, ty, blob) {
-                state.tails.insert(src_idx as u32, v);
+                state
+                    .tails
+                    .insert(src_idx as u32, crate::query::refwalk::field_kind(name), v);
             }
         }
         // Capture THIS object's own address into the tail table, keyed by its own
@@ -554,6 +1022,7 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
             if let Some(addr) = state.resolver.addr_of(src_idx) {
                 state.tails.insert(
                     src_idx as u32,
+                    crate::query::refwalk::TAIL_KIND_ADDRESS,
                     crate::query::model::QueryValue::Int(addr as i64),
                 );
             }
@@ -575,6 +1044,7 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
         if let Some(addr) = state.resolver.addr_of(src_idx) {
             state.tails.insert(
                 src_idx as u32,
+                crate::query::refwalk::TAIL_KIND_ADDRESS,
                 crate::query::model::QueryValue::Int(addr as i64),
             );
         }
@@ -594,6 +1064,7 @@ impl<'q, R: ClassResolver> ScanDriver<'q, R> {
         }
         state.tails.insert(
             src_idx as u32,
+            crate::query::refwalk::TAIL_KIND_LENGTH,
             crate::query::model::QueryValue::Int(length as i64),
         );
     }
@@ -990,6 +1461,13 @@ pub fn resume_scan_results(
                     }
                 } else {
                     filter_result_by_src(r, src, dfn);
+                    // The scan deferred this result's window functions (they must
+                    // rank over the reachable rows only). Fill them in BEFORE the
+                    // LIMIT below: a window ranks the whole result, not the first
+                    // `limit` rows of it.
+                    if let Some((q, _)) = flat.get(*slot) {
+                        apply_deferred_windows(r, q);
+                    }
                     // Re-apply LIMIT after DFN prune: the scan skipped the early-stop
                     // (because some of the N scanned rows might have been unreachable
                     // and pruned here), so the result may still exceed plan.limit.
@@ -1014,30 +1492,6 @@ pub fn resume_scan_results(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-
-    // Re-apply deferred window functions now that rows are pruned to reachable
-    // objects. The scan skipped apply_window_functions when reachability capture
-    // was armed (window functions must rank over the reachable subset, not the
-    // raw scan), so ROW_NUMBER/RANK/LAG/LEAD columns are still Null placeholders.
-    if dfn.is_some() {
-        for (slot, r) in slotted.iter_mut() {
-            if let Some((q, _)) = flat.get(*slot) {
-                let has_window = q
-                    .select
-                    .iter()
-                    .any(|it| matches!(it, crate::query::ast::SelectItem::Window { .. }));
-                if has_window {
-                    crate::query::execute::apply_window_functions(
-                        &mut r.rows,
-                        &r.columns,
-                        q,
-                        0,
-                        &[],
-                    );
                 }
             }
         }
@@ -1149,6 +1603,616 @@ pub fn run_resident_only(
     queries: &[(Query, QueryPlan)],
     reachable_only: bool,
 ) -> std::io::Result<Vec<QueryResult>> {
+    Ok(run_resident_core(cache, queries, reachable_only, None)?
+        .expect("the resident drive never declines"))
+}
+
+/// Largest share of all objects a [`targeted_candidates`] scan may read before
+/// the sequential full scan is the cheaper plan.
+const TARGETED_MAX_FRACTION: usize = 4;
+
+/// Dense indices (in HPROF file order) of the only objects `queries` can match,
+/// when they can be answered by seeking to those objects' records instead of
+/// scanning the whole dump; `None` when the targeted path does not apply.
+///
+/// Applies to plain (uncompressed) dumps with `offsets.bin` loaded, where every
+/// query is a single-scan/group-by over `FROM <concrete class>` (exact, glob,
+/// regex or `INSTANCEOF`) that needs the instance's own fields at most -- no
+/// retained sizes, reference walks, string values, subqueries or late stages --
+/// and the matched classes cover at most 1/[`TARGETED_MAX_FRACTION`] of the
+/// objects. Object order is preserved, so rows come out exactly as a scan
+/// would emit them.
+pub fn targeted_candidates(
+    cache: &ReplCache,
+    queries: &[(Query, QueryPlan)],
+    reachable_only: bool,
+    retained_available: bool,
+) -> Option<Vec<u32>> {
+    use crate::query::execute::{class_name_matches_spec, compile_from_regex};
+    use crate::query::plan::{Phase, StageKind};
+    if cache.offsets.len() != cache.n || cache.n == 0 || !cache.source.is_plain().ok()? {
+        warm_trace(&format!(
+            "offsets.bin has {} entries for {} objects",
+            cache.offsets.len(),
+            cache.n
+        ));
+        return None;
+    }
+    let (flat, _) = expand_union_queries(queries);
+    if flat.is_empty() {
+        return None;
+    }
+    let resolver = LiveResolver::new(
+        &cache.p1.class_map,
+        &cache.p1.strings,
+        cache.id_size,
+        &cache.p1.id_map,
+        &cache.shallow,
+    );
+    let classes = &cache.p1.class_addr_table;
+    let mut wanted = vec![false; classes.len()];
+    for (q, plan) in &flat {
+        let n = &plan.needs;
+        let base_ok = matches!(plan.kind, StageKind::SingleScan | StageKind::GroupBy)
+            && plan.from_subplan.is_none()
+            && plan.in_subplans.is_empty()
+            && plan.exists_subplans.is_empty()
+            && plan.join_plans.is_empty()
+            && !(n.dominator_children || n.gc_roots || n.array_index || n.fill_ratio);
+        let plan_ok = base_ok
+            && if plan.finalize_at == Phase::P1 {
+                plan.late_ops.is_empty() && !(n.retained || n.ref_walk || n.string_values)
+            } else {
+                // Reference paths, `toString` and retained sizes: the late stage
+                // runs over data read by seek (see `run_targeted_late`).
+                late_targetable(plan) && (retained_available || !n.retained)
+            };
+        if !plan_ok || uses_length(q) {
+            return None;
+        }
+        let spec = q.from.class_spec()?;
+        if matches!(q.from, crate::query::ast::FromSource::Entries { .. }) {
+            return None;
+        }
+        // Arrays are only reachable through array-typed or root-type targets.
+        let cname = q.from.class_name();
+        if cname.starts_with('[')
+            || cname.ends_with("[]")
+            || (spec.instanceof
+                && matches!(
+                    cname,
+                    "java.lang.Object" | "java.lang.Cloneable" | "java.io.Serializable"
+                ))
+        {
+            return None;
+        }
+        // The scan rejects a field the FROM class does not have with an error
+        // result; let it produce that exact error.
+        if crate::query::plan::validate_fields(q, &resolver).is_err() {
+            return None;
+        }
+        let re = compile_from_regex(spec).ok()?;
+        for (ci, &addr) in classes.iter().enumerate() {
+            if wanted[ci] {
+                continue;
+            }
+            wanted[ci] = if spec.instanceof {
+                resolver.is_instance_of(addr, spec, re.as_ref())
+            } else {
+                resolver
+                    .class_name(addr)
+                    .is_some_and(|nm| class_name_matches_spec(nm, spec, re.as_ref()))
+            };
+        }
+    }
+    let dfn = if reachable_only {
+        cache.dfn.as_deref()
+    } else {
+        None
+    };
+    let limit = cache.n / TARGETED_MAX_FRACTION;
+    let mut out: Vec<u32> = Vec::new();
+    for i in 0..cache.n {
+        if cache.p1.kind[i] != 0
+            || !wanted
+                .get(cache.class_ids[i] as usize)
+                .copied()
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        if dfn.is_some_and(|d| d.get(i).copied().unwrap_or(u32::MAX) == u32::MAX) {
+            continue;
+        }
+        if out.len() >= limit {
+            warm_trace("FROM classes cover more than a quarter of the objects");
+            return None;
+        }
+        out.push(i as u32);
+    }
+    // HPROF record order = scan order; dense indices are address-sorted.
+    out.sort_unstable_by_key(|&i| cache.offsets[i as usize]);
+    Some(out)
+}
+
+/// Feeds the instance records of `candidates` (file order) to `driver` by
+/// seeking to each one instead of scanning the dump.
+fn drive_targeted<R: ClassResolver>(
+    cache: &ReplCache,
+    driver: &mut ScanDriver<'_, R>,
+    candidates: &[u32],
+) -> std::io::Result<()> {
+    use std::io::{BufReader, Read};
+    let id = cache.id_size;
+    let mut file =
+        BufReader::with_capacity(256 * 1024, std::fs::File::open(cache.source.file_path())?);
+    let mut pos: u64 = 0;
+    let mut head = vec![0u8; 1 + id + 4 + id + 4];
+    let mut blob: Vec<u8> = Vec::new();
+    for &i in candidates {
+        let off = cache.offsets[i as usize];
+        if off == 0 {
+            continue; // class objects carry no record
+        }
+        if off != pos {
+            file.seek_relative(off as i64 - pos as i64)?;
+        }
+        file.read_exact(&mut head)?;
+        if head[0] != 0x21 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "expected INSTANCE_DUMP at offset {off}, found 0x{:02x}: the cache \
+                     index is stale or the dump changed",
+                    head[0]
+                ),
+            ));
+        }
+        let be = |b: &[u8]| b.iter().fold(0u64, |a, &x| (a << 8) | x as u64);
+        let class_addr = be(&head[1 + id + 4..1 + id + 4 + id]);
+        let len = be(&head[1 + id + 4 + id..]) as usize;
+        if len > (1 << 30) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("implausible INSTANCE_DUMP length {len} at offset {off}"),
+            ));
+        }
+        blob.resize(len, 0);
+        file.read_exact(&mut blob)?;
+        pos = off + head.len() as u64 + len as u64;
+        driver.visit_instance(i as usize, class_addr, &blob);
+        if driver.is_done() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// [`run_resident_only`] for queries that read instance fields, served by
+/// seeking to just the matching objects (see [`targeted_candidates`]). `None`
+/// when an executor turns out to need arrays; the caller then falls back.
+pub fn run_targeted(
+    cache: &ReplCache,
+    queries: &[(Query, QueryPlan)],
+    reachable_only: bool,
+    candidates: &[u32],
+) -> std::io::Result<Option<Vec<QueryResult>>> {
+    run_resident_core(cache, queries, reachable_only, Some(candidates))
+}
+
+/// `HPROF_WARM_TRACE=1`: say on stderr why the warm path declined.
+pub fn warm_trace(msg: &str) {
+    if std::env::var_os("HPROF_WARM_TRACE").is_some() {
+        eprintln!("warm: {msg}");
+    }
+}
+
+/// A plan whose late stage the warm targeted path can run: a single scan whose
+/// only late work is reference-path walks, `toString` and retained-size joins.
+pub fn late_targetable(plan: &QueryPlan) -> bool {
+    use crate::query::plan::{Phase, StageKind, StageOp};
+    plan.kind == StageKind::SingleScan
+        && plan.finalize_at != Phase::P1
+        && !plan.late_ops.is_empty()
+        && plan.late_ops.iter().all(|op| {
+            matches!(
+                op,
+                StageOp::JoinRetained
+                    | StageOp::RefWalkResolve { .. }
+                    | StageOp::ResolveStringValues
+            )
+        })
+        && plan.from_subplan.is_none()
+        && plan.in_subplans.is_empty()
+        && plan.exists_subplans.is_empty()
+        && plan.join_plans.is_empty()
+}
+
+/// True when any query of the batch (or UNION branch) reads `@retainedHeapSize`.
+pub fn batch_needs_retained(queries: &[(Query, QueryPlan)]) -> bool {
+    expand_union_queries(queries)
+        .0
+        .iter()
+        .any(|(_, p)| p.needs.retained)
+}
+
+/// True when any query of the batch (or UNION branch) has a late stage.
+pub fn batch_has_late_stage(queries: &[(Query, QueryPlan)]) -> bool {
+    expand_union_queries(queries)
+        .0
+        .iter()
+        .any(|(_, p)| p.finalize_at != crate::query::plan::Phase::P1)
+}
+
+/// [`run_targeted`] for queries with a late stage: reference paths (`a.b.c`),
+/// `toString(...)` and `@retainedHeapSize`, next to plain field reads.
+///
+/// Only the FROM-class instances (`candidates`) are read by the scan. Each extra
+/// hop then seeks to just the objects the previous hop reached (the edges come
+/// from the field values already read; targets resolve through the cached
+/// address index), the `value` arrays of the Strings `toString` reads are
+/// fetched by seek, and `@retainedHeapSize` comes from `retained`. The late
+/// stage itself is the one the scan feeds. `None` (caller scans) whenever
+/// anything is not exactly reproducible from seeks: unscoped or array-reading
+/// walks, a hop frontier beyond the seek budget, a `toString` landing on an array
+/// no String owns, stale offsets.
+pub fn run_targeted_late(
+    cache: &ReplCache,
+    queries: &[(Query, QueryPlan)],
+    reachable_only: bool,
+    candidates: &[u32],
+    retained: Option<&[u64]>,
+) -> std::io::Result<Option<Vec<QueryResult>>> {
+    use crate::pass2::seekread::{SEEK_MAX_OBJECTS, SeekCtx};
+    use crate::query::carry::Carry;
+    let (flat, groups) = expand_union_queries(queries);
+    if flat.iter().any(|(_, p)| p.needs.retained) && retained.is_none() {
+        warm_trace("late-decline #1");
+        return Ok(None);
+    }
+    let resolver = LiveResolver::new(
+        &cache.p1.class_map,
+        &cache.p1.strings,
+        cache.id_size,
+        &cache.p1.id_map,
+        &cache.shallow,
+    );
+    let mut entries: Vec<(usize, SingleScanExecutor<'_, LiveResolver<'_>>)> = Vec::new();
+    for (slot, (q, plan)) in flat.iter().enumerate() {
+        if is_histogram_only(plan) {
+            warm_trace("late-decline #2");
+            return Ok(None);
+        }
+        let ex = if plan.needs.string_values
+            || plan.needs.retained
+            || plan.finalize_at != crate::query::plan::Phase::P1
+        {
+            SingleScanExecutor::new_carry(
+                q,
+                plan,
+                &resolver,
+                Carry::index_only(crate::query::carry::DEFAULT_CARRY_CAP),
+            )
+        } else {
+            SingleScanExecutor::new(q, plan, &resolver)
+        };
+        entries.push((slot, ex));
+    }
+    let mut driver = ScanDriver::new(entries);
+    if reachable_only {
+        driver = driver.with_src_capture(true);
+    }
+    if driver.wants_arrays() || driver.refwalk_scoped() == Some(false) {
+        warm_trace("late-decline #3");
+        return Ok(None);
+    }
+    driver.disable_inline_refwalk();
+    drive_targeted(cache, &mut driver, candidates)?;
+
+    let id_size = cache.id_size as u8;
+    let n = cache.n;
+    let needs_seek = driver.refwalk_scoped().is_some() || driver.string_capture_armed();
+    let seek = SeekCtx::open(&cache.source, id_size);
+    if needs_seek && seek.is_none() {
+        warm_trace("late-decline #4");
+        return Ok(None);
+    }
+    // Never fall back to a sequential scan from here: the caller's own scan
+    // path is the cheaper plan when the seeks do not suffice.
+    let no_scan = || -> std::io::Result<crate::reader::HprofReader> {
+        Err(std::io::Error::other("warm seek budget exceeded"))
+    };
+
+    // Later hop levels, by seeks to the objects the previous level reached.
+    if driver.refwalk_scoped().is_some()
+        && driver
+            .extend_scoped_refwalk(&no_scan, id_size, seek.as_ref())
+            .is_err()
+    {
+        warm_trace("late-decline #5");
+        return Ok(None);
+    }
+    let walk_truncated = driver.refwalk_truncated();
+    let mut csr = driver.take_refwalk_csr(n);
+    let targets: Vec<u32> = match csr.as_ref() {
+        Some((_, tgt, _)) => {
+            let mut t = tgt.clone();
+            t.sort_unstable();
+            t.dedup();
+            t
+        }
+        None => Vec::new(),
+    };
+    if targets.len() > SEEK_MAX_OBJECTS {
+        warm_trace("late-decline #6");
+        return Ok(None);
+    }
+    let consistent = |dense: u32, addr: u64| resolver.index_of_addr(addr) == Some(dense as usize);
+
+    // Plain-field tails (`x.a.b.field`) live on the objects the walk lands on.
+    if driver.has_refwalk_tails() && !targets.is_empty() {
+        let sk = seek.as_ref().expect("checked above");
+        let mut bits = Bitset::default();
+        for &t in &targets {
+            bits.set(t);
+        }
+        let Some(offs) = sk.offsets_of(&|i| bits.get(i)) else {
+            warm_trace("late-decline #7");
+            return Ok(None);
+        };
+        let mut ok = true;
+        let r = sk.instances(&offs, |dense, addr, class_id, blob| {
+            if consistent(dense, addr) {
+                driver.capture_refwalk_tails_only(dense as usize, class_id, blob);
+            } else {
+                ok = false;
+            }
+        });
+        if r.is_err() || !ok {
+            warm_trace("late-decline #8");
+            return Ok(None);
+        }
+    }
+
+    // `toString(...)`: the Strings the late stage reads, decoded from seeks.
+    let mut string_values: std::collections::HashMap<u32, String> =
+        std::collections::HashMap::new();
+    let seeds = driver.string_seed_indices();
+    let string_capture = driver.take_string_capture();
+    if let Some(mut capture) = string_capture {
+        let sk = seek.as_ref().expect("checked above");
+        // A toString query that is not carry-mode has no known seed set.
+        let Some(seeds) = seeds else {
+            warm_trace("late-decline #9");
+            return Ok(None);
+        };
+        if capture.truncated {
+            warm_trace("late-decline #10");
+            return Ok(None);
+        }
+        let mut have: std::collections::HashSet<u32> = capture.entries().map(|(d, _)| d).collect();
+        // Strings the walks land on were not visited: read their `value`/`coder`.
+        let str_row = cache
+            .class_names
+            .iter()
+            .position(|c| c == "java.lang.String")
+            .map(|i| i as u32);
+        let mut str_targets = Bitset::default();
+        let mut any = false;
+        for &t in &targets {
+            let ti = t as usize;
+            if ti < n
+                && cache.p1.kind[ti] == 0
+                && Some(cache.class_idx[ti]) == str_row
+                && have.insert(t)
+            {
+                str_targets.set(t);
+                any = true;
+            }
+        }
+        if any {
+            let Some(offs) = sk.offsets_of(&|i| str_targets.get(i)) else {
+                warm_trace("late-decline #11");
+                return Ok(None);
+            };
+            let width = cache.id_size;
+            let mut memo: std::collections::HashMap<u64, Option<(usize, Option<usize>)>> =
+                std::collections::HashMap::new();
+            let mut ok = true;
+            let r = sk.instances(&offs, |dense, addr, class_id, blob| {
+                if !consistent(dense, addr) {
+                    ok = false;
+                    return;
+                }
+                let o = *memo.entry(class_id).or_insert_with(|| {
+                    let value_off = match resolver.field(class_id, "value") {
+                        Some((off, HprofType::Object)) => off as usize,
+                        _ => return None,
+                    };
+                    let coder_off = resolver
+                        .field(class_id, "coder")
+                        .filter(|&(_, ty)| ty == HprofType::Byte)
+                        .map(|(off, _)| off as usize);
+                    Some((value_off, coder_off))
+                });
+                let Some((value_off, coder_off)) = o else {
+                    return;
+                };
+                if value_off + width > blob.len() {
+                    return;
+                }
+                let arr_addr = blob[value_off..value_off + width]
+                    .iter()
+                    .fold(0u64, |a, &b| (a << 8) | b as u64);
+                if arr_addr == 0 {
+                    return; // null backing array: skipped, as the scan capture does
+                }
+                let coder = match coder_off {
+                    Some(co) if co < blob.len() => blob[co],
+                    _ => crate::pass2::CODER_CHAR_ARRAY,
+                };
+                capture.insert(dense, arr_addr, coder);
+            });
+            if r.is_err() || !ok || capture.truncated {
+                warm_trace("late-decline #12");
+                return Ok(None);
+            }
+        }
+        let mut want = Bitset::default();
+        for &i in &seeds {
+            want.set(i);
+        }
+        let mut want_arr: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for &t in &targets {
+            want.set(t);
+            let ti = t as usize;
+            if ti < n && cache.p1.kind[ti] == 2 {
+                want_arr.insert(cache.p1.id_map.addr_at(ti));
+            }
+        }
+        let decoded = capture.decode_filtered(
+            &no_scan,
+            id_size,
+            |d, a| want.get(d) || (!want_arr.is_empty() && want_arr.contains(&a)),
+            |a| resolver.index_of_addr(a).map(|i| i as u32),
+            Some(sk),
+        );
+        let Ok(decoded) = decoded else {
+            warm_trace("late-decline #13");
+            return Ok(None);
+        };
+        string_values = decoded;
+        // A `toString` landing on a char[]/byte[] that no walked String owns is
+        // decoded from the array alone (UTF-8 for `byte[]`, big-endian UTF-16 for
+        // `char[]`), as the scan does. That is only identical when no String
+        // elsewhere shares the array (a String would decode it with its coder):
+        // true of every JDK 9+ dump, whose Strings never share their `byte[]`;
+        // JDK 8 `char[]` Strings can, so those stay on the scan.
+        let mut loose: Vec<(u32, u8)> = Vec::new();
+        for &t in &targets {
+            let ti = t as usize;
+            if ti >= n || cache.p1.kind[ti] != 2 || string_values.contains_key(&t) {
+                continue;
+            }
+            match cache
+                .class_names
+                .get(cache.class_idx[ti] as usize)
+                .map(String::as_str)
+            {
+                Some("byte[]") => loose.push((t, 8)),
+                Some("char[]") => loose.push((t, 5)),
+                _ => {}
+            }
+        }
+        if !loose.is_empty() {
+            let compact_strings = cache.p1.class_addr_table.iter().any(|&a| {
+                resolver.class_name(a) == Some("java.lang.String")
+                    && resolver.field(a, "coder").is_some()
+            });
+            if !compact_strings {
+                warm_trace("late-decline: loose arrays on a pre-JDK 9 dump");
+                return Ok(None);
+            }
+            const MAX_ARRAY_TEXT: usize = 8192;
+            let mut kind_of: std::collections::HashMap<u64, (u32, u8)> =
+                std::collections::HashMap::new();
+            let mut bits = Bitset::default();
+            for &(t, tc) in &loose {
+                kind_of.insert(cache.p1.id_map.addr_at(t as usize), (t, tc));
+                bits.set(t);
+            }
+            let Some(offs) = sk.offsets_of(&|i| bits.get(i)) else {
+                warm_trace("late-decline: array offsets");
+                return Ok(None);
+            };
+            let mut decoded_arrays: Vec<(u32, String)> = Vec::new();
+            let r = sk.prim_arrays(&offs, |_, addr, bytes| {
+                let Some(&(dense, tc)) = kind_of.get(&addr) else {
+                    return;
+                };
+                let mut text = if tc == 8 {
+                    String::from_utf8_lossy(bytes).into_owned()
+                } else {
+                    crate::pass2::decode_java_string(bytes, crate::pass2::CODER_CHAR_ARRAY)
+                };
+                if text.len() > MAX_ARRAY_TEXT {
+                    let mut cut = MAX_ARRAY_TEXT;
+                    while !text.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    text.truncate(cut);
+                    text.push('\u{2026}');
+                }
+                decoded_arrays.push((dense, text));
+            });
+            if r.is_err() {
+                warm_trace("late-decline: array read");
+                return Ok(None);
+            }
+            for (dense, text) in decoded_arrays {
+                string_values.entry(dense).or_insert(text);
+            }
+        }
+    }
+
+    let tails = driver.take_refwalk_tails();
+    let field_names = driver.take_refwalk_field_names().unwrap_or_default();
+    let csr = csr
+        .take()
+        .map(|(off, tgt, fid)| crate::query::refwalk::RefWalkCsr {
+            fwd_off: off,
+            fwd_tgt: tgt,
+            fwd_field: fid,
+            field_names,
+            tails: tails.unwrap_or_default(),
+            truncated: walk_truncated,
+        });
+
+    let state = driver.finish_state();
+    let dfn: Option<&[u32]> = if reachable_only {
+        cache.dfn.as_deref()
+    } else {
+        None
+    };
+    let addr_vec = id_map_to_addrs(&cache.p1.id_map);
+    let mut flat_results = resume_scan_results(
+        state,
+        &flat,
+        string_values,
+        csr,
+        dfn,
+        &addr_vec,
+        Some(&cache.shallow),
+        &cache.class_idx,
+        &cache.class_names,
+        retained.unwrap_or(&[]),
+    );
+    crate::query::jsonify::expand_results(
+        &mut flat_results,
+        &flat,
+        Some(cache as &dyn crate::query::jsonify::JsonifySession),
+    );
+    let flat_results: Vec<_> = flat_results
+        .into_iter()
+        .enumerate()
+        .map(|(slot, result)| {
+            if let Some((q, plan)) = flat.get(slot) {
+                if !plan.join_plans.is_empty() {
+                    return apply_joins_and_project(result, q, &plan.join_plans, None);
+                }
+            }
+            result
+        })
+        .collect();
+    Ok(Some(collapse_union_results(flat_results, &groups)))
+}
+
+fn run_resident_core(
+    cache: &ReplCache,
+    queries: &[(Query, QueryPlan)],
+    reachable_only: bool,
+    targeted: Option<&[u32]>,
+) -> std::io::Result<Option<Vec<QueryResult>>> {
     let (flat, groups) = expand_union_queries(queries);
     let resolver = LiveResolver::new(
         &cache.p1.class_map,
@@ -1184,6 +2248,15 @@ pub fn run_resident_only(
     // (below), so row_src capture is unnecessary: all collected rows are already
     // reachable, and the post-scan DFN prune in resume_with_string_values is a
     // no-op. Skip with_src_capture to preserve the early-stop optimization.
+    //
+    // The targeted (field-reading) path instead arms it under reachable-only, as
+    // the scanning pipeline does: the executors then defer ORDER BY ... LIMIT to
+    // the post-scan prune, which is what sets `truncated` when rows were cut.
+    // Without it `truncated` stays false for `ORDER BY .. LIMIT n` (as under
+    // `--all`), and the cached answer would differ from the scanned one.
+    if targeted.is_some() && reachable_only {
+        driver = driver.with_src_capture(true);
+    }
 
     // Drive over cached dense indices with an EMPTY blob. ONLY true instances
     // (kind 0) go through visit_instance — this mirrors the scan path exactly,
@@ -1200,7 +2273,15 @@ pub fn run_resident_only(
     } else {
         None
     };
-    drive_resident(cache, &mut driver, dfn_for_scan);
+    match targeted {
+        None => drive_resident(cache, &mut driver, dfn_for_scan),
+        Some(cands) => {
+            if driver.wants_arrays() {
+                return Ok(None);
+            }
+            drive_targeted(cache, &mut driver, cands)?;
+        }
+    }
 
     let mut state = driver.finish_state();
     for (slot, r) in resident_histograms(cache, &flat, reachable_only) {
@@ -1264,7 +2345,7 @@ pub fn run_resident_only(
             result
         })
         .collect();
-    Ok(collapse_union_results(flat_results, &groups))
+    Ok(Some(collapse_union_results(flat_results, &groups)))
 }
 
 /// Like `run_resident_only` but with retained-size data available from a
@@ -1501,6 +2582,97 @@ fn resume_with_retained(
 /// Execute a `FROM (VALUES (...), ...) AS alias(col1, col2, ...)` query entirely
 /// in-memory, without touching the HPROF file. Applies ORDER BY and LIMIT
 /// directly to the materialized rows.
+/// ORDER BY and window functions over VALUES/CTE rows when a key is not an
+/// output column: every key is materialized per row (copied from the output
+/// column that holds it, else evaluated on the source row) as a hidden column,
+/// the window pass runs on the widened rows, then the rows are sorted.
+fn values_windows_and_sort(
+    q: &Query,
+    joined: &mut QueryResult,
+    raw_cols: &[String],
+    raw_rows: &[Vec<QueryValue>],
+) {
+    use crate::query::ast::{Attr, Expr, SelectItem as SI, SortDir};
+    let out_cols = joined.columns.clone();
+    let width = out_cols.len();
+    let mut cols = out_cols.clone();
+    let mut hidden: Vec<Vec<QueryValue>> = Vec::new();
+    let rows_snapshot = joined.rows.clone();
+    let mut materialize = |e: &Expr| -> Expr {
+        let vals: Vec<QueryValue> =
+            match crate::query::execute::order_by_column_index(q, &out_cols, e) {
+                Some(ci) => rows_snapshot
+                    .iter()
+                    .map(|r| r.get(ci).cloned().unwrap_or(QueryValue::Null))
+                    .collect(),
+                None => raw_rows
+                    .iter()
+                    .map(|r| eval_expr_on_row(e, raw_cols, r))
+                    .collect(),
+            };
+        let name = format!("__wk{}", hidden.len());
+        hidden.push(vals);
+        cols.push(crate::query::model::QueryColumn { name: name.clone() });
+        Expr::Attr(Attr::Field(name))
+    };
+    let mut wq = q.clone();
+    for it in wq.select.iter_mut() {
+        if let SI::Window { arg, over, .. } = it {
+            if let Some(a) = arg {
+                **a = materialize(a);
+            }
+            for e in over.partition_by.iter_mut() {
+                *e = materialize(e);
+            }
+            for (e, _) in over.order_by.iter_mut() {
+                *e = materialize(e);
+            }
+        }
+    }
+    // Sort keys as absolute positions in the wide row. A key naming an output
+    // column (a window alias like `ORDER BY rn`) sorts on that column AFTER the
+    // windows are filled; the hidden snapshot taken before them held Null for it.
+    let order_keys: Vec<(usize, SortDir)> = match &q.order_by {
+        Some(ob) => ob
+            .keys
+            .iter()
+            .map(|(e, d)| {
+                if let Some(ci) = crate::query::execute::order_by_column_index(q, &out_cols, e) {
+                    return (ci, *d);
+                }
+                let idx = match materialize(e) {
+                    Expr::Attr(Attr::Field(n)) => n[4..].parse::<usize>().unwrap_or(0),
+                    _ => 0,
+                };
+                (width + idx, *d)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut wide: Vec<Vec<QueryValue>> = joined
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(ri, r)| {
+            let mut w = r.clone();
+            w.truncate(width);
+            for h in &hidden {
+                w.push(h[ri].clone());
+            }
+            w
+        })
+        .collect();
+    crate::query::execute::apply_window_functions(&mut wide, &cols, &wq, 0, &[]);
+    // The window columns are now filled; sort on the key columns.
+    if !order_keys.is_empty() {
+        crate::query::execute::sort_rows_by_columns(&mut wide, &order_keys);
+    }
+    for r in wide.iter_mut() {
+        r.truncate(width);
+    }
+    joined.rows = wide;
+}
+
 pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
     use crate::query::ast::{AggFunc, FromSource, SelectItem, Value};
     use crate::query::execute::{
@@ -1544,6 +2716,51 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
         .map(|r| r.iter().map(&value_to_qv).collect())
         .collect();
 
+    // JOINs run first: WHERE / GROUP BY / aggregates / windows / ORDER BY all see
+    // the joined row (`WHERE v.tag IS NULL`, `GROUP BY v.tag`). The joined rows
+    // become a plain VALUES source for the rest of the query.
+    if !plan.join_plans.is_empty() {
+        let intermediate = QueryResult {
+            name: String::new(),
+            oql: String::new(),
+            columns: col_names
+                .iter()
+                .map(|c| crate::query::model::QueryColumn { name: c.clone() })
+                .collect(),
+            rows: qv_rows.clone(),
+            row_count: qv_rows.len() as u64,
+            truncated: false,
+            error: None,
+            note: None,
+            viz: None,
+            elapsed_ms: None,
+        };
+        let joined = apply_joins_to_result(
+            intermediate,
+            &plan.join_plans,
+            None,
+            &std::collections::HashMap::new(),
+        );
+        let mut q2 = q.clone();
+        q2.joins.clear();
+        let alias = match &q.from {
+            FromSource::Values { alias, .. } => alias.clone(),
+            _ => String::new(),
+        };
+        q2.from = FromSource::Values {
+            rows: joined
+                .rows
+                .iter()
+                .map(|r| r.iter().map(query_value_to_value).collect())
+                .collect(),
+            alias,
+            columns: joined.columns.iter().map(|c| c.name.clone()).collect(),
+        };
+        let mut p2 = plan.clone();
+        p2.join_plans.clear();
+        return execute_values_query(&q2, &p2);
+    }
+
     // Apply WHERE filtering.
     // Pre-materialize IN subquery sets so each row filter doesn't re-execute them.
     let filtered: Vec<&Vec<QueryValue>> = if let Some(pred) = &q.where_ {
@@ -1572,7 +2789,9 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
     let is_aggregate = q
         .select
         .iter()
-        .any(|s| matches!(s, SelectItem::Aggregate { .. }));
+        .any(|s| matches!(s, SelectItem::Aggregate { .. }))
+        // `SELECT k FROM t GROUP BY k` (no aggregate) still collapses the groups.
+        || !q.group_by.is_empty();
 
     let is_star = q.select.len() == 1 && matches!(q.select[0], crate::query::ast::SelectItem::Star);
 
@@ -1619,15 +2838,15 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
                     // the FROM alias is not stripped (VALUES queries have q.alias=None).
                     // A single-hop RefPath in a VALUES context is just a table-qualified
                     // column ref; look up the tail field name in the available columns.
-                    SelectItem::Attr(crate::query::ast::Attr::RefPath {
-                        hops,
-                        tail,
-                        role: crate::query::ast::RefRole::ProjectionOnly,
-                    }) if hops.len() == 1 => {
+                    SelectItem::Attr(crate::query::ast::Attr::RefPath { hops, tail, .. })
+                        if hops.len() == 1 =>
+                    {
                         if let crate::query::ast::Attr::Field(col) = tail.as_ref() {
+                            let qualified = format!("{}.{}", hops[0], col);
                             available_cols
                                 .iter()
-                                .position(|c| c == col)
+                                .position(|c| *c == qualified)
+                                .or_else(|| available_cols.iter().position(|c| c == col))
                                 .and_then(|p| row.get(p))
                                 .cloned()
                                 .unwrap_or(QueryValue::Null)
@@ -1834,6 +3053,21 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
                                 .unwrap_or(QueryValue::Null)
                         }
                     }
+                    // A path / other attribute (`v.tag`) in an aggregate query: the
+                    // group key it equals, else its value on the group's first row.
+                    SelectItem::Attr(a) => {
+                        let expr = crate::query::ast::Expr::Attr(a.clone());
+                        q.group_by
+                            .iter()
+                            .zip(group_key.iter())
+                            .find_map(|(gexpr, kv)| (*gexpr == expr).then(|| kv.clone()))
+                            .unwrap_or_else(|| {
+                                group_rows
+                                    .first()
+                                    .map(|row| eval_expr_on_row(&expr, col_names, row))
+                                    .unwrap_or(QueryValue::Null)
+                            })
+                    }
                     SelectItem::Expr(expr) => {
                         // Check if this expression matches any GROUP BY key exactly.
                         let key_val =
@@ -1959,10 +3193,19 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
         &std::collections::HashMap::new(),
     );
 
+    // Source rows/columns kept for ORDER BY / window keys that are not output
+    // columns (`ORDER BY d.v` where `v` is not selected, `OVER (ORDER BY LENGTH(t.k))`).
+    let mut raw_cols: Vec<String> = joined.columns.iter().map(|c| c.name.clone()).collect();
+    let mut raw_rows: Vec<Vec<QueryValue>> = Vec::new();
+    if plan.join_plans.is_empty() && !is_aggregate {
+        raw_cols = col_names.to_vec();
+        raw_rows = filtered.iter().map(|r| (*r).clone()).collect();
+    }
     // OQL-68: now that all columns from both sides are in `joined`, apply the SELECT
     // projection so that only the requested columns appear in the output.
     if !plan.join_plans.is_empty() {
         let all_col_names: Vec<String> = joined.columns.iter().map(|c| c.name.clone()).collect();
+        raw_rows = joined.rows.clone();
         joined.rows = joined
             .rows
             .iter()
@@ -1971,14 +3214,27 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
         joined.columns = out_cols.clone();
     }
 
-    // Apply ORDER BY using existing multi-key sort helper.
-    if let Some(order_by) = &q.order_by {
-        let keys = resolve_order_by_keys(q, &joined.columns, order_by);
-        sort_rows_by_columns(&mut joined.rows, &keys);
+    // Apply ORDER BY / window functions. Keys that are not output columns are
+    // evaluated against the source rows.
+    let keys_resolved = q
+        .order_by
+        .as_ref()
+        .is_none_or(|ob| resolve_order_by_keys(q, &joined.columns, ob).len() == ob.keys.len());
+    let has_window = q
+        .select
+        .iter()
+        .any(|it| matches!(it, SelectItem::Window { .. }));
+    if raw_rows.len() == joined.rows.len() && (!keys_resolved || has_window) && !raw_rows.is_empty()
+    {
+        values_windows_and_sort(q, &mut joined, &raw_cols, &raw_rows);
+    } else {
+        if let Some(order_by) = &q.order_by {
+            let keys = resolve_order_by_keys(q, &joined.columns, order_by);
+            sort_rows_by_columns(&mut joined.rows, &keys);
+        }
+        // Window functions (ROW_NUMBER, RANK, etc.) need the sorted result.
+        crate::query::execute::apply_window_functions(&mut joined.rows, &joined.columns, q, 0, &[]);
     }
-
-    // Window functions (ROW_NUMBER, RANK, etc.) need the sorted result.
-    crate::query::execute::apply_window_functions(&mut joined.rows, &joined.columns, q, 0, &[]);
 
     // E-05: SELECT DISTINCT on VALUES — deduplicate before OFFSET/LIMIT so that
     // the caller gets unique rows even on a VALUES-only short-circuit path.
@@ -2031,14 +3287,16 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
 
 /// True when a FROM-subquery outer query can be evaluated directly against the
 /// inner result rows (projected columns only), without a heap rescan.
-fn can_run_from_subquery_projected_rows(q: &Query) -> bool {
+pub(crate) fn can_run_from_subquery_projected_rows(q: &Query) -> bool {
     use crate::query::ast::{Attr, Expr, Predicate, SelectItem};
 
     fn attr_is_row_attr(a: &Attr) -> bool {
         match a {
             Attr::Field(_) => true,
+            // `t.col` (one hop) and the zero-hop form a plain field is lowered to
+            // next to a path in the same predicate are both just columns of the row.
             Attr::RefPath { hops, tail, .. } => {
-                hops.len() == 1 && matches!(tail.as_ref(), Attr::Field(_))
+                hops.len() <= 1 && matches!(tail.as_ref(), Attr::Field(_))
             }
             Attr::ToHex(inner) => expr_is_row_expr(inner),
             Attr::ArrayIndex { .. } | Attr::ArraySlice { .. } => false,
@@ -2166,8 +3424,18 @@ fn run_from_subquery_projected_rows(
         columns,
     };
     qv.alias = None;
+    // OFFSET is dropped (and the LIMIT re-applied) by `collapse_union_results`;
+    // applying it here as well skipped the rows twice. Over-collect like the
+    // late stages do: LIMIT becomes limit + offset, OFFSET is cleared.
+    if let Some(off) = qv.offset.take() {
+        qv.limit = qv.limit.map(|l| l.saturating_add(off));
+    }
+    let mut plan = outer_plan.clone();
+    if let Some(off) = outer_q.offset {
+        plan.limit = plan.limit.map(|l| l.saturating_add(off));
+    }
 
-    execute_values_query(&qv, outer_plan)
+    execute_values_query(&qv, &plan)
 }
 
 /// Evaluate an `Expr` against a VALUES row. Handles literals, field refs,
@@ -2177,7 +3445,7 @@ fn run_from_subquery_projected_rows(
 /// `alias == "v"`). Used to detect a JOIN `ON` written with the JOIN-side on the
 /// LEFT (`ON v.id = 1`) so the sides can be swapped to the conventional
 /// `<from-side> = <join-side>` orientation.
-fn expr_references_alias(expr: &crate::query::ast::Expr, alias: &str) -> bool {
+pub(crate) fn expr_references_alias(expr: &crate::query::ast::Expr, alias: &str) -> bool {
     use crate::query::ast::{Attr, Expr};
     match expr {
         Expr::Attr(Attr::Field(f)) => {
@@ -2217,16 +3485,60 @@ fn expr_references_alias(expr: &crate::query::ast::Expr, alias: &str) -> bool {
 /// `SELECT s.@objectId AS id … ON s.@objectId = v.id`), so it is resolved here
 /// via the alias map built from the SELECT list before falling back to the
 /// generic name lookup. Everything else delegates to [`eval_expr_on_row`].
+/// The FROM-side expression of each JOIN's `ON` (after the same side swap
+/// `apply_joins_to_result` performs).
+pub(crate) fn join_lhs_exprs(
+    joins: &[crate::query::plan::JoinPlan],
+) -> Vec<&crate::query::ast::Expr> {
+    joins
+        .iter()
+        .map(|j| {
+            if expr_references_alias(&j.on.lhs, j.source.alias()) {
+                &j.on.rhs
+            } else {
+                &j.on.lhs
+            }
+        })
+        .collect()
+}
+
+/// Name of the hidden result column that carries a JOIN key the SELECT list
+/// does not project (late-phase queries append it so the join can match).
+pub(crate) fn join_key_column(e: &crate::query::ast::Expr) -> String {
+    format!("__join:{}", crate::query::execute::expr_name(e))
+}
+
 fn resolve_join_lhs(
     expr: &crate::query::ast::Expr,
     col_names: &[String],
     row: &[crate::query::model::QueryValue],
     attr_map: &std::collections::HashMap<String, usize>,
 ) -> crate::query::model::QueryValue {
+    let hidden = join_key_column(expr);
+    if let Some(p) = col_names.iter().position(|c| *c == hidden) {
+        if let Some(v) = row.get(p) {
+            return v.clone();
+        }
+    }
     if let crate::query::ast::Expr::Attr(attr) = expr {
         if !matches!(attr, crate::query::ast::Attr::Field(_)) {
             let name = crate::query::execute::attr_name(attr);
             if let Some(&pos) = attr_map.get(&name) {
+                if let Some(v) = row.get(pos) {
+                    return v.clone();
+                }
+            }
+        }
+    }
+    // A plain field key (`ON i.qty = v.k`) whose column was projected under an
+    // alias (`SELECT i.qty AS q`) has no column named like the field: resolve
+    // it through the SELECT-list map instead of reading Null (which dropped
+    // every row of an INNER JOIN).
+    if let crate::query::ast::Expr::Attr(crate::query::ast::Attr::Field(f)) = expr {
+        let bare = f.rsplit_once('.').map(|(_, col)| col).unwrap_or(f.as_str());
+        let present = col_names.iter().any(|c| c == f || c == bare);
+        if !present {
+            if let Some(&pos) = attr_map.get(f).or_else(|| attr_map.get(bare)) {
                 if let Some(v) = row.get(pos) {
                     return v.clone();
                 }
@@ -2268,6 +3580,20 @@ pub(crate) fn eval_expr_on_row(
                 .cloned()
                 .unwrap_or(QueryValue::Null)
         }
+        // A plain field lowered to a zero-hop path (mixed with a path in one
+        // expression): it is just a column of the row.
+        Expr::Attr(Attr::RefPath { hops, tail, .. }) if hops.is_empty() => {
+            if let Attr::Field(f) = tail.as_ref() {
+                col_names
+                    .iter()
+                    .position(|c| c == f)
+                    .and_then(|pos| row.get(pos))
+                    .cloned()
+                    .unwrap_or(QueryValue::Null)
+            } else {
+                QueryValue::Null
+            }
+        }
         Expr::Attr(Attr::RefPath { hops, tail, .. }) if hops.len() == 1 => {
             // OQL-61: in a projected-row context (VALUES / JOIN / virtual-table
             // rows) a SINGLE-hop `t.col` RefPath is table qualification, not a
@@ -2276,7 +3602,12 @@ pub(crate) fn eval_expr_on_row(
             // WHERE used an alias-qualified virtual-table column.
             if let Attr::Field(f) = tail.as_ref() {
                 let bare = f.rsplit_once('.').map(|(_, col)| col).unwrap_or(f.as_str());
-                let lookup = if let Some(pos) = col_names.iter().position(|c| c == f) {
+                // `v.tag`: a JOIN column that collides with an output column is
+                // stored qualified (`v.tag`); prefer it over the bare name.
+                let qualified = format!("{}.{}", hops[0], f);
+                let lookup = if let Some(pos) = col_names.iter().position(|c| *c == qualified) {
+                    Some(pos)
+                } else if let Some(pos) = col_names.iter().position(|c| c == f) {
                     Some(pos)
                 } else if bare != f {
                     col_names.iter().position(|c| c == bare)
@@ -2740,7 +4071,14 @@ pub fn apply_joins_to_result(
         let null_rhs_row: Vec<QueryValue> = rhs_cols.iter().map(|_| QueryValue::Null).collect();
         let mut new_cols: Vec<QueryColumn> = result.columns.clone();
         for c in &rhs_cols {
-            new_cols.push(QueryColumn { name: c.clone() });
+            // A JOIN column named like an existing output column (`AS tag` next
+            // to `v(.., tag)`) is stored qualified so `v.tag` still resolves.
+            let name = if result.columns.iter().any(|lc| lc.name == *c) {
+                format!("{join_alias}.{c}")
+            } else {
+                c.clone()
+            };
+            new_cols.push(QueryColumn { name });
         }
 
         // Join each LHS row.
@@ -2791,6 +4129,23 @@ pub fn apply_joins_to_result(
     result
 }
 
+fn strip_hidden_join_keys(r: &mut crate::query::model::QueryResult) {
+    let keep: Vec<bool> = r
+        .columns
+        .iter()
+        .map(|c| !c.name.starts_with("__join:"))
+        .collect();
+    if keep.iter().all(|k| *k) {
+        return;
+    }
+    let mut it = keep.iter();
+    r.columns.retain(|_| *it.next().unwrap());
+    for row in r.rows.iter_mut() {
+        let mut it = keep.iter();
+        row.retain(|_| *it.next().unwrap_or(&true));
+    }
+}
+
 /// Apply JOINs and then re-project to the query's SELECT column list.
 ///
 /// Heap-scan queries project their LHS columns at scan time but leave the RHS
@@ -2820,6 +4175,18 @@ pub fn apply_joins_and_project(
         }
     }
 
+    // A SELECT item that names a JOIN column (`v.kind`) was projected as a Null
+    // placeholder under that qualified name; hide it so lookups of `v.kind`
+    // reach the real JOIN column instead.
+    let mut result = result;
+    for j in joins {
+        let prefix = format!("{}.", j.source.alias());
+        for c in result.columns.iter_mut() {
+            if c.name.starts_with(&prefix) {
+                c.name = format!("__placeholder:{}", c.name);
+            }
+        }
+    }
     let mut joined = apply_joins_to_result(result, joins, graph, &lhs_attr_map);
     if joins.is_empty() {
         return joined;
@@ -2827,6 +4194,7 @@ pub fn apply_joins_and_project(
 
     let is_star = q.select.len() == 1 && matches!(q.select[0], crate::query::ast::SelectItem::Star);
     if is_star {
+        strip_hidden_join_keys(&mut joined);
         return joined;
     }
 
@@ -2866,13 +4234,23 @@ pub fn apply_joins_and_project(
             .map(|(i, item)| match item {
                 crate::query::ast::SelectItem::Attr(crate::query::ast::Attr::Field(f)) => {
                     let bare = f.rsplit_once('.').map(|(_, col)| col).unwrap_or(f.as_str());
-                    let pos = all_col_names.iter().position(|c| c == f).or_else(|| {
-                        if bare != f {
-                            all_col_names.iter().position(|c| c == bare)
-                        } else {
-                            None
-                        }
-                    });
+                    // An aliased column (`n.count AS c`) was projected under its alias.
+                    let aliased = q
+                        .select_aliases
+                        .get(i)
+                        .and_then(|a| a.as_deref())
+                        .and_then(|a| all_col_names.iter().position(|c| c == a));
+                    let pos = all_col_names
+                        .iter()
+                        .position(|c| c == f)
+                        .or_else(|| {
+                            if bare != f {
+                                all_col_names.iter().position(|c| c == bare)
+                            } else {
+                                None
+                            }
+                        })
+                        .or(aliased);
                     pos.and_then(|p| row.get(p))
                         .cloned()
                         .unwrap_or(QueryValue::Null)
@@ -2880,21 +4258,46 @@ pub fn apply_joins_and_project(
                 crate::query::ast::SelectItem::Attr(crate::query::ast::Attr::RefPath {
                     hops,
                     tail,
-                    role: crate::query::ast::RefRole::ProjectionOnly,
-                }) if hops.len() == 1 => {
+                    role,
+                }) if hops.len() == 1
+                    && (matches!(role, crate::query::ast::RefRole::ProjectionOnly)
+                        || join_aliases.iter().any(|a| *a == hops[0])) =>
+                {
                     if let crate::query::ast::Attr::Field(col) = tail.as_ref() {
+                        let qualified = format!("{}.{}", hops[0], col);
                         all_col_names
                             .iter()
-                            .position(|c| c == col)
+                            .position(|c| *c == qualified)
+                            .or_else(|| all_col_names.iter().position(|c| c == col))
                             .and_then(|p| row.get(p))
                             .cloned()
                             .unwrap_or(QueryValue::Null)
                     } else {
-                        QueryValue::Null
+                        // `toString(x.f)` etc.: already projected by the scan
+                        // under its output name.
+                        let name = out_names.get(i).map(String::as_str).unwrap_or("");
+                        all_col_names
+                            .iter()
+                            .position(|c| c == name)
+                            .and_then(|p| row.get(p))
+                            .cloned()
+                            .unwrap_or(QueryValue::Null)
                     }
                 }
                 crate::query::ast::SelectItem::Expr(expr) => {
-                    eval_expr_on_row(expr, &all_col_names, row)
+                    // The expression names source columns (`i.qty`); the LHS was
+                    // projected under its output alias (`q`), so expose both.
+                    let mut names = all_col_names.clone();
+                    let mut vals = row.to_vec();
+                    for (name, &ci) in &lhs_attr_map {
+                        if !names.contains(name) {
+                            if let Some(v) = row.get(ci) {
+                                names.push(name.clone());
+                                vals.push(v.clone());
+                            }
+                        }
+                    }
+                    eval_expr_on_row(expr, &names, &vals)
                 }
                 // General case: @objectId/@usedHeapSize/classof()/toString()/
                 // aggregates/window columns/etc. were already projected by the
@@ -2991,6 +4394,60 @@ pub fn run_single_dump(
 /// Array-class FROM is excluded: `run_resident_only` can't reconstruct per-array
 /// class names without a real scan (v1 limitation), so those stay on the scan path.
 pub fn cache_eligible(q: &crate::query::ast::Query, plan: &crate::query::plan::QueryPlan) -> bool {
+    cache_eligible_with(q, plan, false)
+}
+
+/// True when `q` reads no instance fields (no field or reference-path
+/// attribute anywhere), so a plan flagged `instance_string` only because of
+/// `@displayName` (the class name, known without the object's bytes) can be
+/// answered without them. Checked on the serialized AST, conservatively.
+fn reads_no_fields(q: &Query) -> bool {
+    serde_json::to_string(q).is_ok_and(|j| !j.contains("\"Field\"") && !j.contains("\"RefPath\""))
+}
+
+/// A plan the warm session answers from class metadata alone: resident-only,
+/// or flagged `instance_string` only for `@displayName` (see [`reads_no_fields`]).
+fn metadata_only(q: &Query, plan: &QueryPlan) -> bool {
+    let n = &plan.needs;
+    plan.is_resident_only()
+        || (n.instance_string
+            && !n.instance_scalar
+            && !(n.retained
+                || n.dominator_children
+                || n.ref_walk
+                || n.string_values
+                || n.gc_roots
+                || n.array_index
+                || n.fill_ratio)
+            && reads_no_fields(q))
+}
+
+/// A metadata-only plan that additionally reads `@retainedHeapSize` and nothing
+/// else late: its only late stage is the retained-size join, so cached retained
+/// sizes (see [`run_resident_with_retained`]) answer it with no dominator build.
+pub fn retained_resident(q: &Query, plan: &QueryPlan) -> bool {
+    let mut sans_retained = plan.clone();
+    sans_retained.needs.retained = false;
+    plan.needs.retained
+        && metadata_only(q, &sans_retained)
+        && !plan.late_ops.is_empty()
+        && plan
+            .late_ops
+            .iter()
+            .all(|op| matches!(op, crate::query::plan::StageOp::JoinRetained))
+}
+
+/// [`cache_eligible`], optionally also accepting what a warm session answers
+/// from the cache but the REPL's resident path does not: `@displayName`-only
+/// plans and [`retained_resident`] plans (`warm`).
+pub fn cache_eligible_with(
+    q: &crate::query::ast::Query,
+    plan: &crate::query::plan::QueryPlan,
+    warm: bool,
+) -> bool {
+    let resident = |p: &QueryPlan, pq: &Query| {
+        p.is_resident_only() || (warm && (metadata_only(pq, p) || retained_resident(pq, p)))
+    };
     fn is_array_name(n: &str) -> bool {
         n.starts_with('[') || n.ends_with("[]")
     }
@@ -3003,7 +4460,7 @@ pub fn cache_eligible(q: &crate::query::ast::Query, plan: &crate::query::plan::Q
         }
     }
     // Head + all union branches must be resident-only, subquery-free, class-FROM.
-    let head_ok = plan.is_resident_only()
+    let head_ok = resident(plan, q)
         && plan.from_subplan.is_none()
         && plan.in_subplans.is_empty()
         && from_ok(q);
@@ -3016,7 +4473,7 @@ pub fn cache_eligible(q: &crate::query::ast::Query, plan: &crate::query::plan::Q
             .iter()
             .zip(q.union_branches.iter())
             .all(|(bp, bq)| {
-                bp.is_resident_only()
+                resident(bp, bq)
                     && bp.from_subplan.is_none()
                     && bp.in_subplans.is_empty()
                     && from_ok(bq)
@@ -3221,6 +4678,182 @@ pub fn run_single_source_with_retained(
     if let Some(results) = run_values_only_shortcircuit(queries) {
         return Ok(results);
     }
+    // Value `IN (SELECT ...)` (text / number on the left): run the inner first and
+    // splice its values into the outer predicate, then continue as usual.
+    let (resolved, inner_truncated) =
+        resolve_value_in_subqueries(source, queries, reachable_only, retained)?;
+    let queries: &[(Query, QueryPlan)] = &resolved;
+    let mut results = run_single_source_resolved(source, queries, reachable_only, retained)?;
+    for (r, t) in results.iter_mut().zip(inner_truncated) {
+        if t {
+            r.truncated = true;
+        }
+    }
+    Ok(results)
+}
+
+/// Most distinct inner values spliced into an outer `IN` predicate. The values
+/// become a balanced OR tree evaluated per row, so this bounds both stack depth
+/// and per-row cost; beyond it, use an identity `IN` (`@objectId`) or a join.
+const VALUE_IN_MAX_VALUES: usize = 5_000;
+
+/// Rewrite every value `IN (<subquery>)` in `queries` into a literal list. Each
+/// inner query runs through the normal pipeline (so decoded text, paths and
+/// aggregates all work); NULL results are skipped (`x IN (NULL)` never matches).
+/// Returns the rewritten queries plus, per query, whether an inner result was
+/// truncated (the membership set was incomplete, so the outer result is too).
+fn resolve_value_in_subqueries(
+    source: &crate::source::HprofSource,
+    queries: &[(Query, QueryPlan)],
+    reachable_only: bool,
+    retained: &[u64],
+) -> std::io::Result<(Vec<(Query, QueryPlan)>, Vec<bool>)> {
+    use crate::query::ast::{CompareOp, Expr, Value};
+    fn has_value_in(p: &Predicate) -> bool {
+        match p {
+            Predicate::And(a, b) | Predicate::Or(a, b) => has_value_in(a) || has_value_in(b),
+            Predicate::Not(a) => has_value_in(a),
+            Predicate::InSubquery { lhs, .. } => crate::query::plan::is_value_in(lhs),
+            _ => false,
+        }
+    }
+    fn balanced_or(mut terms: Vec<Predicate>) -> Predicate {
+        match terms.len() {
+            0 => Predicate::Bool(false),
+            1 => terms.remove(0),
+            n => {
+                let right = terms.split_off(n / 2);
+                Predicate::Or(Box::new(balanced_or(terms)), Box::new(balanced_or(right)))
+            }
+        }
+    }
+    struct Ctx<'a> {
+        source: &'a crate::source::HprofSource,
+        reachable_only: bool,
+        retained: &'a [u64],
+        truncated: bool,
+    }
+    fn rewrite(p: &Predicate, cx: &mut Ctx) -> std::io::Result<Predicate> {
+        let bad = |m: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, m);
+        Ok(match p {
+            Predicate::And(a, b) => {
+                Predicate::And(Box::new(rewrite(a, cx)?), Box::new(rewrite(b, cx)?))
+            }
+            Predicate::Or(a, b) => {
+                Predicate::Or(Box::new(rewrite(a, cx)?), Box::new(rewrite(b, cx)?))
+            }
+            Predicate::Not(a) => Predicate::Not(Box::new(rewrite(a, cx)?)),
+            Predicate::InSubquery { lhs, inner } if crate::query::plan::is_value_in(lhs) => {
+                let plan =
+                    crate::query::plan::plan_query(inner, crate::query::DEFAULT_PATH_DEPTH_CAP)
+                        .map_err(|e| bad(format!("inner subquery failed: {}", e.0)))?;
+                let plan = crate::query::optimize::optimize(
+                    plan,
+                    inner,
+                    &crate::query::optimize::SchemaStats::default(),
+                );
+                let pair = [((**inner).clone(), plan)];
+                let r = run_single_source_with_retained(
+                    cx.source,
+                    &pair,
+                    cx.reachable_only,
+                    cx.retained,
+                )?
+                .into_iter()
+                .next()
+                .ok_or_else(|| bad("inner subquery returned no result".into()))?;
+                if let Some(e) = r.error {
+                    return Err(bad(format!("inner subquery failed: {e}")));
+                }
+                cx.truncated |= r.truncated;
+                let mut seen = std::collections::HashSet::new();
+                let mut terms = Vec::new();
+                for row in &r.rows {
+                    let lit = match row.first() {
+                        Some(QueryValue::Str(s)) => Value::Str(s.clone()),
+                        Some(QueryValue::Int(i)) => Value::Int(*i),
+                        Some(QueryValue::Float(f)) => Value::Float(*f),
+                        Some(QueryValue::Bool(b)) => Value::Bool(*b),
+                        _ => continue, // NULL / object refs never match by value
+                    };
+                    if !seen.insert(canonical_distinct_key_pub(&row[0])) {
+                        continue;
+                    }
+                    if terms.len() >= VALUE_IN_MAX_VALUES {
+                        return Err(bad(format!(
+                            "IN (<subquery>) returned more than {VALUE_IN_MAX_VALUES} distinct values; \
+                             narrow the inner query, or compare object identity \
+                             (`@objectId IN (SELECT @objectId ...)`)"
+                        )));
+                    }
+                    terms.push(Predicate::Compare {
+                        lhs: Expr::Attr(lhs.clone()),
+                        op: CompareOp::Eq,
+                        rhs: Expr::Lit(lit),
+                    });
+                }
+                balanced_or(terms)
+            }
+            other => other.clone(),
+        })
+    }
+    fn rewrite_query(q: &Query, cx: &mut Ctx) -> std::io::Result<Query> {
+        let mut q = q.clone();
+        if let Some(w) = &q.where_ {
+            if has_value_in(w) {
+                q.where_ = Some(rewrite(w, cx)?);
+            }
+        }
+        q.union_branches = q
+            .union_branches
+            .iter()
+            .map(|b| rewrite_query(b, cx))
+            .collect::<std::io::Result<_>>()?;
+        Ok(q)
+    }
+    fn query_has_value_in(q: &Query) -> bool {
+        q.where_.as_ref().is_some_and(has_value_in)
+            || q.union_branches.iter().any(query_has_value_in)
+    }
+    let mut out = Vec::with_capacity(queries.len());
+    let mut truncated = Vec::with_capacity(queries.len());
+    for (q, plan) in queries {
+        if !query_has_value_in(q) {
+            out.push((q.clone(), plan.clone()));
+            truncated.push(false);
+            continue;
+        }
+        let mut cx = Ctx {
+            source,
+            reachable_only,
+            retained,
+            truncated: false,
+        };
+        let nq = rewrite_query(q, &mut cx)?;
+        let np = crate::query::plan::plan_query(&nq, crate::query::DEFAULT_PATH_DEPTH_CAP)
+            .map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("OQL plan error: {}", e.0),
+                )
+            })?;
+        let np = crate::query::optimize::optimize(
+            np,
+            &nq,
+            &crate::query::optimize::SchemaStats::default(),
+        );
+        out.push((nq, np));
+        truncated.push(cx.truncated);
+    }
+    Ok((out, truncated))
+}
+
+fn run_single_source_resolved(
+    source: &crate::source::HprofSource,
+    queries: &[(Query, QueryPlan)],
+    reachable_only: bool,
+    retained: &[u64],
+) -> std::io::Result<Vec<QueryResult>> {
     let (flat, groups) = expand_union_queries(queries);
     // Propagate reachable-only into the scan so pass2 arms the per-row
     // source-index capture (only when on; otherwise nothing is allocated).
@@ -3342,7 +4975,7 @@ pub fn run_single_source_with_retained(
     }
 
     let mut inner_results_by_index: Vec<Option<QueryResult>> = vec![None; inners.len()];
-    let mut simple_inner_indices: Vec<usize> = Vec::new();
+    let mut simple_inner_spans: Vec<(usize, usize, UnionGroup)> = Vec::new();
     let mut simple_inner_queries: Vec<(Query, QueryPlan)> = Vec::new();
 
     for (inner_idx, meta) in inners.iter().enumerate() {
@@ -3386,8 +5019,14 @@ pub fn run_single_source_with_retained(
                 ));
             }
         } else {
-            simple_inner_indices.push(inner_idx);
-            simple_inner_queries.push((meta.inner.clone(), meta.plan.clone()));
+            // A UNION/INTERSECT/EXCEPT body (a CTE written as `(A) UNION ALL (B)`)
+            // runs as one slot per branch and is collapsed back below.
+            let (fl, mut gr) = expand_union_queries(&[(meta.inner.clone(), meta.plan.clone())]);
+            let start = simple_inner_queries.len();
+            simple_inner_queries.extend(fl);
+            if let Some(g) = gr.pop() {
+                simple_inner_spans.push((inner_idx, start, g));
+            }
         }
     }
 
@@ -3403,16 +5042,25 @@ pub fn run_single_source_with_retained(
         // reachable-only must prune the inner membership/identity sets too: an
         // unreachable object in a `... IN (SELECT ... FROM C)` set would let outer
         // rows match against a MAT-invisible object, breaking parity.
-        let (inner_g, .., mut inner_state, _inner_refwalk_csr, _inner_sv, _inner_sv_trunc) =
-            crate::pass2::Pass2::build(
-                source_inner,
-                p1_inner,
-                crate::cvec::Codec::Deflate9,
-                &opts,
-                &simple_inner_queries,
-                &mut empty,
-                &mut empty_exists_inner,
-            )?;
+        let (
+            inner_g,
+            _,
+            inner_shallow_c,
+            inner_class_idx_c,
+            _,
+            mut inner_state,
+            _inner_refwalk_csr,
+            _inner_sv,
+            _inner_sv_trunc,
+        ) = crate::pass2::Pass2::build(
+            source_inner,
+            p1_inner,
+            crate::cvec::Codec::Deflate9,
+            &opts,
+            &simple_inner_queries,
+            &mut empty,
+            &mut empty_exists_inner,
+        )?;
         // Take the per-inner-slot source-index sidecar (armed only under
         // reachable-only) BEFORE `resume_without_late_ctx` consumes the state,
         // then compute GC-reachability over the inner scan's forward CSR.
@@ -3426,6 +5074,29 @@ pub fn run_single_source_with_retained(
             )
             .dfn
         });
+        // Under reachable-only the scan defers histogram-only inner queries
+        // (`SELECT COUNT(*) FROM C`): answer them from a reachable class
+        // histogram, as the outer pass does, or the inner result is missing.
+        if let Some(dfn) = &inner_dfn {
+            let inner_class_idx: Vec<u32> = inner_class_idx_c.restore().unwrap_or_default();
+            let inner_shallow: Vec<u32> = inner_shallow_c.restore().unwrap_or_default();
+            let inner_class_names: Vec<String> = inner_g
+                .class_names
+                .iter()
+                .map(|n| crate::report::format::pretty_class_name(n))
+                .collect();
+            let summaries = crate::query::histogram::build_reachable_summaries(
+                &inner_class_idx,
+                dfn,
+                Some(&inner_shallow),
+                &inner_class_names,
+            );
+            for (slot, r) in
+                crate::query::histogram::run_histogram_batch(&simple_inner_queries, &summaries)
+            {
+                inner_state.push_finished(slot, r);
+            }
+        }
         let mut inner_simple_results =
             crate::query::stage_runner::resume_without_late_ctx(inner_state);
 
@@ -3436,24 +5107,31 @@ pub fn run_single_source_with_retained(
                 if let Some(src) = inner_src_by_slot.get(&slot) {
                     filter_result_by_src(r, src, dfn);
                 }
-                if let Some(orig_idx) = simple_inner_indices.get(slot).copied() {
-                    // Re-apply the inner LIMIT after reachable-only pruning.
-                    if let Some(lim) = inners.get(orig_idx).and_then(|i| i.plan.limit) {
-                        let lim = lim as usize;
-                        if r.rows.len() > lim {
-                            r.rows.truncate(lim);
-                            r.row_count = lim as u64;
-                            if lim > 0 {
-                                r.truncated = true;
-                            }
+                // Window columns were left as placeholders by the scan while
+                // reachability capture was armed: rank over the pruned rows now.
+                if let Some((iq, _)) = simple_inner_queries.get(slot) {
+                    apply_deferred_windows(r, iq);
+                }
+                // Re-apply the inner LIMIT after reachable-only pruning.
+                if let Some(lim) = simple_inner_queries.get(slot).and_then(|(_, p)| p.limit) {
+                    let lim = lim as usize;
+                    if r.rows.len() > lim {
+                        r.rows.truncate(lim);
+                        r.row_count = lim as u64;
+                        if lim > 0 {
+                            r.truncated = true;
                         }
                     }
                 }
             }
         }
 
-        for (slot, r) in inner_simple_results.into_iter().enumerate() {
-            if let Some(orig_idx) = simple_inner_indices.get(slot).copied() {
+        for (orig_idx, start, group) in simple_inner_spans {
+            let n = group.count + group.intersect_count + group.except_count;
+            let end = (start + n).min(inner_simple_results.len());
+            let slice: Vec<QueryResult> = inner_simple_results[start..end].to_vec();
+            let mut collapsed = collapse_union_results(slice, std::slice::from_ref(&group));
+            if let Some(r) = collapsed.pop() {
                 inner_results_by_index[orig_idx] = Some(r);
             }
         }
@@ -3710,6 +5388,9 @@ pub fn run_single_source_with_retained(
     }
 
     // Slots handled by projected-row execution bypass the semi-join path.
+    // Their JOINs already ran inside `execute_values_query`; do not join twice.
+    let projected_slots: std::collections::HashSet<usize> =
+        from_projected_by_slot.keys().copied().collect();
     for (slot, projected) in from_projected_by_slot {
         if let Some(r) = flat_results.get_mut(slot) {
             *r = projected;
@@ -3744,7 +5425,7 @@ pub fn run_single_source_with_retained(
         .enumerate()
         .map(|(slot, result)| {
             if let Some((q, plan)) = flat.get(slot) {
-                if !plan.join_plans.is_empty() {
+                if !plan.join_plans.is_empty() && !projected_slots.contains(&slot) {
                     return apply_joins_and_project(result, q, &plan.join_plans, Some(&outer_g));
                 }
             }
@@ -3949,7 +5630,7 @@ pub fn in_subquery_contains(set: &std::collections::HashSet<u64>, lhs_addr: u64)
 /// `collapse_union_results` will stable-dedup the result rows before capping.
 /// `limit` is the per-query LIMIT to apply AFTER dedup (only meaningful when
 /// `distinct` is true; for non-distinct queries the scan already caps rows).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UnionGroup {
     pub head: usize,
     pub count: usize,
@@ -3968,6 +5649,9 @@ pub struct UnionGroup {
     /// ORDER BY column name and direction from the head query — used to re-sort
     /// the concatenated UNION result so the global ORDER BY is respected.
     pub order_by: Vec<(String, crate::query::ast::SortDir)>,
+    /// The same ORDER BY keys as expressions (`ORDER BY LENGTH(t)`), evaluated on
+    /// the result rows after INTERSECT/EXCEPT, where a key need not be a column.
+    pub order_exprs: Vec<(crate::query::ast::Expr, crate::query::ast::SortDir)>,
 }
 
 /// Flatten a caller's query list so every `UNION` branch becomes its own scan
@@ -3976,6 +5660,68 @@ pub struct UnionGroup {
 /// single query through the normal execute/carry/histogram path. Returns the
 /// flat `(Query, QueryPlan)` list plus, in caller order, the `UnionGroup`
 /// describing how to re-collapse each original query's slots.
+/// The ORDER BY that orders a query's whole combined result: the union-wide
+/// one for a UNION (the head's own `order_by` is branch-local there), else the
+/// query's own (INTERSECT / EXCEPT chains lift theirs onto the head).
+fn set_order(q: &Query) -> Option<&crate::query::ast::OrderBy> {
+    if q.union_branches.is_empty() {
+        q.order_by.as_ref()
+    } else {
+        q.union_order_by.as_ref()
+    }
+}
+
+/// Sort a combined (UNION / INTERSECT / EXCEPT) result by ORDER BY keys that are
+/// expressions over its output columns (`ORDER BY -q`, `ORDER BY LENGTH(t)`) or
+/// 1-based column positions (`ORDER BY 2`). A stable sort.
+fn sort_result_by_exprs(
+    result: &mut QueryResult,
+    order_exprs: &[(crate::query::ast::Expr, crate::query::ast::SortDir)],
+) {
+    use crate::query::ast::{Expr, Value};
+    if order_exprs.is_empty() || result.rows.is_empty() {
+        return;
+    }
+    let names: Vec<String> = result.columns.iter().map(|c| c.name.clone()).collect();
+    let keys: Vec<Vec<QueryValue>> = order_exprs
+        .iter()
+        .map(|(e, _)| {
+            result
+                .rows
+                .iter()
+                .map(|r| match e {
+                    Expr::Lit(Value::Int(n)) if *n >= 1 && (*n as usize) <= names.len() => {
+                        r.get(*n as usize - 1).cloned().unwrap_or(QueryValue::Null)
+                    }
+                    _ => eval_expr_on_row(e, &names, r),
+                })
+                .collect()
+        })
+        .collect();
+    let mut perm: Vec<usize> = (0..result.rows.len()).collect();
+    perm.sort_by(|&a, &b| {
+        for (ki, (_, dir)) in order_exprs.iter().enumerate() {
+            let o = crate::query::execute::total_cmp_query_value(&keys[ki][a], &keys[ki][b]);
+            let o = match dir {
+                crate::query::ast::SortDir::Asc => o,
+                crate::query::ast::SortDir::Desc => o.reverse(),
+            };
+            if o != std::cmp::Ordering::Equal {
+                return o;
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+    let mut taken: Vec<Option<Vec<QueryValue>>> = std::mem::take(&mut result.rows)
+        .into_iter()
+        .map(Some)
+        .collect();
+    result.rows = perm
+        .into_iter()
+        .map(|i| taken[i].take().unwrap_or_default())
+        .collect();
+}
+
 pub fn expand_union_queries(
     queries: &[(Query, QueryPlan)],
 ) -> (Vec<(Query, QueryPlan)>, Vec<UnionGroup>) {
@@ -4035,9 +5781,7 @@ pub fn expand_union_queries(
             // Capture the head query's ORDER BY so collapse can globally re-sort
             // the concatenated UNION result — each branch is pre-sorted but the
             // merged result is not.
-            order_by: q
-                .order_by
-                .as_ref()
+            order_by: set_order(q)
                 .map(|ob| {
                     ob.keys
                         .iter()
@@ -4045,9 +5789,60 @@ pub fn expand_union_queries(
                         .collect()
                 })
                 .unwrap_or_default(),
+            order_exprs: set_order(q).map(|ob| ob.keys.clone()).unwrap_or_default(),
         });
     }
     (flat, groups)
+}
+
+/// Apply the deferred window functions of a reachable-pruned row result, then
+/// restore the ORDER BY when it sorts on a window column (`ORDER BY rn`): the
+/// scan sorted before the window values existed.
+pub(crate) fn apply_deferred_windows(r: &mut QueryResult, q: &Query) {
+    if !q
+        .select
+        .iter()
+        .any(|it| matches!(it, crate::query::ast::SelectItem::Window { .. }))
+    {
+        return;
+    }
+    crate::query::execute::apply_window_functions(&mut r.rows, &r.columns, q, 0, &[]);
+    let Some(ob) = &q.order_by else {
+        return;
+    };
+    let keys = crate::query::execute::resolve_order_by_keys(q, &r.columns, ob);
+    if keys.len() == ob.keys.len()
+        && keys.iter().any(|(ci, _)| {
+            matches!(
+                q.select.get(*ci),
+                Some(crate::query::ast::SelectItem::Window { .. })
+            )
+        })
+    {
+        crate::query::execute::sort_rows_by_columns(&mut r.rows, &keys);
+    }
+}
+
+/// Drop the hidden key columns (`__hkN`) from a finished result.
+pub(crate) fn strip_hidden_key_columns(r: &mut QueryResult) {
+    if !r
+        .columns
+        .iter()
+        .any(|c| crate::query::parse::is_hidden_key(&c.name))
+    {
+        return;
+    }
+    let keep: Vec<bool> = r
+        .columns
+        .iter()
+        .map(|c| !crate::query::parse::is_hidden_key(&c.name))
+        .collect();
+    let mut it = keep.iter();
+    r.columns.retain(|_| *it.next().unwrap());
+    for row in r.rows.iter_mut() {
+        let mut it = keep.iter();
+        row.retain(|_| *it.next().unwrap_or(&true));
+    }
 }
 
 /// Re-collapse flat scan results (in flattened-slot order) back to one result
@@ -4058,6 +5853,11 @@ pub fn collapse_union_results(
     mut results: Vec<QueryResult>,
     groups: &[UnionGroup],
 ) -> Vec<QueryResult> {
+    // Hidden key columns (window / ORDER BY keys, see `parse::hoist_hidden_keys`)
+    // did their job in the engines; they are not part of any query's output.
+    for r in results.iter_mut() {
+        strip_hidden_key_columns(r);
+    }
     // Drain by group so slot indices stay valid regardless of per-group counts.
     let mut it = results.drain(..);
     let mut out: Vec<QueryResult> = Vec::with_capacity(groups.len());
@@ -4076,11 +5876,16 @@ pub fn collapse_union_results(
             // can pick the correct top-N after re-ordering; the LIMIT is applied
             // post-sort below. Otherwise cap early to bound memory.
             let has_order_by = !g.order_by.is_empty();
-            let cap = if has_order_by {
+            // Plain UNION dedups after concatenation, so an early cap would
+            // count duplicates against the LIMIT; OFFSET rows are skipped after
+            // the cap, so they must be collected on top of it.
+            let cap = if has_order_by || !g.union_all {
                 crate::query::OVERALL_UNION_CAP
             } else {
                 match g.union_limit {
-                    Some(n) => (n as usize).min(crate::query::OVERALL_UNION_CAP),
+                    Some(n) => (n as usize)
+                        .saturating_add(g.offset.unwrap_or(0) as usize)
+                        .min(crate::query::OVERALL_UNION_CAP),
                     None => crate::query::OVERALL_UNION_CAP,
                 }
             };
@@ -4090,31 +5895,7 @@ pub fn collapse_union_results(
         // Each branch was sorted independently; concatenation breaks the global
         // order. Apply the LIMIT after sorting so the top-N is correct.
         if g.count > 1 {
-            if !g.order_by.is_empty() {
-                let resolved: Vec<(usize, crate::query::ast::SortDir)> = g
-                    .order_by
-                    .iter()
-                    .filter_map(|(col_name, dir)| {
-                        result
-                            .columns
-                            .iter()
-                            .position(|c| &c.name == col_name)
-                            .map(|idx| (idx, *dir))
-                    })
-                    .collect();
-                if !resolved.is_empty() {
-                    crate::query::execute::sort_rows_by_columns(&mut result.rows, &resolved);
-                }
-                // Apply the union-wide LIMIT now that rows are globally sorted.
-                if let Some(lim) = g.union_limit {
-                    let lim = lim as usize;
-                    if result.rows.len() > lim {
-                        result.rows.truncate(lim);
-                        result.truncated = true;
-                        result.row_count = result.rows.len() as u64;
-                    }
-                }
-            }
+            sort_result_by_exprs(&mut result, &g.order_exprs);
         }
         // Plain UNION (not UNION ALL) deduplicates rows across branches.
         // UNION ALL keeps all rows; SELECT DISTINCT deduplicates the final result.
@@ -4127,9 +5908,23 @@ pub fn collapse_union_results(
         if g.distinct {
             result = stable_dedup(result);
             if let Some(n) = g.limit {
-                let n = n as usize;
+                // OFFSET is dropped below, so keep limit + offset rows here.
+                let n = n as usize + g.offset.unwrap_or(0) as usize;
                 if result.rows.len() > n {
                     result.rows.truncate(n);
+                    result.truncated = true;
+                    result.row_count = result.rows.len() as u64;
+                }
+            }
+        }
+
+        // Union-wide LIMIT (+ OFFSET, skipped below) once the rows are globally
+        // sorted and deduplicated.
+        if g.count > 1 {
+            if let Some(lim) = g.union_limit {
+                let keep = (lim as usize).saturating_add(g.offset.unwrap_or(0) as usize);
+                if result.rows.len() > keep {
+                    result.rows.truncate(keep);
                     result.truncated = true;
                     result.row_count = result.rows.len() as u64;
                 }
@@ -4184,6 +5979,12 @@ pub fn collapse_union_results(
             result.row_count = result.rows.len() as u64;
         }
 
+        // ORDER BY on an INTERSECT/EXCEPT result: the keys may be expressions over
+        // the output columns (`ORDER BY LENGTH(t)`), which no column lookup finds.
+        if g.intersect_count > 0 || g.except_count > 0 {
+            sort_result_by_exprs(&mut result, &g.order_exprs);
+        }
+
         // OFFSET: skip the first n rows (applied after all sorting/dedup/set ops).
         if let Some(n) = g.offset {
             let n = n as usize;
@@ -4194,11 +5995,22 @@ pub fn collapse_union_results(
             }
         }
 
+        if g.count > 1 {
+            if let Some(lim) = g.union_limit {
+                let lim = lim as usize;
+                if result.rows.len() > lim {
+                    result.rows.truncate(lim);
+                    result.truncated = true;
+                    result.row_count = result.rows.len() as u64;
+                }
+            }
+        }
+
         // LIMIT: re-apply the user LIMIT after OFFSET and set ops. When OFFSET is
         // present the scan may have collected more rows than limit to account for
         // skipping; for INTERSECT/EXCEPT the LIMIT was deferred from the scan so
         // the set operation sees all rows and the cap applies to the final result.
-        if g.offset.is_some() || g.intersect_count > 0 || g.except_count > 0 {
+        if g.offset.is_some() || g.count == 1 || g.intersect_count > 0 || g.except_count > 0 {
             if let Some(n) = g.limit {
                 let n = n as usize;
                 if result.rows.len() > n {
@@ -4375,20 +6187,136 @@ impl ReplCache {
         Ok(cache)
     }
 
+    /// Assemble a warm session from the on-disk cache (`<dump>.hprof-cache/`)
+    /// WITHOUT reading the dump: no pass 1, no pass 2, no GC-reachability DFS.
+    ///
+    /// Needs a valid cache written with `--cache` (the `kind`/`class_ids` tables
+    /// in `arrays.bin`) plus `offsets.bin`. `Ok(Err(reason))` says in one line
+    /// why the cache cannot serve (callers fall back to [`ReplCache::build`]).
+    /// GC-reachability for `reachable_only` comes from the cached `idom` array:
+    /// an object the dominator pass never reached keeps the `u32::MAX` sentinel.
+    #[cfg(feature = "native")]
+    pub fn from_disk(
+        source: &crate::source::HprofSource,
+        reachable_only: bool,
+    ) -> std::io::Result<Result<ReplCache, String>> {
+        use crate::cache::CacheDir;
+        let path = std::path::Path::new(source.file_path());
+        if !path.exists() {
+            return Ok(Err("not a file on disk".into()));
+        }
+        let Some(cd) = CacheDir::existing_for_dump(path) else {
+            return Ok(Err(
+                "no disk cache for this dump (or the dump changed since it was written: \
+                 size/mtime differ); run `heap report --cache <dump>`"
+                    .into(),
+            ));
+        };
+        if let Some(why) = cd.query_cache_problem() {
+            return Ok(Err(why));
+        }
+        let (Some(snap), Some((kind, class_ids)), Some(shallow), Some(class_idx)) = (
+            cd.read_pass1()?,
+            cd.read_query_tables()?,
+            cd.read_shallow()?,
+            cd.read_class_idx()?,
+        ) else {
+            return Ok(Err(
+                "cache is incomplete; run `heap report --cache <dump>`".into()
+            ));
+        };
+        let n = kind.len();
+        if class_ids.len() != n || shallow.len() != n || class_idx.len() != n {
+            return Ok(Err(
+                "cache tables disagree in length (written by different runs); \
+                 run `heap cache-clear <dump>` and `heap report --cache <dump>`"
+                    .into(),
+            ));
+        }
+        let Some(offsets) = cd.read_hprof_offsets()? else {
+            return Ok(Err("cache lacks offsets.bin".into()));
+        };
+        if offsets.len() != n {
+            return Ok(Err(
+                "offsets.bin does not match the cached object count".into()
+            ));
+        }
+        let class_names = cd.read_class_names()?.unwrap_or_default();
+        if class_names.is_empty() {
+            return Ok(Err("cache lacks the class name table".into()));
+        }
+        let dfn = if reachable_only {
+            let Some(mut idom) = cd.read_idom()? else {
+                return Ok(Err("cache lacks the dominator array".into()));
+            };
+            if idom.len() < n {
+                return Ok(Err(
+                    "cached dominator array is shorter than the object count".into(),
+                ));
+            }
+            idom.truncate(n);
+            // Reachable -> 0, unreachable -> u32::MAX (only `!= u32::MAX` is read).
+            for v in idom.iter_mut() {
+                *v = if *v == u32::MAX { u32::MAX } else { 0 };
+            }
+            Some(idom)
+        } else {
+            None
+        };
+        let id_size = snap.id_size as usize;
+        let class_ids_copy = class_ids.clone();
+        let p1 = snap.into_query_pass1(kind, class_ids);
+        Ok(Ok(ReplCache {
+            p1,
+            n,
+            shallow,
+            class_ids: class_ids_copy,
+            class_idx,
+            class_names,
+            dfn,
+            id_size,
+            reachable_only,
+            source: source.clone(),
+            offsets,
+            string_values_memo: std::sync::OnceLock::new(),
+        }))
+    }
+
+    /// [`ReplCache::from_disk`] when the cache can serve, else a full
+    /// [`ReplCache::build`] scan. `warm` reports which one ran.
+    pub fn build_or_load(
+        source: &crate::source::HprofSource,
+        reachable_only: bool,
+        warm: &mut bool,
+    ) -> std::io::Result<ReplCache> {
+        #[cfg(feature = "native")]
+        if let Ok(c) = Self::from_disk(source, reachable_only)? {
+            *warm = true;
+            return Ok(c);
+        }
+        *warm = false;
+        Self::build(source, reachable_only)
+    }
+
     /// Scan the HPROF source and decode all String instance values.
     /// Used by the resident-only query path when `toString(s)` is requested
     /// (that path uses empty blobs so can't capture `value` field pointers
     /// from the cache; this re-scans the file once on demand).
     pub fn build_string_values(&self) -> std::io::Result<std::collections::HashMap<u32, String>> {
-        use crate::query::stringvals::{STRING_VALUES_CAP, StringCapture};
-        let mut capture = StringCapture::new(STRING_VALUES_CAP);
+        use crate::query::stringvals::{StringCapture, string_values_cap};
+        let mut capture = StringCapture::new(string_values_cap());
         self.scan_string_instances(|dense_idx, backing| match backing {
             None => capture.insert_empty(dense_idx),
             Some((arr_addr, coder)) => capture.insert(dense_idx, arr_addr, coder),
         })?;
         let id_size = self.id_size as u8;
         let source2 = self.source.clone();
-        capture.decode_all(move || source2.open(), id_size)
+        let id_map = &self.p1.id_map;
+        capture.decode_all_with(
+            move || source2.open(),
+            id_size,
+            |a| id_map.index_of(a).map(|i| i as u32),
+        )
     }
 
     /// One scan over every `java.lang.String` instance. Calls
@@ -5999,6 +7927,7 @@ mod tests {
                     intersect_count: 0,
                     except_count: 0,
                     order_by: vec![],
+                    order_exprs: vec![],
                 },
                 UnionGroup {
                     head: 1,
@@ -6011,6 +7940,7 @@ mod tests {
                     intersect_count: 0,
                     except_count: 0,
                     order_by: vec![],
+                    order_exprs: vec![],
                 },
             ]
         );
@@ -6039,6 +7969,7 @@ mod tests {
                 intersect_count: 0,
                 except_count: 0,
                 order_by: vec![],
+                order_exprs: vec![],
             },
             UnionGroup {
                 head: 1,
@@ -6051,6 +7982,7 @@ mod tests {
                 intersect_count: 0,
                 except_count: 0,
                 order_by: vec![],
+                order_exprs: vec![],
             },
         ];
         let out = collapse_union_results(flat, &groups);
@@ -6078,6 +8010,7 @@ mod tests {
             intersect_count: 0,
             except_count: 0,
             order_by: vec![],
+            order_exprs: vec![],
         }];
         let out = collapse_union_results(flat, &groups);
         assert_eq!(out.len(), 1);
@@ -6104,6 +8037,7 @@ mod tests {
             intersect_count: 0,
             except_count: 0,
             order_by: vec![],
+            order_exprs: vec![],
         }];
         let out = collapse_union_results(flat, &groups);
         assert_eq!(out[0].rows.len(), 3, "all rows returned");
@@ -6125,6 +8059,7 @@ mod tests {
             intersect_count: 0,
             except_count: 0,
             order_by: vec![],
+            order_exprs: vec![],
         }];
         let out = collapse_union_results(flat, &groups);
         assert!(out[0].rows.is_empty(), "LIMIT 0 → no rows");
@@ -6147,6 +8082,7 @@ mod tests {
             intersect_count: 0,
             except_count: 0,
             order_by: vec![],
+            order_exprs: vec![],
         }];
         let out = collapse_union_results(flat, &groups);
         assert_eq!(out[0].rows.len(), 5);
@@ -6169,6 +8105,7 @@ mod tests {
             intersect_count: 0,
             except_count: 0,
             order_by: vec![],
+            order_exprs: vec![],
         }];
         let out = collapse_union_results(flat, &groups);
         assert_eq!(out[0].rows.len(), 3);
@@ -6222,6 +8159,7 @@ mod tests {
                 intersect_count: 0,
                 except_count: 0,
                 order_by: vec![],
+                order_exprs: vec![],
             },
             UnionGroup {
                 head: 1,
@@ -6234,6 +8172,7 @@ mod tests {
                 intersect_count: 0,
                 except_count: 0,
                 order_by: vec![],
+                order_exprs: vec![],
             },
         ];
         let out = collapse_union_results(flat, &groups);
@@ -6258,6 +8197,7 @@ mod tests {
                 intersect_count: 0,
                 except_count: 0,
                 order_by: vec![],
+                order_exprs: vec![],
             }],
         )
     }
@@ -6326,6 +8266,7 @@ mod tests {
             intersect_count: 0,
             except_count: 0,
             order_by: vec![],
+            order_exprs: vec![],
         }];
         let out = collapse_union_results(flat, &groups);
         assert_eq!(out[0].row_count, 4, "cross-branch dupes removed: 1,2,3,4");
@@ -6374,6 +8315,7 @@ mod tests {
             intersect_count: 0,
             except_count: 0,
             order_by: vec![],
+            order_exprs: vec![],
         }];
         let out = collapse_union_results(flat, &groups);
         // Two NaN rows should also dedup (Debug format is total: "Float(NaN)" == "Float(NaN)").

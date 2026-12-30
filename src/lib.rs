@@ -691,6 +691,17 @@ fn analyze_with_cache_once(
             progress("gz-index");
             let _ = session.cache.write_gz_index(path);
         }
+        // `--cache`: make an older cache query-ready (one extra pass 1 over the dump).
+        if opts.query_cache && !session.cache.has_query_tables() {
+            let source = HprofSource::from(
+                path.to_str()
+                    .ok_or_else(|| std::io::Error::other("non-UTF8 path"))?,
+            );
+            progress("query tables");
+            let p1 = pass1::Pass1::run(&source, false)?;
+            let frames = cache::encode_query_tables(&p1.kind, &p1.class_ids)?;
+            session.cache.add_query_tables(&frames)?;
+        }
         return Ok(session);
     }
 
@@ -715,10 +726,24 @@ fn analyze_with_cache_once(
     let snap = pass1::Pass1Snapshot::from_pass1(&p1);
     cache.write_pass1(&snap)?;
     drop(snap);
+    // `--cache`: per-object kind + class ids, compressed now (while pass 1's
+    // arrays are alive) and written into arrays.bin with the other arrays.
+    let query_frames = if opts.query_cache {
+        Some(cache::encode_query_tables(&p1.kind, &p1.class_ids)?)
+    } else {
+        None
+    };
 
     let mut prog_fn = |stage: &str, _frac: f32| progress(stage);
-    let (report, _retained, class_names) =
-        analyze_to_report_inner_with_cache(&source, p1, opts, &mut prog_fn, &cache, mode)?;
+    let (report, _retained, class_names) = analyze_to_report_inner_with_cache(
+        &source,
+        p1,
+        opts,
+        &mut prog_fn,
+        &cache,
+        mode,
+        query_frames.as_ref(),
+    )?;
 
     cache.write_report(&report)?;
     if let Err(e) = cache.write_class_names(&class_names) {
@@ -788,6 +813,10 @@ pub fn run_oql_query(
     // doesn't scan the whole heap and return garbage (all-null, one-row-per-object)
     // results for what should be a tiny inline table.
     if let Some(results) = query::run::run_values_only_shortcircuit(&flat_plans) {
+        return Ok(results);
+    }
+    // Warm path: a query index in the disk cache answers without a dump scan.
+    if let Ok(results) = run_oql::run_oql_warm(dump_path, &flat_plans, reachable_only)? {
         return Ok(results);
     }
     let (flat, union_groups) = query::run::expand_union_queries(&flat_plans);
@@ -1084,6 +1113,7 @@ fn analyze_to_report_inner_with_cache(
     progress: &mut dyn FnMut(&str, f32),
     cache: &cache::CacheDir,
     mode: cache::CacheMode,
+    query_tables: Option<&cache::QueryTableFrames>,
 ) -> std::io::Result<(crate::report::Report, Vec<u64>, Vec<String>)> {
     use cache::{ArraysForCache, GraphForCache};
     use std::io;
@@ -1307,6 +1337,7 @@ fn analyze_to_report_inner_with_cache(
         dc_off: dc.dense_parts().0,
         dc_tgt: dc.dense_parts().1,
         n_objects: g.n,
+        query_tables,
     };
     if let Err(e) = cache.write_arrays(&arrays) {
         eprintln!("hprof-cache: failed to write arrays.bin: {e}");

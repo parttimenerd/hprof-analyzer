@@ -47,7 +47,7 @@ const MAGIC: &[u8; 4] = b"HPCA";
 // stayed true and the stale report.json.zst was served as-is. Bump this on
 // any change that could alter the CONTENT of a freshly-built Report, not
 // just on raw array-format changes.
-pub(crate) const VERSION: u16 = 37; // 37: anchor states the held object's own size (owner_static_target_retained), deep chain dropped under the SubList signal, zero-filled constant arrays, sparse arrays not double-counted, sentinel clause only when it matters; 36: oom-thrower is a last straw whenever another warning+ signal explains the heap; triage feedback line; 35: oom-thrower + dominant-primitive-array rules, static-field-anchor names the field target (owner_static_target_class), GC Waste is info below 32 MB; 34: map-entry triage no longer calls a dominated key a value; 33: treeified hash bins (real collisions) in collections + hash-collision-treeified rule; 32: triage fixes (diffuse headline is Info, shutdown-hook count, component imbalance among app loaders, static owner naming, waste dedup); 31: empty-collection heap share + severity, big-drop no-dominant-child wording, deduped thread locals; 30: UTF-16 byte[] Strings decode little-endian (thread names, dup samples); 29: report content fixes (no-overlap roll-ups, per-path multi-hop holders, histogram without 0-instance rows, resource handles, triage consolidation)
+pub(crate) const VERSION: u16 = 38; // 38: arrays.bin may carry the per-object `kind` + `class_ids` query tables (`--cache`); 37: anchor states the held object's own size (owner_static_target_retained), deep chain dropped under the SubList signal, zero-filled constant arrays, sparse arrays not double-counted, sentinel clause only when it matters; 36: oom-thrower is a last straw whenever another warning+ signal explains the heap; triage feedback line; 35: oom-thrower + dominant-primitive-array rules, static-field-anchor names the field target (owner_static_target_class), GC Waste is info below 32 MB; 34: map-entry triage no longer calls a dominated key a value; 33: treeified hash bins (real collisions) in collections + hash-collision-treeified rule; 32: triage fixes (diffuse headline is Info, shutdown-hook count, component imbalance among app loaders, static owner naming, waste dedup); 31: empty-collection heap share + severity, big-drop no-dominant-child wording, deduped thread locals; 30: UTF-16 byte[] Strings decode little-endian (thread names, dup samples); 29: report content fixes (no-overlap roll-ups, per-path multi-hop holders, histogram without 0-instance rows, resource handles, triage consolidation)
 const ENTRY_SIZE: usize = 16 + 8 + 8; // name[16] + offset:u64 + len:u64
 
 // ── CacheMode ────────────────────────────────────────────────────────────────
@@ -72,6 +72,27 @@ pub struct ArraysForCache<'a> {
     pub dc_off: &'a [u32],
     pub dc_tgt: &'a [u32],
     pub n_objects: usize,
+    /// Pre-encoded `kind` / `class_ids` frames ([`encode_query_tables`]) when the
+    /// cache is written query-ready (`--cache`); stored as extra entries of
+    /// `arrays.bin` so `ReplCache::from_disk` can answer OQL without the dump.
+    pub query_tables: Option<&'a QueryTableFrames>,
+}
+
+/// zstd frames of the per-object `kind` (0=instance, 1=object array,
+/// 2=primitive array, 3=class object) and `class_ids` (index into the pass-1
+/// class-address table, or the element type code of a primitive array) arrays.
+pub struct QueryTableFrames {
+    pub kind: Vec<u8>,
+    pub class_ids: Vec<u8>,
+}
+
+/// Compress the query tables once pass 1 has them, so they can be held (small)
+/// until `arrays.bin` is written without keeping the dense arrays alive.
+pub fn encode_query_tables(kind: &[u8], class_ids: &[u32]) -> io::Result<QueryTableFrames> {
+    Ok(QueryTableFrames {
+        kind: zstd::encode_all(kind, 3)?,
+        class_ids: zstd_compress_u32(class_ids)?,
+    })
 }
 
 /// Graph-mode extras (opt-in with --with-graph).
@@ -132,6 +153,14 @@ impl CacheDir {
         let dir = dir.join(dump_hash(dump)?);
         fs::create_dir_all(&dir)?;
         Ok(Self { path: dir })
+    }
+
+    /// Like [`Self::for_dump`] but never creates anything: `None` when the dump
+    /// has no cache directory yet (or it cannot be examined). Read-only users
+    /// (`query`) must not litter the dump's directory or fail on a read-only one.
+    pub fn existing_for_dump(dump: &Path) -> Option<Self> {
+        let dir = Self::cache_root_for(dump).ok()?.join(dump_hash(dump).ok()?);
+        dir.is_dir().then_some(Self { path: dir })
     }
 
     /// True if the cache is valid for `mode` (checks magic of required files).
@@ -264,7 +293,7 @@ impl CacheDir {
             "dc_off",
             "dc_tgt",
         ];
-        let frames: Vec<Vec<u8>> = vec![
+        let mut frames: Vec<Vec<u8>> = vec![
             zstd_compress_u32(a.shallow)?,
             zstd_compress_u32(a.class_idx)?,
             zstd_compress_u32(a.idom)?,
@@ -272,7 +301,90 @@ impl CacheDir {
             zstd_compress_u32(a.dc_off)?,
             zstd_compress_u32(a.dc_tgt)?,
         ];
+        let mut names: Vec<&str> = names.to_vec();
+        if let Some(q) = a.query_tables {
+            names.extend(["kind", "class_ids"]);
+            frames.push(q.kind.clone());
+            frames.push(q.class_ids.clone());
+        }
         write_indexed_file(&self.path.join("arrays.bin"), &names, &frames)
+    }
+
+    /// Add the query tables to an `arrays.bin` that lacks them, keeping every
+    /// existing frame byte-for-byte (the `--cache` back-fill of an older cache).
+    pub fn add_query_tables(&self, q: &QueryTableFrames) -> io::Result<()> {
+        let path = self.path.join("arrays.bin");
+        let Some((mut f, entries)) = read_index(&path)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "arrays.bin missing or from another cache version",
+            ));
+        };
+        let mut names: Vec<String> = Vec::new();
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        for (name, off, len) in entries {
+            let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+            let n = String::from_utf8_lossy(&name[..end]).into_owned();
+            if n == "kind" || n == "class_ids" {
+                continue;
+            }
+            f.seek(SeekFrom::Start(off))?;
+            let mut buf = vec![0u8; len as usize];
+            f.read_exact(&mut buf)?;
+            names.push(n);
+            frames.push(buf);
+        }
+        names.push("kind".into());
+        frames.push(q.kind.clone());
+        names.push("class_ids".into());
+        frames.push(q.class_ids.clone());
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        write_indexed_file(&path, &refs, &frames)
+    }
+
+    /// The query tables `(kind, class_ids)` stored in `arrays.bin`, or `None`
+    /// when the cache was written without `--cache`.
+    pub fn read_query_tables(&self) -> io::Result<Option<(Vec<u8>, Vec<u32>)>> {
+        let path = self.path.join("arrays.bin");
+        let Some((f, len)) = seek_to_entry(&path, "kind")? else {
+            return Ok(None);
+        };
+        let kind = decompress_zstd_frame(f, len)?;
+        let Some(ids) = read_u32_array(&path, "class_ids")? else {
+            return Ok(None);
+        };
+        Ok(Some((kind, ids)))
+    }
+
+    /// True when `arrays.bin` carries the query tables.
+    pub fn has_query_tables(&self) -> bool {
+        seek_to_entry(&self.path.join("arrays.bin"), "class_ids")
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// One-line reason this cache cannot serve queries from disk, or `None`
+    /// when it can. Mirrors the checks of `ReplCache::from_disk`.
+    pub fn query_cache_problem(&self) -> Option<String> {
+        if !self.is_valid(CacheMode::Full) {
+            return Some(
+                "cache invalid or stale (an analysis never finished, or the analyzer's cache \
+                 version changed)"
+                    .into(),
+            );
+        }
+        if !self.has_query_tables() {
+            return Some(
+                "cache lacks the query tables `kind`/`class_ids` (written without --cache); \
+                 run `heap report --cache <dump>`"
+                    .into(),
+            );
+        }
+        if !self.path.join("offsets.bin").exists() {
+            return Some("cache lacks offsets.bin; run `heap load <dump>` again".into());
+        }
+        None
     }
 
     // ── Graph layer ───────────────────────────────────────────────────────────
@@ -393,6 +505,42 @@ impl CacheDir {
     #[cfg(feature = "native")]
     pub fn read_hprof_offsets(&self) -> io::Result<Option<Vec<u64>>> {
         read_delta_u64_array(&self.path.join("offsets.bin"), "offsets")
+    }
+
+    /// Stream `offsets.bin` and return `(dense index, offset)` only for the
+    /// indices `want` accepts, without materialising the whole table (8 bytes per
+    /// object). `None` when the cache has no offsets.
+    #[cfg(feature = "native")]
+    pub fn read_hprof_offsets_filtered(
+        &self,
+        want: &dyn Fn(u32) -> bool,
+    ) -> io::Result<Option<Vec<(u32, u64)>>> {
+        use std::io::Read;
+        let Some((f, len)) = seek_to_entry(&self.path.join("offsets.bin"), "offsets")? else {
+            return Ok(None);
+        };
+        let mut dec = zstd::Decoder::new(io::BufReader::new(f.take(len as u64)))?;
+        let mut buf = vec![0u8; 1 << 20];
+        let mut out = Vec::new();
+        let (mut acc, mut idx, mut carry) = (0i64, 0u32, 0usize);
+        loop {
+            let n = dec.read(&mut buf[carry..])?;
+            if n == 0 {
+                break;
+            }
+            let end = carry + n;
+            let whole = end / 8 * 8;
+            for c in buf[..whole].chunks_exact(8) {
+                acc = acc.wrapping_add(i64::from_le_bytes(c.try_into().expect("chunk of 8")));
+                if want(idx) {
+                    out.push((idx, acc as u64));
+                }
+                idx += 1;
+            }
+            buf.copy_within(whole..end, 0);
+            carry = end - whole;
+        }
+        Ok(Some(out))
     }
 
     /// True when `offsets.bin` is present in the cache directory.
@@ -828,4 +976,70 @@ fn encode_delta_u64_zstd(data: &[u64]) -> io::Result<Vec<u8>> {
         enc.write_all(&buf)?;
     }
     enc.finish()
+}
+
+#[cfg(test)]
+mod query_table_tests {
+    use super::*;
+
+    fn dir() -> (tempfile::TempDir, CacheDir) {
+        let d = tempfile::tempdir().unwrap();
+        let c = CacheDir {
+            path: d.path().to_path_buf(),
+        };
+        (d, c)
+    }
+
+    fn arrays<'a>(q: Option<&'a QueryTableFrames>) -> ArraysForCache<'a> {
+        ArraysForCache {
+            shallow: &[16, 24, 32],
+            class_idx: &[0, 1, 1],
+            idom: &[3, 0, 0, 3],
+            retained: &[72, 24, 32],
+            dc_off: &[0, 1, 1, 1],
+            dc_tgt: &[1],
+            n_objects: 3,
+            query_tables: q,
+        }
+    }
+
+    #[test]
+    fn query_tables_round_trip_through_arrays_bin() {
+        let (_d, c) = dir();
+        let q = encode_query_tables(&[0, 3, 2], &[7, 0, 5]).unwrap();
+        c.write_arrays(&arrays(Some(&q))).unwrap();
+        assert!(c.has_query_tables());
+        let (kind, ids) = c.read_query_tables().unwrap().unwrap();
+        assert_eq!(kind, vec![0, 3, 2]);
+        assert_eq!(ids, vec![7, 0, 5]);
+        // The other arrays are untouched by the extra entries.
+        assert_eq!(c.read_shallow().unwrap().unwrap(), vec![16, 24, 32]);
+        assert_eq!(c.read_retained().unwrap().unwrap(), vec![72, 24, 32]);
+    }
+
+    #[test]
+    fn a_cache_without_the_tables_says_so_and_can_be_backfilled() {
+        let (_d, c) = dir();
+        c.write_arrays(&arrays(None)).unwrap();
+        assert!(!c.has_query_tables());
+        assert_eq!(c.read_query_tables().unwrap(), None);
+        let q = encode_query_tables(&[1, 1, 0], &[2, 2, 9]).unwrap();
+        c.add_query_tables(&q).unwrap();
+        assert!(c.has_query_tables());
+        assert_eq!(c.read_query_tables().unwrap().unwrap().1, vec![2, 2, 9]);
+        // Every pre-existing frame survived the rewrite byte-for-byte.
+        assert_eq!(c.read_shallow().unwrap().unwrap(), vec![16, 24, 32]);
+        assert_eq!(c.read_idom().unwrap().unwrap(), vec![3, 0, 0, 3]);
+        assert_eq!(c.read_retained().unwrap().unwrap(), vec![72, 24, 32]);
+        // Adding again replaces rather than duplicates.
+        let q2 = encode_query_tables(&[0, 0, 0], &[1, 1, 1]).unwrap();
+        c.add_query_tables(&q2).unwrap();
+        assert_eq!(c.read_query_tables().unwrap().unwrap().1, vec![1, 1, 1]);
+    }
+
+    #[test]
+    fn the_cache_version_is_the_one_that_added_the_tables() {
+        // A bump invalidates caches written before `kind`/`class_ids` existed.
+        assert!(VERSION >= 34);
+    }
 }

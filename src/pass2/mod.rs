@@ -30,6 +30,7 @@ pub mod framework_scan;
 pub(crate) mod meta;
 mod model;
 mod scan;
+pub(crate) mod seekread;
 pub(crate) mod sizing;
 mod strings;
 mod treeified;
@@ -573,8 +574,9 @@ impl Pass2 {
                 }
             }
         }
-        let mut scan_driver =
-            crate::query::run::ScanDriver::new(scan_execs).with_src_capture(opts.reachable_only);
+        let mut scan_driver = crate::query::run::ScanDriver::new(scan_execs)
+            .with_src_capture(opts.reachable_only)
+            .with_group_log(opts.reachable_only);
         // Computed once: does any armed query target an array class? Gates the
         // per-array name construction in the 2a scan so instance-only query sets
         // pay zero extra allocation on the array path.
@@ -791,8 +793,19 @@ impl Pass2 {
         // consumes the driver. `None` on a non-RefWalk run — the late window
         // then keeps its empty slices (byte/RSS-identical to before). `n` is the
         // dense object count, so `fwd_off` has the standard `n+1` length.
+        // Read the truncation flag BEFORE taking the edge table: `take_refwalk_csr`
+        // swaps in a fresh, empty (never-truncated) table, so reading it afterwards
+        // always said "complete" and an exceeded cap went unreported.
+        // Scoped edge capture: one extra dump read per hop level beyond the first.
+        let seek_ctx = if scan_driver.is_empty() {
+            None
+        } else {
+            seekread::SeekCtx::open(source, id_size)
+        };
+        scan_driver.extend_scoped_refwalk(&open, id_size, seek_ctx.as_ref())?;
+        let refwalk_was_truncated = scan_driver.refwalk_truncated();
         let refwalk_csr = scan_driver.take_refwalk_csr(n).map(|(off, tgt, fid)| {
-            let truncated = scan_driver.refwalk_truncated();
+            let truncated = refwalk_was_truncated;
             let field_names = scan_driver.take_refwalk_field_names().unwrap_or_default();
             let tails = scan_driver.take_refwalk_tails().unwrap_or_default();
             crate::query::refwalk::RefWalkCsr {
@@ -812,9 +825,11 @@ impl Pass2 {
         // the capture with an empty one; reading after would always yield false).
         let string_values_truncated = scan_driver.string_capture_truncated();
         let mut string_values_truncated = string_values_truncated;
-        let string_values: std::collections::HashMap<u32, String> = if let Some(mut capture) =
+        let mut string_values_armed = false;
+        let mut string_values: std::collections::HashMap<u32, String> = if let Some(mut capture) =
             scan_driver.take_string_capture()
         {
+            string_values_armed = true;
             // The scan-time capture stops at STRING_VALUES_CAP Strings, in
             // heap order: on a real dump the queried objects' own fields are
             // usually past it and read as null. Re-capture exactly the
@@ -829,10 +844,113 @@ impl Pass2 {
                 )?;
                 string_values_truncated = false;
             }
-            capture.decode_all(&open, id_size)?
+            // Decode only the Strings the late stage reads: walk targets (and
+            // the char[]/byte[] of a `toString(x.value)` path) plus the query's
+            // own carried seeds. Every other captured String stays undecoded.
+            let seeds = scan_driver.string_seed_indices();
+            let mut want = crate::query::run::Bitset::default();
+            let mut want_arr: std::collections::HashSet<u64> = std::collections::HashSet::new();
+            if let Some(seeds) = seeds.as_ref() {
+                for &i in seeds {
+                    want.set(i);
+                }
+                if let Some(csr) = refwalk_csr.as_ref() {
+                    for &t in &csr.fwd_tgt {
+                        want.set(t);
+                        let ti = t as usize;
+                        if ti < n && p1.kind[ti] == 2 {
+                            want_arr.insert(p1.id_map.addr_at(ti));
+                        }
+                    }
+                }
+            }
+            let decode_all = seeds.is_none() || std::env::var_os("HPROF_DECODE_ALL").is_some();
+            capture.decode_filtered(
+                &open,
+                id_size,
+                |d, a| decode_all || want.get(d) || (!want_arr.is_empty() && want_arr.contains(&a)),
+                |a| {
+                    crate::query::execute::ClassResolver::index_of_addr(&query_resolver, a)
+                        .map(|i| i as u32)
+                },
+                seek_ctx.as_ref(),
+            )?
         } else {
             std::collections::HashMap::new()
         };
+
+        // `toString(path)` landing on a `byte[]` / `char[]` that no captured String
+        // owns (e.g. `toString(o.data)`) used to print `byte[] @ 0x...`. Read those
+        // arrays' contents in one more targeted pass over the array records and
+        // decode them (UTF-8 for byte[], UTF-16 for char[]), keyed by the array's
+        // dense index like the String-owned arrays above.
+        if string_values_armed && let Some(csr) = refwalk_csr.as_ref() {
+            const MAX_ARRAY_TEXT: usize = 8192;
+            let mut kind_of: std::collections::HashMap<u64, (u32, u8)> =
+                std::collections::HashMap::new();
+            let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            for &t in &csr.fwd_tgt {
+                let ti = t as usize;
+                if ti >= n || p1.kind[ti] != 2 {
+                    continue; // not a primitive array
+                }
+                let tc = p1.class_ids[ti] as u8;
+                if (tc != 5 && tc != 8) || string_values.contains_key(&t) || !seen.insert(t) {
+                    continue; // not char[]/byte[], or already decoded as a String's array
+                }
+                kind_of.insert(p1.id_map.addr_at(ti), (t, tc));
+            }
+            if !kind_of.is_empty() {
+                let wanted: std::collections::HashSet<u64> = kind_of.keys().copied().collect();
+                let mut decoded: Vec<(u32, String)> = Vec::new();
+                let mut on_array = |addr: u64, bytes: &[u8]| {
+                    let Some(&(dense, tc)) = kind_of.get(&addr) else {
+                        return;
+                    };
+                    let mut text = if tc == 8 {
+                        String::from_utf8_lossy(bytes).into_owned()
+                    } else {
+                        decode_java_string(bytes, CODER_CHAR_ARRAY)
+                    };
+                    if text.len() > MAX_ARRAY_TEXT {
+                        let mut cut = MAX_ARRAY_TEXT;
+                        while !text.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        text.truncate(cut);
+                        text.push('\u{2026}');
+                    }
+                    decoded.push((dense, text));
+                };
+                let mut got: std::collections::HashSet<u64> = std::collections::HashSet::new();
+                if let Some(sk) = seek_ctx
+                    .as_ref()
+                    .filter(|_| kind_of.len() <= seekread::SEEK_MAX_OBJECTS)
+                {
+                    let mut bits = crate::query::run::Bitset::default();
+                    for &(dense, _) in kind_of.values() {
+                        bits.set(dense);
+                    }
+                    if let Some(offs) = sk.offsets_of(&|i| bits.get(i)) {
+                        let _ = sk.prim_arrays(&offs, |_, addr, bytes| {
+                            if got.insert(addr) {
+                                on_array(addr, bytes);
+                            }
+                        });
+                    }
+                }
+                if got.len() < wanted.len() {
+                    let missing: std::collections::HashSet<u64> =
+                        wanted.difference(&got).copied().collect();
+                    crate::pass2::scan_prim_arrays(&open, id_size, &missing, |addr, bytes| {
+                        on_array(addr, bytes)
+                    })?;
+                }
+                for (dense, text) in decoded {
+                    string_values.entry(dense).or_insert(text);
+                }
+            }
+        }
 
         let mut query_state = scan_driver.finish_state();
         for outcome in scan_outcomes {

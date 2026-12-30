@@ -17,7 +17,7 @@ const DOMINATOR_DEPTH_CAP: u32 = 100_000;
 /// A shared empty tail-scalar table, used as the default `refwalk_tails` borrow
 /// when no RefWalk query ran (the common case). `LazyLock` derefs to a `'static`
 /// `&HashMap`, so it can back any `LateCtx` lifetime.
-pub static EMPTY_REFWALK_TAILS: std::sync::LazyLock<std::collections::HashMap<u32, QueryValue>> =
+pub static EMPTY_REFWALK_TAILS: std::sync::LazyLock<std::collections::HashMap<u64, QueryValue>> =
     std::sync::LazyLock::new(std::collections::HashMap::new);
 
 /// A shared empty string-values table, used as the default `string_values` borrow
@@ -36,6 +36,10 @@ pub static EMPTY_GC_ROOT_TAGS: std::sync::LazyLock<std::collections::HashMap<u32
 /// When OFFSET is set, the stage must collect `limit + offset` rows so
 /// `collapse_union_results` can drain the first `offset` then re-apply LIMIT.
 fn stage_limit(q: &Query) -> Option<u64> {
+    // With JOINs the LIMIT/OFFSET apply to the joined rows (collapse step).
+    if !q.joins.is_empty() || q.distinct {
+        return None;
+    }
     match (q.limit, q.offset) {
         (Some(lim), Some(off)) => Some(lim.saturating_add(off)),
         (Some(lim), None) => Some(lim),
@@ -125,7 +129,7 @@ pub struct LateCtx<'a> {
     /// index. Populated (query-gated) only when a RefWalk query with a primitive
     /// field tail ran; empty otherwise. The late window joins the walked-to dense
     /// index against this to project the real tail value (option (b)).
-    pub refwalk_tails: &'a std::collections::HashMap<u32, QueryValue>,
+    pub refwalk_tails: &'a std::collections::HashMap<u64, QueryValue>,
     /// True when RefWalk edge or tail capture overflowed its cap during the scan,
     /// so the per-field CSR is incomplete and RefPath results may be partial.
     /// OR'd into each RefPath result's `truncated` flag.
@@ -203,8 +207,9 @@ impl LateCtx<'_> {
 
     /// The scan-captured tail scalar for a resolved-target dense index, if one
     /// was captured (primitive tail). `None` for object-ref tails or dead ends.
-    pub fn refwalk_tail(&self, dense: u32) -> Option<&QueryValue> {
-        self.refwalk_tails.get(&dense)
+    pub fn refwalk_tail(&self, dense: u32, kind: u32) -> Option<&QueryValue> {
+        self.refwalk_tails
+            .get(&crate::query::refwalk::tail_key(dense, kind))
     }
 
     /// The decoded toString(s) text for a String instance at `dense`. `None`
@@ -418,8 +423,15 @@ pub fn bounded_path(
 pub fn resume(state: QueryExecState, queries: &[Query], ctx: &LateCtx) -> Vec<QueryResult> {
     let (finished, pending) = state.into_parts();
     let mut slotted: Vec<(usize, QueryResult)> = finished;
+    // Results already finalized at scan time were produced from the same edge
+    // table; if its cap was hit they must carry the truncation disclosure too.
+    for (slot, r) in slotted.iter_mut() {
+        if let Some(q) = queries.get(*slot) {
+            flag_refwalk_truncation(r, q, ctx);
+        }
+    }
     for entry in pending {
-        let r = run_entry(&entry, &queries[entry.slot], ctx);
+        let r = run_entry_flagged(&entry, &queries[entry.slot], ctx);
         slotted.push((entry.slot, r));
     }
     slotted.sort_by_key(|(slot, _)| *slot);
@@ -507,7 +519,200 @@ pub fn resume_without_late_ctx(state: QueryExecState) -> Vec<QueryResult> {
 /// Run a single cross-phase entry against the given late context.
 /// Exposed `pub(crate)` for the query-only hybrid resume path.
 pub(crate) fn run_entry_pub(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResult {
-    run_entry(entry, q, ctx)
+    run_entry_flagged(entry, q, ctx)
+}
+
+/// ORDER BY for late rows (`rows[i]` came from dense object `idxs[i]`). A key that
+/// is an output column sorts by that column; any other key (`ORDER BY l.value`
+/// while only decoded text is selected) used to be dropped, leaving the rows
+/// unsorted. Its value is read from what the scan captured for the object
+/// (plain fields) or evaluated in the late window (paths, decoded text).
+fn sort_late_rows(
+    q: &Query,
+    columns: &[QueryColumn],
+    rows: &mut Vec<Vec<QueryValue>>,
+    idxs: &[u32],
+    carry: &crate::query::carry::Carry,
+    ctx: &LateCtx,
+    like_regexes: &std::collections::HashMap<String, regex::Regex>,
+) {
+    let Some(ob) = &q.order_by else { return };
+    if rows.len() != idxs.len() {
+        // Defensive: rows and indices must be parallel; fall back to column keys.
+        let resolved = crate::query::execute::resolve_order_by_keys(q, columns, ob);
+        crate::query::execute::sort_rows_by_columns(rows, &resolved);
+        return;
+    }
+    enum Key {
+        Col(usize),
+        Hidden(Vec<QueryValue>),
+    }
+    let mut keys: Vec<(Key, crate::query::ast::SortDir)> = Vec::new();
+    for (ki, (expr, dir)) in ob.keys.iter().enumerate() {
+        if let Some(ci) = crate::query::execute::order_by_column_index(q, columns, expr) {
+            keys.push((Key::Col(ci), *dir));
+            continue;
+        }
+        let col = q.select.len() + ki;
+        let vals: Vec<QueryValue> = idxs
+            .iter()
+            .map(|&i| match carry.scan_value(i, col) {
+                Some(v) => v.clone(),
+                None => {
+                    let ret = ctx.retained.get(i as usize).copied().unwrap_or(0);
+                    eval_late_expr_multi(expr, i, ret, ctx, like_regexes)
+                }
+            })
+            .collect();
+        keys.push((Key::Hidden(vals), *dir));
+    }
+    if keys.is_empty() {
+        return;
+    }
+    let mut perm: Vec<usize> = (0..rows.len()).collect();
+    perm.sort_by(|&a, &b| {
+        for (k, dir) in &keys {
+            let (av, bv) = match k {
+                Key::Col(c) => (
+                    rows[a].get(*c).unwrap_or(&QueryValue::Null),
+                    rows[b].get(*c).unwrap_or(&QueryValue::Null),
+                ),
+                Key::Hidden(v) => (&v[a], &v[b]),
+            };
+            let ord = crate::query::execute::total_cmp_query_value(av, bv);
+            let ord = match dir {
+                crate::query::ast::SortDir::Asc => ord,
+                crate::query::ast::SortDir::Desc => ord.reverse(),
+            };
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+    let mut taken: Vec<Option<Vec<QueryValue>>> = rows.drain(..).map(Some).collect();
+    *rows = perm
+        .into_iter()
+        .map(|i| taken[i].take().unwrap_or_default())
+        .collect();
+}
+
+/// Append one hidden `__join:<expr>` column per JOIN to late rows: the join
+/// key of the FROM side (often `toString(x.f)` or a plain field) is not part
+/// of the SELECT list, so the join step could not otherwise see it.
+#[allow(clippy::too_many_arguments)]
+fn append_join_keys(
+    q: &Query,
+    entry: &CrossPhaseEntry,
+    columns: &mut Vec<QueryColumn>,
+    rows: &mut [Vec<QueryValue>],
+    idxs: &[u32],
+    carry: &crate::query::carry::Carry,
+    ctx: &LateCtx,
+    like: &std::collections::HashMap<String, regex::Regex>,
+) {
+    if entry.plan.join_plans.is_empty() || rows.len() != idxs.len() {
+        return;
+    }
+    let slots = crate::query::plan::late_slots(q);
+    for e in crate::query::run::join_lhs_exprs(&entry.plan.join_plans) {
+        columns.push(QueryColumn {
+            name: crate::query::run::join_key_column(e),
+        });
+        let ne = crate::query::plan::norm_window_expr(q, e);
+        for (row, &i) in rows.iter_mut().zip(idxs) {
+            let ret = ctx.retained.get(i as usize).copied().unwrap_or(0);
+            row.push(late_val(&ne, i, ret, carry, &slots, ctx, like));
+        }
+    }
+}
+
+/// Window functions over carried objects. Window keys (`PARTITION BY` /
+/// `ORDER BY` / the LAG/LEAD argument) are often not output columns
+/// (`ORDER BY toString(n.label)`), so each key is materialized per row as a
+/// hidden trailing column — copied from the output column that already holds
+/// it, else evaluated for the object — and the standard window pass runs on
+/// the widened rows. Window values do not depend on the final row order, so
+/// this runs before the outer ORDER BY (which may sort by a window column).
+#[allow(clippy::too_many_arguments)]
+fn apply_windows_late(
+    q: &Query,
+    columns: &[QueryColumn],
+    rows: &mut [Vec<QueryValue>],
+    idxs: &[u32],
+    carry: &crate::query::carry::Carry,
+    ctx: &LateCtx,
+    like: &std::collections::HashMap<String, regex::Regex>,
+) {
+    use crate::query::ast::SelectItem as SI;
+    if !q.select.iter().any(|it| matches!(it, SI::Window { .. })) {
+        return;
+    }
+    if rows.len() != idxs.len() {
+        apply_windows_after_sort(q, columns, rows);
+        return;
+    }
+    let slots = crate::query::plan::late_slots(q);
+    let mut wq = q.clone();
+    let mut cols: Vec<QueryColumn> = columns.to_vec();
+    let mut hidden: Vec<Vec<QueryValue>> = Vec::new();
+    let mut materialize = |e: &Expr, rows: &[Vec<QueryValue>]| -> Expr {
+        let e = &crate::query::plan::norm_window_expr(q, e);
+        let name = format!("__wk{}", hidden.len());
+        let vals: Vec<QueryValue> =
+            match crate::query::execute::order_by_column_index(q, columns, e) {
+                Some(ci) => rows
+                    .iter()
+                    .map(|r| r.get(ci).cloned().unwrap_or(QueryValue::Null))
+                    .collect(),
+                None => idxs
+                    .iter()
+                    .map(|&i| {
+                        let ret = ctx.retained.get(i as usize).copied().unwrap_or(0);
+                        late_val(e, i, ret, carry, &slots, ctx, like)
+                    })
+                    .collect(),
+            };
+        hidden.push(vals);
+        cols.push(QueryColumn { name: name.clone() });
+        Expr::Attr(Attr::Field(name))
+    };
+    for it in wq.select.iter_mut() {
+        if let SI::Window { arg, over, .. } = it {
+            if let Some(a) = arg {
+                **a = materialize(a, rows);
+            }
+            for e in over.partition_by.iter_mut() {
+                *e = materialize(e, rows);
+            }
+            for (e, _) in over.order_by.iter_mut() {
+                *e = materialize(e, rows);
+            }
+        }
+    }
+    let width = columns.len();
+    let mut wide: Vec<Vec<QueryValue>> = rows
+        .iter()
+        .enumerate()
+        .map(|(ri, r)| {
+            let mut w = r.clone();
+            w.truncate(width);
+            for h in &hidden {
+                w.push(h[ri].clone());
+            }
+            w
+        })
+        .collect();
+    crate::query::execute::apply_window_functions(&mut wide, &cols, &wq, 0, &[]);
+    for (r, w) in rows.iter_mut().zip(wide) {
+        for (ci, it) in q.select.iter().enumerate() {
+            if matches!(it, SI::Window { .. }) {
+                if let Some(v) = w.get(ci) {
+                    r[ci] = v.clone();
+                }
+            }
+        }
+    }
 }
 
 /// B7: window-function columns (`ROW_NUMBER()`/`RANK()`/`DENSE_RANK() OVER …`)
@@ -524,6 +729,41 @@ fn apply_windows_after_sort(q: &Query, columns: &[QueryColumn], rows: &mut [Vec<
         .any(|it| matches!(it, crate::query::ast::SelectItem::Window { .. }))
     {
         crate::query::execute::apply_window_functions(rows, columns, q, 0, &[]);
+    }
+}
+
+/// True when any SELECT item or the WHERE clause walks a reference path.
+fn query_walks_refpath(q: &Query) -> bool {
+    let attr_walks = |a: &Attr| matches!(a, Attr::RefPath { .. });
+    q.select.iter().any(|it| match it {
+        SelectItem::Attr(a) => attr_walks(a),
+        SelectItem::Aggregate { arg, .. } => matches!(&**arg, SelectItem::Attr(a) if attr_walks(a)),
+        SelectItem::Expr(e) => expr_has_attr(e, &attr_walks),
+        _ => false,
+    }) || q
+        .where_
+        .as_ref()
+        .is_some_and(crate::query::plan::pred_uses_refpath)
+}
+
+/// `run_entry` plus the truncation disclosure: when the reference-path edge table
+/// hit its cap (`--refwalk-edge-cap`), every path read through it may be `null`
+/// for objects past the cap, so the result must say so rather than look complete.
+fn run_entry_flagged(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResult {
+    let mut r = run_entry(entry, q, ctx);
+    flag_refwalk_truncation(&mut r, q, ctx);
+    r
+}
+
+fn flag_refwalk_truncation(r: &mut QueryResult, q: &Query, ctx: &LateCtx) {
+    if r.error.is_none() && ctx.refwalk_truncated && query_walks_refpath(q) {
+        r.truncated = true;
+        r.note.get_or_insert_with(|| {
+            "reference-path edge capture hit its cap (--refwalk-edge-cap / \
+             HPROF_REFWALK_EDGE_CAP): paths through objects past the cap read \
+             null and rows may be missing. Raise or remove the cap."
+                .to_string()
+        });
     }
 }
 
@@ -594,7 +834,16 @@ fn run_entry(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResult {
             // RefPath resolution happens inside join_retained_group_by (via
             // eval_late_gb_key), not here. Fall through to join_retained instead.
             StageOp::RefWalkResolve { .. } => {
-                if entry.plan.kind != crate::query::plan::StageKind::GroupBy {
+                // `refpath_rows` projects 1:1 and has no aggregation, so an ungrouped
+                // aggregate over a path (`SUM(x.a.b)`, `MAX(x.a.@retainedHeapSize)`)
+                // used to come out as one `null` row per object. Those queries fall
+                // through to `join_retained`, whose aggregate path evaluates the path
+                // through `eval_late_expr_multi`.
+                let aggregates = q
+                    .select
+                    .iter()
+                    .any(|it| matches!(it, SelectItem::Aggregate { .. }));
+                if entry.plan.kind != crate::query::plan::StageKind::GroupBy && !aggregates {
                     return refpath_rows(entry, q, ctx);
                 }
                 // GroupBy: let the op loop continue; join_retained will dispatch to
@@ -839,6 +1088,13 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
                     .scan_value(s, col)
                     .cloned()
                     .unwrap_or(QueryValue::Null),
+                // Arithmetic over plain fields (`n.count * 2`): evaluated at scan
+                // time too, where the instance blob is available.
+                SelectItem::Expr(_) if entry.carry.scan_value(s, col).is_some() => entry
+                    .carry
+                    .scan_value(s, col)
+                    .cloned()
+                    .unwrap_or(QueryValue::Null),
                 SelectItem::Attr(Attr::RefPath { hops, tail, .. }) => {
                     let resolved = walk_refpath(&[s], hops, ctx);
                     match resolved.first() {
@@ -970,13 +1226,35 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
     }
 
     let mut truncated = entry.carry.truncated() || ctx.refwalk_truncated;
-    if let Some(ob) = &q.order_by {
-        let resolved = crate::query::execute::resolve_order_by_keys(q, &columns, ob);
-        if !resolved.is_empty() {
-            crate::query::execute::sort_rows_by_columns(&mut rows, &resolved);
-        }
-    }
-    apply_windows_after_sort(q, &columns, &mut rows);
+    let mut columns = columns;
+    append_join_keys(
+        q,
+        entry,
+        &mut columns,
+        &mut rows,
+        &kept,
+        &entry.carry,
+        ctx,
+        &like_regexes,
+    );
+    apply_windows_late(
+        q,
+        &columns,
+        &mut rows,
+        &kept,
+        &entry.carry,
+        ctx,
+        &like_regexes,
+    );
+    sort_late_rows(
+        q,
+        &columns,
+        &mut rows,
+        &kept,
+        &entry.carry,
+        ctx,
+        &like_regexes,
+    );
     if let Some(limit) = stage_limit(q) {
         if rows.len() as u64 > limit {
             rows.truncate(limit as usize);
@@ -1013,6 +1291,25 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
     // never match, which is the correct "no compiled regex → no match" semantics.
     let like_regexes = crate::query::execute::compile_like_regexes(q).unwrap_or_default();
 
+    // Aggregates / GROUP BY next to decoded text run on the general late
+    // aggregator: it evaluates every argument, FILTER and key per object
+    // (plain fields from the scan-captured slots, toString from the string
+    // table) and applies HAVING / ORDER BY / windows / LIMIT.
+    if q.select
+        .iter()
+        .any(|it| matches!(it, SelectItem::Aggregate { .. }))
+    {
+        let mut r = if q.group_by.is_empty() {
+            join_retained(entry, q, ctx)
+        } else {
+            join_retained_group_by(entry, q, ctx)
+        };
+        if ctx.string_values_truncated {
+            r.truncated = true;
+        }
+        return r;
+    }
+
     let seeds: Vec<u32> = entry.carry.indices();
 
     // Apply all deferred WHERE predicates in the late window. The scan skipped
@@ -1040,142 +1337,6 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
 
     let columns: Vec<QueryColumn> = crate::query::execute::query_columns(q);
 
-    // Aggregate over the toString-filtered set.
-    if q.select
-        .iter()
-        .any(|it| matches!(it, SelectItem::Aggregate { .. }))
-    {
-        let truncated = entry.carry.truncated() || ctx.string_values_truncated;
-
-        // GROUP BY path: group by the toString(s) key, one row per distinct value.
-        if !q.group_by.is_empty() {
-            // Key: string value (None → Null group).
-            // Value: (representative dense index, accs).
-            let mut group_map: std::collections::HashMap<
-                Option<String>,
-                (u32, Vec<crate::query::execute::AggAcc>),
-            > = std::collections::HashMap::new();
-            for &idx in &kept {
-                let key_opt: Option<String> = ctx.string_value(idx).map(|s| s.to_string());
-                let entry_ref = group_map.entry(key_opt).or_insert_with(|| {
-                    let init: Vec<crate::query::execute::AggAcc> = q
-                        .select
-                        .iter()
-                        .map(crate::query::execute::init_agg_acc)
-                        .collect();
-                    (idx, init)
-                });
-                for (acc, item) in entry_ref.1.iter_mut().zip(q.select.iter()) {
-                    if let SelectItem::Aggregate { arg, .. } = item {
-                        let v = project_string_row_item(arg, idx, ctx, &like_regexes);
-                        crate::query::execute::fold_agg_acc(acc, v);
-                    }
-                }
-            }
-            let mut out_rows: Vec<Vec<QueryValue>> = group_map
-                .into_values()
-                .map(|(rep_idx, accs)| {
-                    let finalized: Vec<QueryValue> = accs
-                        .into_iter()
-                        .map(crate::query::execute::finalize_agg_acc)
-                        .collect();
-                    // Build one output row: aggregates from finalized accs; non-aggregates
-                    // (GROUP BY key projections) resolved from the representative object.
-                    // Using project_string_row_item ensures @classOf, @objectId, etc.
-                    // project correctly rather than always returning the string value.
-                    q.select
-                        .iter()
-                        .enumerate()
-                        .map(|(i, item)| match item {
-                            SelectItem::Aggregate { .. } => {
-                                finalized.get(i).cloned().unwrap_or(QueryValue::Null)
-                            }
-                            _ => project_string_row_item(item, rep_idx, ctx, &like_regexes),
-                        })
-                        .collect()
-                })
-                .collect();
-            // Apply HAVING filter post-aggregation.
-            if !entry.plan.having_terms.is_empty() {
-                out_rows.retain(|row| {
-                    entry.plan.having_terms.iter().all(|term| {
-                        crate::query::execute::eval_having_term(
-                            &term.pred,
-                            row,
-                            &[],
-                            q,
-                            &columns,
-                            &like_regexes,
-                        )
-                    })
-                });
-            }
-            if let Some(ob) = &q.order_by {
-                let resolved = crate::query::execute::resolve_order_by_keys(q, &columns, ob);
-                if !resolved.is_empty() {
-                    crate::query::execute::sort_rows_by_columns(&mut out_rows, &resolved);
-                }
-            }
-            apply_windows_after_sort(q, &columns, &mut out_rows);
-            let mut truncated = truncated;
-            if let Some(limit) = stage_limit(q) {
-                if out_rows.len() as u64 > limit {
-                    out_rows.truncate(limit as usize);
-                    if limit > 0 {
-                        truncated = true;
-                    }
-                }
-            }
-            return QueryResult {
-                name: entry.name.clone(),
-                oql: String::new(),
-                columns,
-                row_count: out_rows.len() as u64,
-                rows: out_rows,
-                truncated,
-                error: None,
-                note: None,
-                viz: None,
-                elapsed_ms: None,
-            };
-        }
-
-        // No GROUP BY: fold entire filtered set into one aggregate row.
-        // COUNT(*) and COUNT(toString(s)) are the only supported aggregates here
-        // (plan.rs gates everything else). Per-object arg value projected via
-        // `project_string_row_item` (COUNT(*) ignores it; COUNT(toString(s)) sees
-        // the decoded string).
-        let mut accs: Vec<crate::query::execute::AggAcc> = q
-            .select
-            .iter()
-            .map(crate::query::execute::init_agg_acc)
-            .collect();
-        for &idx in &kept {
-            for (acc, item) in accs.iter_mut().zip(q.select.iter()) {
-                if let SelectItem::Aggregate { arg, .. } = item {
-                    let v = project_string_row_item(arg, idx, ctx, &like_regexes);
-                    crate::query::execute::fold_agg_acc(acc, v);
-                }
-            }
-        }
-        let row: Vec<QueryValue> = accs
-            .into_iter()
-            .map(crate::query::execute::finalize_agg_acc)
-            .collect();
-        return QueryResult {
-            name: entry.name.clone(),
-            oql: String::new(),
-            columns,
-            row_count: 1,
-            rows: vec![row],
-            truncated,
-            error: None,
-            note: None,
-            viz: None,
-            elapsed_ms: None,
-        };
-    }
-
     let out_rows: Vec<Vec<QueryValue>> = kept
         .iter()
         .map(|&idx| {
@@ -1183,7 +1344,7 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
                 .iter()
                 .enumerate()
                 .map(|(col, it)| match (it, entry.carry.scan_value(idx, col)) {
-                    (SelectItem::Attr(Attr::Field(_)), Some(v)) => v.clone(),
+                    (SelectItem::Attr(Attr::Field(_)) | SelectItem::Expr(_), Some(v)) => v.clone(),
                     _ => project_string_row_item(it, idx, ctx, &like_regexes),
                 })
                 .collect()
@@ -1193,13 +1354,35 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
     let mut truncated = entry.carry.truncated() || ctx.string_values_truncated;
     let mut out_rows = out_rows;
 
-    if let Some(ob) = &q.order_by {
-        let resolved = crate::query::execute::resolve_order_by_keys(q, &columns, ob);
-        if !resolved.is_empty() {
-            crate::query::execute::sort_rows_by_columns(&mut out_rows, &resolved);
-        }
-    }
-    apply_windows_after_sort(q, &columns, &mut out_rows);
+    let mut columns = columns;
+    append_join_keys(
+        q,
+        entry,
+        &mut columns,
+        &mut out_rows,
+        &kept,
+        &entry.carry,
+        ctx,
+        &like_regexes,
+    );
+    apply_windows_late(
+        q,
+        &columns,
+        &mut out_rows,
+        &kept,
+        &entry.carry,
+        ctx,
+        &like_regexes,
+    );
+    sort_late_rows(
+        q,
+        &columns,
+        &mut out_rows,
+        &kept,
+        &entry.carry,
+        ctx,
+        &like_regexes,
+    );
 
     if let Some(limit) = stage_limit(q) {
         if out_rows.len() as u64 > limit {
@@ -1792,16 +1975,46 @@ fn eval_late_pred_impl(
     like_regexes: &std::collections::HashMap<String, regex::Regex>,
     carry: bool,
 ) -> bool {
+    eval_late_pred_tri(p, idx, ret, ctx, like_regexes, carry) == Some(true)
+}
+
+/// Three-valued (SQL) evaluation: a comparison with a NULL operand is UNKNOWN
+/// (`None`), and `NOT UNKNOWN` stays UNKNOWN, so `NOT (path = x)` does not keep
+/// rows whose path is null. A WHERE keeps a row only when the result is TRUE.
+fn eval_late_pred_tri(
+    p: &Predicate,
+    idx: u32,
+    ret: u64,
+    ctx: &LateCtx,
+    like_regexes: &std::collections::HashMap<String, regex::Regex>,
+    carry: bool,
+) -> Option<bool> {
     match p {
         Predicate::And(a, b) => {
-            eval_late_pred_impl(a, idx, ret, ctx, like_regexes, carry)
-                && eval_late_pred_impl(b, idx, ret, ctx, like_regexes, carry)
+            let l = eval_late_pred_tri(a, idx, ret, ctx, like_regexes, carry);
+            if l == Some(false) {
+                return Some(false);
+            }
+            let r = eval_late_pred_tri(b, idx, ret, ctx, like_regexes, carry);
+            match (l, r) {
+                (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            }
         }
         Predicate::Or(a, b) => {
-            eval_late_pred_impl(a, idx, ret, ctx, like_regexes, carry)
-                || eval_late_pred_impl(b, idx, ret, ctx, like_regexes, carry)
+            let l = eval_late_pred_tri(a, idx, ret, ctx, like_regexes, carry);
+            if l == Some(true) {
+                return Some(true);
+            }
+            let r = eval_late_pred_tri(b, idx, ret, ctx, like_regexes, carry);
+            match (l, r) {
+                (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            }
         }
-        Predicate::Not(a) => !eval_late_pred_impl(a, idx, ret, ctx, like_regexes, carry),
+        Predicate::Not(a) => eval_late_pred_tri(a, idx, ret, ctx, like_regexes, carry).map(|v| !v),
         Predicate::Compare { lhs, op, rhs } => {
             // In carry mode, `@length` comparisons were already applied at scan
             // time. The late phase has no array offsets for carry paths, so
@@ -1812,7 +2025,7 @@ fn eval_late_pred_impl(
                 && (crate::query::plan::expr_uses_length(lhs)
                     || crate::query::plan::expr_uses_length(rhs))
             {
-                return true;
+                return Some(true);
             }
             // A comparison on plain instance fields (`h.route IS NOT NULL`,
             // `s.coder = 1`) was already applied at scan time, where the field
@@ -1826,20 +2039,24 @@ fn eval_late_pred_impl(
                     )
                 })
             {
-                return true;
+                return Some(true);
             }
             let lv = eval_late_expr_multi(lhs, idx, ret, ctx, like_regexes);
             let rv = eval_late_expr_multi(rhs, idx, ret, ctx, like_regexes);
-            cmp_late_qv(&lv, *op, &rv, like_regexes)
+            let null_check = matches!(op, CompareOp::IsNull | CompareOp::IsNotNull);
+            if !null_check && (lv == QueryValue::Null || rv == QueryValue::Null) {
+                return None;
+            }
+            Some(cmp_late_qv(&lv, *op, &rv, like_regexes))
         }
         // InstanceOf: honor Java semantics (class and superclasses) using the
         // late context's class table + superclass chain.
-        Predicate::InstanceOf(cname) => ctx.is_instance_of_dense(idx, cname),
+        Predicate::InstanceOf(cname) => Some(ctx.is_instance_of_dense(idx, cname)),
         // S-08: InSubquery/Exists cannot be evaluated in the late phase (no
         // subquery re-execution). Separate from `_ => true` for clarity — these
         // are intentional pass-throughs, not missing cases.
-        Predicate::InSubquery { .. } | Predicate::Exists { .. } => true,
-        Predicate::Bool(b) => *b,
+        Predicate::InSubquery { .. } | Predicate::Exists { .. } => Some(true),
+        Predicate::Bool(b) => Some(*b),
     }
 }
 
@@ -2431,12 +2648,27 @@ fn project_tail(
         // `@objectAddress` tail (e.g. `e.getKey()` → `RefPath{tail:ObjectAddress}`).
         // Prefer the scan-time tail capture (keyed by dense index); fall back to
         // id_map for callers that populate it (query late window after our fix).
-        Attr::ObjectAddress => match ctx.refwalk_tail(dense) {
+        Attr::ObjectAddress => {
+            match ctx.refwalk_tail(dense, crate::query::refwalk::TAIL_KIND_ADDRESS) {
+                Some(v) => Some(v.clone()),
+                None => Some(QueryValue::Int(ctx.id_map.to_addr(dense) as i64)),
+            }
+        }
+        Attr::Field(name) => match ctx.refwalk_tail(dense, crate::query::refwalk::field_kind(name))
+        {
             Some(v) => Some(v.clone()),
-            None => Some(QueryValue::Int(ctx.id_map.to_addr(dense) as i64)),
-        },
-        Attr::Field(_) => match ctx.refwalk_tail(dense) {
-            Some(v) => Some(v.clone()),
+            // An object-reference field: the walked-to object's edge for `name` is in
+            // the forward CSR (the tail name is interned with the hops). Non-null
+            // reference -> a real object, so `a.b.c IS NOT NULL` works and `a.b.c`
+            // selects the referenced object; a null reference stays Null.
+            None if fwd_edge_by_name(dense, name, ctx).is_some() => {
+                let t = fwd_edge_by_name(dense, name, ctx).unwrap_or(0);
+                Some(QueryValue::ObjRef {
+                    index: t as u64,
+                    class: ctx.class_name_of(t).unwrap_or_default().to_string(),
+                    addr: None,
+                })
+            }
             None => {
                 note.get_or_insert_with(|| {
                     "a reference-path tail resolved to an object reference (or a \
@@ -2451,7 +2683,7 @@ fn project_tail(
         // backing array, whose element count was captured at scan time keyed by
         // its dense index (the late window has no per-object length array). A
         // miss means the walk landed on a non-array or an uncaptured object.
-        Attr::Length => match ctx.refwalk_tail(dense) {
+        Attr::Length => match ctx.refwalk_tail(dense, crate::query::refwalk::TAIL_KIND_LENGTH) {
             Some(v) => Some(v.clone()),
             None => {
                 note.get_or_insert_with(|| {
@@ -2477,6 +2709,12 @@ fn project_tail(
                 _ => None,
             },
         },
+        // `.@retainedHeapSize` tail (e.g. `n.val.cache.store.@retainedHeapSize`): the
+        // late window carries the retained size of every object.
+        Attr::RetainedHeapSize => ctx
+            .retained
+            .get(dense as usize)
+            .map(|&b| QueryValue::Int(b as i64)),
         // `.@usedHeapSize` tail (e.g. `s.value.@usedHeapSize`, the String's
         // backing-array bytes): the late window carries per-object shallow sizes.
         Attr::UsedHeapSize => ctx
@@ -2518,11 +2756,109 @@ fn qv_ord(a: &QueryValue, b: &QueryValue) -> std::cmp::Ordering {
 /// Evaluate a single GROUP BY key expression in the late phase.
 /// Only attributes available in the late window are supported; anything else
 /// returns Null (non-resolvable in the retained join).
-fn eval_late_gb_key(expr: &Expr, idx: u32, ret: u64, ctx: &LateCtx) -> QueryValue {
-    // GROUP BY expressions don't contain LIKE; use an empty regex map.
+
+/// Value of a slot expression captured at scan time, if `e` has a slot.
+/// `Some(Null)` when the slot exists but the object had no value.
+fn slot_val(
+    carry: &crate::query::carry::Carry,
+    slots: &[crate::query::plan::LateSlot],
+    idx: u32,
+    e: &Expr,
+) -> Option<QueryValue> {
+    use crate::query::plan::{LATE_SLOT_BASE, LateSlot};
+    let si = slots
+        .iter()
+        .position(|s| matches!(s, LateSlot::Val(x) if x == e))?;
+    Some(
+        carry
+            .scan_value(idx, LATE_SLOT_BASE + si)
+            .cloned()
+            .unwrap_or(QueryValue::Null),
+    )
+}
+
+/// Evaluate `e` for one carried object: the scan-captured slot when the
+/// expression reads plain instance fields, the late evaluator otherwise.
+fn late_val(
+    e: &Expr,
+    idx: u32,
+    ret: u64,
+    carry: &crate::query::carry::Carry,
+    slots: &[crate::query::plan::LateSlot],
+    ctx: &LateCtx,
+    like: &std::collections::HashMap<String, regex::Regex>,
+) -> QueryValue {
+    match slot_val(carry, slots, idx, e) {
+        Some(v) => v,
+        None => eval_late_expr_multi(e, idx, ret, ctx, like),
+    }
+}
+
+fn late_group_key(
+    e: &Expr,
+    idx: u32,
+    ret: u64,
+    carry: &crate::query::carry::Carry,
+    slots: &[crate::query::plan::LateSlot],
+    ctx: &LateCtx,
+) -> QueryValue {
     static EMPTY_LIKE: std::sync::LazyLock<std::collections::HashMap<String, regex::Regex>> =
         std::sync::LazyLock::new(std::collections::HashMap::new);
-    eval_late_expr_multi(expr, idx, ret, ctx, &EMPTY_LIKE)
+    late_val(e, idx, ret, carry, slots, ctx, &EMPTY_LIKE)
+}
+
+/// Aggregate FILTER (WHERE ..) for one carried object.
+fn late_filter(
+    pred: &Predicate,
+    idx: u32,
+    ret: u64,
+    carry: &crate::query::carry::Carry,
+    slots: &[crate::query::plan::LateSlot],
+    ctx: &LateCtx,
+    like: &std::collections::HashMap<String, regex::Regex>,
+) -> bool {
+    use crate::query::plan::{LATE_SLOT_BASE, LateSlot};
+    if let Some(si) = slots
+        .iter()
+        .position(|s| matches!(s, LateSlot::Cond(x) if x == pred))
+    {
+        return matches!(
+            carry.scan_value(idx, LATE_SLOT_BASE + si),
+            Some(QueryValue::Bool(true))
+        );
+    }
+    eval_late_pred_multi(pred, idx, ret, ctx, like)
+}
+
+/// The value an aggregate folds for one carried object.
+fn late_agg_arg(
+    arg: &SelectItem,
+    idx: u32,
+    ret: u64,
+    carry: &crate::query::carry::Carry,
+    slots: &[crate::query::plan::LateSlot],
+    ctx: &LateCtx,
+    like: &std::collections::HashMap<String, regex::Regex>,
+) -> QueryValue {
+    match arg {
+        SelectItem::Attr(Attr::RetainedHeapSize) => QueryValue::Int(ret as i64),
+        SelectItem::Attr(Attr::UsedHeapSize) => {
+            QueryValue::Int(ctx.shallow.get(idx as usize).copied().unwrap_or(0) as i64)
+        }
+        SelectItem::Attr(Attr::ObjectId) => QueryValue::Int(idx as i64),
+        SelectItem::Attr(Attr::ObjectAddress) => QueryValue::Int(ctx.id_map.to_addr(idx) as i64),
+        // Route all other attrs through the late evaluator so class-metadata
+        // attrs (@collectionSize, @category, @superclass) work in aggregates;
+        // plain fields come from the scan-captured slot.
+        SelectItem::Attr(a) => late_val(&Expr::Attr(a.clone()), idx, ret, carry, slots, ctx, like),
+        SelectItem::Expr(e) => late_val(e, idx, ret, carry, slots, ctx, like),
+        SelectItem::Star => QueryValue::Int(1),
+        SelectItem::ToString(_) => ctx
+            .string_value(idx)
+            .map(|s| QueryValue::Str(s.to_string()))
+            .unwrap_or(QueryValue::Null),
+        _ => QueryValue::Null,
+    }
 }
 
 /// GROUP BY + @retainedHeapSize: re-aggregate in the late phase using real
@@ -2535,6 +2871,7 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
     use std::collections::HashMap;
 
     let like_regexes = crate::query::execute::compile_like_regexes(q).unwrap_or_default();
+    let slots = crate::query::plan::late_slots(q);
 
     // Per-group state: key_str -> (key_values, per-select-item accumulators).
     // Accumulator is (running: QueryValue, count: u64) for each SELECT aggregate.
@@ -2575,7 +2912,7 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
             .plan
             .group_by_exprs
             .iter()
-            .map(|ge| eval_late_gb_key(ge, idx, ret, ctx))
+            .map(|ge| late_group_key(ge, idx, ret, &entry.carry, &slots, ctx))
             .collect();
         // Stable string representation for grouping with canonical numeric equality (OQL-33).
         let key_str: String = key
@@ -2640,28 +2977,11 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
             };
             // OQL-24: evaluate FILTER predicate before accumulating.
             if let Some(pred) = filter {
-                if !eval_late_pred_multi(pred, idx, ret, ctx, &like_regexes) {
+                if !late_filter(pred, idx, ret, &entry.carry, &slots, ctx, &like_regexes) {
                     continue;
                 }
             }
-            let val = match arg.as_ref() {
-                SelectItem::Attr(Attr::RetainedHeapSize) => QueryValue::Int(ret as i64),
-                SelectItem::Attr(Attr::UsedHeapSize) => {
-                    QueryValue::Int(ctx.shallow.get(idx as usize).copied().unwrap_or(0) as i64)
-                }
-                SelectItem::Attr(Attr::ObjectId) => QueryValue::Int(idx as i64),
-                SelectItem::Attr(Attr::ObjectAddress) => {
-                    QueryValue::Int(ctx.id_map.to_addr(idx) as i64)
-                }
-                // Route all other attrs through eval_late_expr_multi so class-metadata
-                // attrs (@collectionSize, @category, @superclass) work in aggregates.
-                SelectItem::Attr(a) => {
-                    eval_late_expr_multi(&Expr::Attr(a.clone()), idx, ret, ctx, &like_regexes)
-                }
-                SelectItem::Expr(e) => eval_late_expr_multi(e, idx, ret, ctx, &like_regexes),
-                SelectItem::Star => QueryValue::Int(1),
-                _ => QueryValue::Null,
-            };
+            let val = late_agg_arg(arg, idx, ret, &entry.carry, &slots, ctx, &like_regexes);
             let (acc, count) = &mut accs.1[i];
             match func {
                 AggFunc::Count => {
@@ -2775,7 +3095,10 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
     // Keep the key alongside each row so HAVING can reference unselected GROUP BY keys.
     let group_by_exprs = &entry.plan.group_by_exprs;
     let empty_pct_cols: Vec<Vec<f64>> = vec![Vec::new(); q.select.len()];
-    let mut keyed_rows: Vec<(Vec<QueryValue>, Vec<QueryValue>)> = groups
+    // Key order, not HashMap order: an un-ORDERed GROUP BY must be reproducible.
+    let mut sorted_groups: Vec<_> = groups.into_iter().collect();
+    sorted_groups.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut keyed_rows: Vec<(Vec<QueryValue>, Vec<QueryValue>)> = sorted_groups
         .into_iter()
         .map(|(key_str, (key, accs))| {
             let pct_cols = percentile_vals.get(&key_str).unwrap_or(&empty_pct_cols);
@@ -3133,6 +3456,7 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
         return join_retained_group_by(entry, q, ctx);
     }
     let like_regexes = crate::query::execute::compile_like_regexes(q).unwrap_or_default();
+    let slots = crate::query::plan::late_slots(q);
 
     // Ungrouped aggregate path: SELECT COUNT/SUM/MIN/MAX/AVG over retained attrs
     // without a GROUP BY clause. Fold all matched objects into a single row.
@@ -3187,7 +3511,7 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
 
         for idx in entry.carry.indices() {
             let ret = *ctx.retained.get(idx as usize).unwrap_or(&0);
-            if !deferred_where_passes(q, idx, ret, ctx, &like_regexes) {
+            if !deferred_where_passes_carry(q, idx, ret, ctx, &like_regexes) {
                 continue;
             }
             for (i, it) in q.select.iter().enumerate() {
@@ -3196,28 +3520,11 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
                 };
                 // OQL-24: evaluate FILTER predicate before accumulating.
                 if let Some(pred) = filter {
-                    if !eval_late_pred_multi(pred, idx, ret, ctx, &like_regexes) {
+                    if !late_filter(pred, idx, ret, &entry.carry, &slots, ctx, &like_regexes) {
                         continue;
                     }
                 }
-                let val = match arg.as_ref() {
-                    SelectItem::Attr(Attr::RetainedHeapSize) => QueryValue::Int(ret as i64),
-                    SelectItem::Attr(Attr::UsedHeapSize) => {
-                        QueryValue::Int(ctx.shallow.get(idx as usize).copied().unwrap_or(0) as i64)
-                    }
-                    SelectItem::Attr(Attr::ObjectId) => QueryValue::Int(idx as i64),
-                    SelectItem::Attr(Attr::ObjectAddress) => {
-                        QueryValue::Int(ctx.id_map.to_addr(idx) as i64)
-                    }
-                    // Route all other attrs through eval_late_expr_multi so class-metadata
-                    // attrs (@collectionSize, @category, @superclass) work in aggregates.
-                    SelectItem::Attr(a) => {
-                        eval_late_expr_multi(&Expr::Attr(a.clone()), idx, ret, ctx, &like_regexes)
-                    }
-                    SelectItem::Expr(e) => eval_late_expr_multi(e, idx, ret, ctx, &like_regexes),
-                    SelectItem::Star => QueryValue::Int(1),
-                    _ => QueryValue::Null,
-                };
+                let val = late_agg_arg(arg, idx, ret, &entry.carry, &slots, ctx, &like_regexes);
                 let (acc, count) = &mut accs[i];
                 match func {
                     AggFunc::Count => {
@@ -3415,7 +3722,7 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
     let mut rows: Vec<(u32, u64)> = Vec::new();
     for idx in entry.carry.indices() {
         let ret = *ctx.retained.get(idx as usize).unwrap_or(&0);
-        if deferred_where_passes(q, idx, ret, ctx, &like_regexes) {
+        if deferred_where_passes_carry(q, idx, ret, ctx, &like_regexes) {
             rows.push((idx, ret));
         }
     }
@@ -3438,6 +3745,8 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
             .iter()
             .map(|(idx, ret)| project_late_row(q, *idx, *ret, ctx, &like_regexes))
             .collect();
+        let fast_idxs: Vec<u32> = rows.iter().map(|(i, _)| *i).collect();
+        patch_length_cols(q, &mut out_rows, &fast_idxs, &entry.carry);
         apply_windows_after_sort(q, &columns, &mut out_rows);
         if let Some(limit) = stage_limit(q) {
             if out_rows.len() as u64 > limit {
@@ -3467,21 +3776,39 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
         .iter()
         .map(|(idx, ret)| project_late_row(q, *idx, *ret, ctx, &like_regexes))
         .collect();
+    let idxs: Vec<u32> = rows.iter().map(|(i, _)| *i).collect();
+    patch_length_cols(q, &mut out_rows, &idxs, &entry.carry);
     let mut truncated = entry.carry.truncated();
-    let mut order_by_note: Option<String> = None;
-    if let Some(ob) = &q.order_by {
-        let resolved = crate::query::execute::resolve_order_by_keys(q, &columns, ob);
-        if !resolved.is_empty() {
-            crate::query::execute::sort_rows_by_columns(&mut out_rows, &resolved);
-        } else {
-            order_by_note = Some(
-                "ORDER BY was not applied: the sort key(s) must be \
-                 selected columns on this query path; rows are in scan order"
-                    .to_string(),
-            );
-        }
-    }
-    apply_windows_after_sort(q, &columns, &mut out_rows);
+    let order_by_note: Option<String> = None;
+    let mut columns = columns;
+    append_join_keys(
+        q,
+        entry,
+        &mut columns,
+        &mut out_rows,
+        &idxs,
+        &entry.carry,
+        ctx,
+        &like_regexes,
+    );
+    apply_windows_late(
+        q,
+        &columns,
+        &mut out_rows,
+        &idxs,
+        &entry.carry,
+        ctx,
+        &like_regexes,
+    );
+    sort_late_rows(
+        q,
+        &columns,
+        &mut out_rows,
+        &idxs,
+        &entry.carry,
+        ctx,
+        &like_regexes,
+    );
     if let Some(limit) = stage_limit(q) {
         if out_rows.len() as u64 > limit {
             out_rows.truncate(limit as usize);
@@ -3542,6 +3869,36 @@ fn deferred_where_passes_carry(
     match &q.where_ {
         None => true,
         Some(p) => eval_late_pred_carry(p, idx, ret, ctx, like_regexes),
+    }
+}
+
+/// `SELECT x.@length` / `SELECT x.qty` next to a late attribute: neither the array
+/// header nor the instance fields are in the late window, so the value the scan
+/// captured per object fills the column.
+fn patch_length_cols(
+    q: &Query,
+    rows: &mut [Vec<QueryValue>],
+    idxs: &[u32],
+    carry: &crate::query::carry::Carry,
+) {
+    if rows.len() != idxs.len() {
+        return;
+    }
+    for (col, it) in q.select.iter().enumerate() {
+        // `@length`, plain primitive fields (`i.qty`) and arithmetic over them:
+        // none is readable in the late window (no instance blob), so the value
+        // the scan captured for the carried object fills the column.
+        if !matches!(
+            it,
+            SelectItem::Attr(Attr::Length) | SelectItem::Attr(Attr::Field(_)) | SelectItem::Expr(_)
+        ) {
+            continue;
+        }
+        for (row, &i) in rows.iter_mut().zip(idxs) {
+            if let (Some(v), Some(cell)) = (carry.scan_value(i, col), row.get_mut(col)) {
+                *cell = v.clone();
+            }
+        }
     }
 }
 
@@ -4948,7 +5305,7 @@ mod refwalk_tests {
         fwd_field: &'a [u32],
         field_names: &'a [String],
         id_map: &'a IdMap<'a>,
-        tails: &'a std::collections::HashMap<u32, QueryValue>,
+        tails: &'a std::collections::HashMap<u64, QueryValue>,
     ) -> LateCtx<'a> {
         LateCtx {
             retained: &[],
@@ -5098,7 +5455,10 @@ mod refwalk_tests {
         let names = vec!["parent".to_string()];
         let id_map = IdMap::identity(4);
         let mut tails = std::collections::HashMap::new();
-        tails.insert(3u32, QueryValue::Int(42));
+        tails.insert(
+            crate::query::refwalk::tail_key(3, crate::query::refwalk::field_kind("name")),
+            QueryValue::Int(42),
+        );
         let ctx = fwd_ctx_tails(
             &[0, 1, 1, 1, 1], // node 0 -> edge [0,1); nodes 1..3 none
             &[3],
@@ -5171,8 +5531,14 @@ mod refwalk_tests {
         let names = vec!["parent".to_string()];
         let id_map = IdMap::identity(5);
         let mut tails = std::collections::HashMap::new();
-        tails.insert(3u32, QueryValue::Int(150));
-        tails.insert(4u32, QueryValue::Int(50));
+        tails.insert(
+            crate::query::refwalk::tail_key(3, crate::query::refwalk::field_kind("hash")),
+            QueryValue::Int(150),
+        );
+        tails.insert(
+            crate::query::refwalk::tail_key(4, crate::query::refwalk::field_kind("hash")),
+            QueryValue::Int(50),
+        );
         let ctx = fwd_ctx_tails(
             // node0->[0,1)=3, node1->[1,2)=4; nodes 2..4 none
             &[0, 1, 2, 2, 2, 2],
@@ -5221,8 +5587,14 @@ mod refwalk_tests {
         let names = vec!["parent".to_string()];
         let id_map = IdMap::identity(5);
         let mut tails = std::collections::HashMap::new();
-        tails.insert(3u32, QueryValue::Str("foobar".to_string()));
-        tails.insert(4u32, QueryValue::Str("bar".to_string()));
+        tails.insert(
+            crate::query::refwalk::tail_key(3, crate::query::refwalk::field_kind("name")),
+            QueryValue::Str("foobar".to_string()),
+        );
+        tails.insert(
+            crate::query::refwalk::tail_key(4, crate::query::refwalk::field_kind("name")),
+            QueryValue::Str("bar".to_string()),
+        );
         let ctx = fwd_ctx_tails(
             &[0, 1, 2, 2, 2, 2],
             &[3, 4],
@@ -5252,8 +5624,14 @@ mod refwalk_tests {
         let names = vec!["parent".to_string()];
         let id_map = IdMap::identity(5);
         let mut tails = std::collections::HashMap::new();
-        tails.insert(3u32, QueryValue::Str("foobar".to_string()));
-        tails.insert(4u32, QueryValue::Str("bar".to_string()));
+        tails.insert(
+            crate::query::refwalk::tail_key(3, crate::query::refwalk::field_kind("name")),
+            QueryValue::Str("foobar".to_string()),
+        );
+        tails.insert(
+            crate::query::refwalk::tail_key(4, crate::query::refwalk::field_kind("name")),
+            QueryValue::Str("bar".to_string()),
+        );
         let ctx = fwd_ctx_tails(
             &[0, 1, 2, 2, 2, 2],
             &[3, 4],

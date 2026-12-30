@@ -336,6 +336,18 @@ impl HprofSource {
         match self {
             HprofSource::Path(p, guard) => {
                 guard.check(p)?;
+                #[cfg(not(target_family = "wasm"))]
+                if std::env::var_os("HPROF_TIMING").is_some() {
+                    use std::sync::atomic::{AtomicUsize, Ordering};
+                    static OPENS: AtomicUsize = AtomicUsize::new(0);
+                    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+                    let t0 = *T0.get_or_init(std::time::Instant::now);
+                    eprintln!(
+                        "[timing] dump open #{} at +{:.1}s",
+                        OPENS.fetch_add(1, Ordering::Relaxed) + 1,
+                        t0.elapsed().as_secs_f64()
+                    );
+                }
                 HprofReader::open(p)
             }
             HprofSource::Bytes { data, .. } => {

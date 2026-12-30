@@ -160,6 +160,14 @@ pub struct AnalyzeOptions {
     /// the pass is skipped on dumps where unreachable objects exceed 500K, falling
     /// back to a shallow-by-class aggregate to keep wall time bounded.
     pub force_unreachable_dominator: bool,
+    /// Make the disk cache query-ready (`--cache`): also persist the per-object
+    /// `kind` and `class_ids` tables in `arrays.bin` (about 0.4 MB per million
+    /// objects), so later OQL queries (`query`, REPL, server, MCP) start from
+    /// the cache instead of re-parsing the dump. On an existing cache that
+    /// lacks them this costs one extra pass 1. Off by default;
+    /// `HPROF_QUERY_CACHE=1` turns it on everywhere (e.g. for the MCP server).
+    /// See docs/QUERY-CACHE.md.
+    pub query_cache: bool,
     /// User-defined categories, already resolved at CLI-parse time (file
     /// `[[category]]` entries merged with any `--category name=prefix` CLI
     /// entries, user entries first — see `resolve_categories` in main.rs and
@@ -274,6 +282,7 @@ impl DetailLevel {
             skip_report: false,
             field_stats: false,
             force_unreachable_dominator: false,
+            query_cache: std::env::var_os("HPROF_QUERY_CACHE").is_some_and(|v| v != "0"),
             categories: Vec::new(),
         }
     }

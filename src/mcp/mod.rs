@@ -2007,7 +2007,16 @@ fn run_query_on_dump(
     // Subquery-bearing plans must run through the two-phase pipeline to resolve
     // FROM/IN/EXISTS subplans before outer execution. The escalated single-pass
     // path expects those predicates pre-resolved and can panic if invoked here.
-    let results = if uses_subqueries {
+    // Warm path first: a query index in the disk cache answers without a scan
+    // and the assembled session stays resident for the next query.
+    let warm = if uses_subqueries {
+        Err(run_oql::WarmMiss::Skipped)
+    } else {
+        run_oql::run_oql_warm(dump_str, &flat_plans, reachable_only)?
+    };
+    let results = if let Ok(results) = warm {
+        results
+    } else if uses_subqueries {
         query::run::run_single_dump(dump_str, &flat_plans, reachable_only)?
     } else {
         run_oql::run_oql_escalated(dump_str, &flat, &union_groups, reachable_only, &opts)?
