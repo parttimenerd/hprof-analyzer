@@ -268,6 +268,18 @@ impl LateCtx<'_> {
         }
     }
 
+    /// `@dominatorDepth` of `dense`: NULL for an unreachable object (no
+    /// dominator chain exists), else [`LateCtx::dominator_depth`].
+    pub fn dominator_depth_value(&self, dense: u32) -> QueryValue {
+        // Unreachable objects (idom undefined) have no depth: NULL, as in
+        // `heap export-db`'s `dominator_depth`.
+        if self.idom.get(dense as usize).copied() == Some(u32::MAX) {
+            QueryValue::Null
+        } else {
+            QueryValue::Int(self.dominator_depth(dense) as i64)
+        }
+    }
+
     /// Distance (in dominator hops) from the GC roots. `0` when the object has no
     /// real dominator — it is a GC root / directly retained by the virtual
     /// super-root. This keeps `@dominatorDepth` consistent with `dominator_of`
@@ -1171,9 +1183,7 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
                 SelectItem::Attr(Attr::FillRatio) => compute_fill_ratio(s, ctx)
                     .map(QueryValue::Float)
                     .unwrap_or(QueryValue::Null),
-                SelectItem::Attr(Attr::DominatorDepth) => {
-                    QueryValue::Int(ctx.dominator_depth(s) as i64)
-                }
+                SelectItem::Attr(Attr::DominatorDepth) => ctx.dominator_depth_value(s),
                 SelectItem::Attr(Attr::ClassOf) | SelectItem::Attr(Attr::DisplayName) => {
                     match ctx.class_name_of(s) {
                         Some(name) => QueryValue::Str(name.to_string()),
@@ -1563,7 +1573,7 @@ fn eval_late_expr_multi(
             }
             // @dominatorDepth: distance in dominator hops from the GC roots; 0
             // for GC-root/directly-rooted objects (consistent with dominatorof).
-            Attr::DominatorDepth => QueryValue::Int(ctx.dominator_depth(idx) as i64),
+            Attr::DominatorDepth => ctx.dominator_depth_value(idx),
             // @category: classification category of this object's class.
             Attr::Category => {
                 let ci = ctx.class_idx.get(idx as usize).copied().unwrap_or(u32::MAX) as usize;
@@ -1848,6 +1858,9 @@ fn eval_late_string_method(
                     Some(QueryValue::Int(n)) => (n.max(1) - 1) as usize,
                     _ => return QueryValue::Null,
                 };
+                if matches!(&len_val, Some(QueryValue::Int(n)) if *n < 0) {
+                    return QueryValue::Null; // negative length: NULL on every path
+                }
                 let chars: Vec<char> = s.chars().collect();
                 if start_char >= chars.len() {
                     return QueryValue::Str(String::new());
@@ -1967,6 +1980,19 @@ fn eval_late_pred_carry(
     eval_late_pred_impl(p, idx, ret, ctx, like_regexes, true)
 }
 
+/// A predicate made only of `IN (SELECT ..)` / `EXISTS (..)` terms (and AND / OR / NOT
+/// over them): the scan evaluates these, the late window cannot.
+fn pred_is_subquery_only(p: &Predicate) -> bool {
+    match p {
+        Predicate::InSubquery { .. } | Predicate::Exists { .. } => true,
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            pred_is_subquery_only(a) && pred_is_subquery_only(b)
+        }
+        Predicate::Not(a) => pred_is_subquery_only(a),
+        _ => false,
+    }
+}
+
 fn eval_late_pred_impl(
     p: &Predicate,
     idx: u32,
@@ -2014,6 +2040,10 @@ fn eval_late_pred_tri(
                 _ => None,
             }
         }
+        // `NOT (x IN (SELECT ..))` / `NOT EXISTS (..)`: the scan already applied the
+        // subquery term and the late window passes it through as TRUE; negating that
+        // pass-through would drop every row.
+        Predicate::Not(a) if pred_is_subquery_only(a) => Some(true),
         Predicate::Not(a) => eval_late_pred_tri(a, idx, ret, ctx, like_regexes, carry).map(|v| !v),
         Predicate::Compare { lhs, op, rhs } => {
             // In carry mode, `@length` comparisons were already applied at scan
@@ -2136,9 +2166,7 @@ fn project_string_row_item(
                     .unwrap_or(QueryValue::Null)
             }
         }
-        SelectItem::Attr(Attr::DominatorDepth) => {
-            QueryValue::Int(ctx.dominator_depth(dense) as i64)
-        }
+        SelectItem::Attr(Attr::DominatorDepth) => ctx.dominator_depth_value(dense),
         SelectItem::Attr(Attr::ClassOf) | SelectItem::Attr(Attr::DisplayName) => {
             match ctx.class_name_of(dense) {
                 Some(name) => QueryValue::Str(name.to_string()),
@@ -2323,9 +2351,7 @@ fn project_array_index_item(
                     .unwrap_or(QueryValue::Null)
             }
         }
-        SelectItem::Attr(Attr::DominatorDepth) => {
-            QueryValue::Int(ctx.dominator_depth(dense) as i64)
-        }
+        SelectItem::Attr(Attr::DominatorDepth) => ctx.dominator_depth_value(dense),
         SelectItem::Expr(e) => {
             let ret = ctx.retained.get(dense as usize).copied().unwrap_or(0);
             eval_late_expr_multi(e, dense, ret, ctx, like_regexes)
@@ -2991,6 +3017,10 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
                     }
                 }
                 AggFunc::Sum => {
+                    if matches!(val, QueryValue::Int(_) | QueryValue::Float(_)) {
+                        // `count` = number of numeric inputs: SUM of none is NULL.
+                        *count += 1;
+                    }
                     if val != QueryValue::Null {
                         *acc = match (&*acc, &val) {
                             // Use wrapping_add to match execute.rs behaviour and avoid
@@ -3106,7 +3136,9 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
                     SelectItem::Aggregate { func, .. } => {
                         let (acc, count) = &accs[i];
                         match func {
-                            AggFunc::Avg if *count > 0 => match acc {
+                            // SUM / AVG of zero numeric inputs (no rows, or only NULLs) is NULL.
+                            AggFunc::Sum | AggFunc::Avg if *count == 0 => QueryValue::Null,
+                            AggFunc::Avg => match acc {
                                 QueryValue::Int(s) => QueryValue::Float(*s as f64 / *count as f64),
                                 QueryValue::Float(s) => QueryValue::Float(*s / *count as f64),
                                 _ => QueryValue::Null,
@@ -3534,6 +3566,9 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
                         }
                     }
                     AggFunc::Sum => {
+                        if matches!(val, QueryValue::Int(_) | QueryValue::Float(_)) {
+                            *count += 1;
+                        }
                         if val != QueryValue::Null {
                             *acc = match (&*acc, &val) {
                                 // Use wrapping_add to avoid overflow panics in debug builds.
@@ -3630,7 +3665,9 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
                 SelectItem::Aggregate { func, .. } => {
                     let (acc, count) = &accs[i];
                     match func {
-                        AggFunc::Avg if *count > 0 => match acc {
+                        // SUM / AVG of zero numeric inputs (no rows, or only NULLs) is NULL.
+                        AggFunc::Sum | AggFunc::Avg if *count == 0 => QueryValue::Null,
+                        AggFunc::Avg => match acc {
                             QueryValue::Int(s) => QueryValue::Float(*s as f64 / *count as f64),
                             QueryValue::Float(s) => QueryValue::Float(*s / *count as f64),
                             _ => QueryValue::Null,
@@ -3933,9 +3970,7 @@ fn project_late_row(
                         .unwrap_or(QueryValue::Null)
                 }
             }
-            SelectItem::Attr(Attr::DominatorDepth) => {
-                QueryValue::Int(ctx.dominator_depth(idx) as i64)
-            }
+            SelectItem::Attr(Attr::DominatorDepth) => ctx.dominator_depth_value(idx),
             SelectItem::Attr(Attr::UsedHeapSize) => {
                 QueryValue::Int(ctx.shallow.get(idx as usize).copied().unwrap_or(0) as i64)
             }

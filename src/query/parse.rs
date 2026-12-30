@@ -998,10 +998,13 @@ where
                     .collect::<Vec<_>>(),
             )
             .then_ignore(just(Token::RParen))
-            .map(|((rows, alias), columns)| FromSource::Values {
-                rows,
-                alias,
-                columns,
+            .validate(|((rows, alias), columns), e, emitter| {
+                validate_values_arity(&rows, &columns, &alias, e.span(), emitter);
+                FromSource::Values {
+                    rows,
+                    alias,
+                    columns,
+                }
             });
         let from_source = from_values
             .or(from_subquery)
@@ -1625,7 +1628,12 @@ where
                 .ignore_then(expr.clone())
                 .then(
                     just(Token::Comma)
-                        .ignore_then(select! { Token::Int(n) => n })
+                        .ignore_then(
+                            just(Token::Minus)
+                                .or_not()
+                                .then(select! { Token::Int(n) => n })
+                                .map(|(neg, n)| if neg.is_some() { n.saturating_neg() } else { n }),
+                        )
                         .or_not()
                         .validate(|n_opt, e, emitter| {
                             let n = n_opt.unwrap_or(1);
@@ -1634,7 +1642,7 @@ where
                                     e.span(),
                                     format!(
                                         "LAG/LEAD offset {n} is out of range; \
-                                         must be 0..={} (u32::MAX)",
+                                         must be 0..={} (it cannot be negative)",
                                         u32::MAX
                                     ),
                                 ));
@@ -1667,7 +1675,12 @@ where
                 .ignore_then(expr.clone())
                 .then(
                     just(Token::Comma)
-                        .ignore_then(select! { Token::Int(n) => n })
+                        .ignore_then(
+                            just(Token::Minus)
+                                .or_not()
+                                .then(select! { Token::Int(n) => n })
+                                .map(|(neg, n)| if neg.is_some() { n.saturating_neg() } else { n }),
+                        )
                         .or_not()
                         .validate(|n_opt, e, emitter| {
                             let n = n_opt.unwrap_or(1);
@@ -1676,7 +1689,7 @@ where
                                     e.span(),
                                     format!(
                                         "LAG/LEAD offset {n} is out of range; \
-                                         must be 0..={} (u32::MAX)",
+                                         must be 0..={} (it cannot be negative)",
                                         u32::MAX
                                     ),
                                 ));
@@ -1834,10 +1847,13 @@ where
                                     .collect::<Vec<_>>(),
                             )
                             .then_ignore(just(Token::RParen))
-                            .map(|((rows, alias), columns)| JoinSource::Values {
-                                rows,
-                                alias,
-                                columns,
+                            .validate(|((rows, alias), columns), e, emitter| {
+                                validate_values_arity(&rows, &columns, &alias, e.span(), emitter);
+                                JoinSource::Values {
+                                    rows,
+                                    alias,
+                                    columns,
+                                }
                             }),
                     )
                     .or(
@@ -1982,7 +1998,7 @@ where
                     )
                     .or_not(),
             )
-            .map(
+            .validate(
                 |(
                     (
                         (
@@ -2016,7 +2032,9 @@ where
                         limit,
                     ),
                     offset,
-                )| {
+                ),
+                 e,
+                 emitter| {
                     let mut q = Query {
                         ctes: vec![],
                         distinct,
@@ -2049,10 +2067,14 @@ where
                     // Window / ORDER BY keys that are not (unambiguously) output
                     // columns become hidden trailing select items, so every
                     // engine evaluates them where the object data exists.
+                    if let Err(msg) = check_window_keys_are_output(&q) {
+                        emitter.emit(Rich::custom(e.span(), msg));
+                    }
                     hoist_hidden_keys(&mut q);
                     // Now the alias is known, rewrite dotted `Field`s into N-hop
                     // `RefPath`s (a single segment after alias-strip stays a Field).
                     normalize_query_ref_paths(&mut q);
+                    hoist_vtable_join_keys(&mut q);
                     // BUG-4: allow same-SELECT alias reuse in later expression columns,
                     // e.g. `SELECT @retainedHeapSize AS ret, ret / 1024 AS kb ...`.
                     rewrite_same_select_alias_exprs(&mut q);
@@ -2260,6 +2282,34 @@ where
         )
 }
 
+/// `VALUES` tuples must all have as many entries as the `AS alias(col, ..)` list
+/// declares columns; a mismatch used to be accepted and filled with NULLs.
+fn validate_values_arity<'a>(
+    rows: &[Vec<Value>],
+    columns: &[String],
+    alias: &str,
+    span: SimpleSpan,
+    emitter: &mut chumsky::input::Emitter<Rich<'a, Token>>,
+) {
+    for (i, r) in rows.iter().enumerate() {
+        if r.len() != columns.len() {
+            emitter.emit(Rich::custom(
+                span,
+                format!(
+                    "VALUES row {} has {} value(s) but `{}` declares {} column(s) ({}); \
+                     every tuple must match the column list",
+                    i + 1,
+                    r.len(),
+                    alias,
+                    columns.len(),
+                    columns.join(", ")
+                ),
+            ));
+            return;
+        }
+    }
+}
+
 /// Name prefix of a hidden key column (never part of a query's visible result).
 pub(crate) const HIDDEN_KEY_PREFIX: &str = "__hk";
 
@@ -2287,6 +2337,115 @@ fn resolve_positional_order_by(q: &mut Query) {
             *key = Expr::Attr(Attr::Field(alias.clone()));
         } else if let Some(e) = select_item_as_alias_expr(&q.select[i]) {
             *key = e;
+        }
+    }
+}
+
+/// `SELECT DISTINCT` and `SELECT *` queries cannot carry the hidden key columns
+/// [`hoist_hidden_keys`] adds (they would change the DISTINCT row identity /
+/// clash with the `*` expansion), so a window key there must already be an
+/// output column; otherwise the ranking silently degraded to "all rows tie".
+fn check_window_keys_are_output(q: &Query) -> Result<(), String> {
+    use crate::query::ast::FromSource;
+    let has_star = q.select.iter().any(|s| matches!(s, SelectItem::Star));
+    if !(q.distinct || has_star)
+        || !q.group_by.is_empty()
+        || !q.joins.is_empty()
+        || !matches!(
+            q.from,
+            FromSource::Class(_) | FromSource::Object { .. } | FromSource::Entries { .. }
+        )
+        || q.select
+            .iter()
+            .any(|s| matches!(s, SelectItem::Aggregate { .. }))
+    {
+        return Ok(());
+    }
+    let aliases: Vec<&str> = q
+        .select_aliases
+        .iter()
+        .flatten()
+        .map(|s| s.as_str())
+        .collect();
+    let is_output = |e: &Expr| match e {
+        Expr::Lit(_) => true,
+        Expr::Attr(Attr::Field(n)) if aliases.contains(&n.as_str()) => true,
+        Expr::Attr(a) => q
+            .select
+            .iter()
+            .any(|s| matches!(s, SelectItem::Attr(x) if x == a)),
+        other => q
+            .select
+            .iter()
+            .any(|s| matches!(s, SelectItem::Expr(x) if **x == *other)),
+    };
+    for item in &q.select {
+        if let SelectItem::Window { arg, over, .. } = item {
+            let keys = arg
+                .iter()
+                .map(|a| &**a)
+                .chain(over.partition_by.iter())
+                .chain(over.order_by.iter().map(|(e, _)| e));
+            for k in keys {
+                if !is_output(k) {
+                    return Err(format!(
+                        "a window function key must be one of the selected columns when the \
+                         query uses {} (add it to the SELECT list, or drop {})",
+                        if q.distinct {
+                            "SELECT DISTINCT"
+                        } else {
+                            "SELECT *"
+                        },
+                        if q.distinct { "DISTINCT" } else { "*" },
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `SELECT DISTINCT` cannot carry hidden key columns, so a window key written as
+/// the FROM object's field (`i.price`) that is also selected is renamed to the
+/// output column that holds it (`price`); the window resolves keys by column name.
+fn rebind_window_keys_to_outputs(q: &mut Query) {
+    let from_alias = q.alias.clone();
+    let outputs: Vec<Attr> = q
+        .select
+        .iter()
+        .filter_map(|s| match s {
+            SelectItem::Attr(a) => Some(a.clone()),
+            _ => None,
+        })
+        .collect();
+    let rebind = |e: &mut Expr| {
+        let Expr::Attr(a) = e else { return };
+        if !outputs.contains(a) {
+            return;
+        }
+        if let Attr::Field(f) = a {
+            if let Some(bare) = from_alias
+                .as_deref()
+                .and_then(|al| f.strip_prefix(al))
+                .and_then(|r| r.strip_prefix('.'))
+            {
+                if !bare.contains('.') {
+                    *e = Expr::Attr(Attr::Field(bare.to_string()));
+                }
+            }
+        }
+    };
+    for item in q.select.iter_mut() {
+        if let SelectItem::Window { arg, over, .. } = item {
+            if let Some(a) = arg {
+                rebind(a);
+            }
+            for e in over.partition_by.iter_mut() {
+                rebind(e);
+            }
+            for (e, _) in over.order_by.iter_mut() {
+                rebind(e);
+            }
         }
     }
 }
@@ -2325,6 +2484,9 @@ fn hoist_hidden_keys(q: &mut Query) {
             )
         })
     {
+        if q.distinct {
+            rebind_window_keys_to_outputs(q);
+        }
         return;
     }
     let has_window = q
@@ -2404,6 +2566,57 @@ fn hoist_hidden_keys(q: &mut Query) {
     }
 }
 
+/// `JOIN __classes__ c ON classof(i) = c.class_name`: the join is applied to the
+/// scan's rows, which only carry the SELECT list, so a heap-side key that is not a
+/// plain field (`classof(i)`, `@objectId`, ...) must be projected. It becomes a
+/// hidden trailing select item (`__hkN`, removed from the visible result) and the
+/// ON clause names that column.
+fn hoist_vtable_join_keys(q: &mut Query) {
+    use crate::query::ast::JoinSource;
+    if !matches!(q.from, crate::query::ast::FromSource::Class(_))
+        || q.select.iter().any(|s| {
+            matches!(
+                s,
+                SelectItem::Aggregate { .. }
+                    | SelectItem::Star
+                    | SelectItem::Path { .. }
+                    | SelectItem::Jsonify { .. }
+            )
+        })
+    {
+        return;
+    }
+    if q.select_aliases.len() < q.select.len() {
+        q.select_aliases.resize(q.select.len(), None);
+    }
+    for ji in 0..q.joins.len() {
+        let JoinSource::VirtualTable { alias, .. } = &q.joins[ji].source else {
+            continue;
+        };
+        let alias = alias.clone();
+        let on = &mut q.joins[ji].on;
+        let side = if crate::query::run::expr_references_alias(&on.lhs, &alias) {
+            &mut on.rhs
+        } else {
+            &mut on.lhs
+        };
+        let Expr::Attr(a) = side else { continue };
+        if matches!(a, Attr::Field(_)) {
+            continue;
+        }
+        let hidden = q
+            .select_aliases
+            .iter()
+            .flatten()
+            .filter(|n| is_hidden_key(n))
+            .count();
+        let name = format!("{HIDDEN_KEY_PREFIX}{hidden}");
+        q.select.push(SelectItem::Attr(a.clone()));
+        q.select_aliases.push(Some(name.clone()));
+        *side = Expr::Attr(Attr::Field(name));
+    }
+}
+
 /// Rewrite dotted `Attr::Field` values in a query into N-hop `Attr::RefPath`s,
 /// now that the FROM alias is known. A field whose text contains a `.` is a
 /// reference path: strip a leading `<alias>.` (the alias denotes the FROM
@@ -2439,7 +2652,7 @@ fn normalize_query_ref_paths(q: &mut Query) {
         normalize_expr(e, alias.as_deref());
     }
     if let Some(pred) = &mut q.having {
-        normalize_predicate(pred, alias.as_deref());
+        normalize_predicate_impl(pred, alias.as_deref(), false);
     }
 }
 
@@ -2613,12 +2826,15 @@ fn tostring_path(arg: &str, alias: Option<&str>) -> Option<Attr> {
         Some(al) => arg.strip_prefix(&format!("{al}.")).unwrap_or(arg),
         None => arg,
     };
-    if !arg.contains('.') || stripped.is_empty() {
+    // `toString(name)`: an unqualified identifier that is not the FROM alias names
+    // a field of the FROM object (like `SELECT name FROM ..`), not the object.
+    let bare_field = !arg.contains('.') && alias.is_some_and(|al| al != arg);
+    if (!arg.contains('.') && !bare_field) || stripped.is_empty() {
         return None;
     }
     let hops: Vec<String> = stripped.split('.').map(str::to_string).collect();
     let last = hops.last().cloned().unwrap_or_default();
-    let foreign = alias.is_some_and(|al| !arg.starts_with(&format!("{al}.")));
+    let foreign = !bare_field && alias.is_some_and(|al| !arg.starts_with(&format!("{al}.")));
     Some(Attr::RefPath {
         hops,
         tail: Box::new(Attr::ToString(last)),
@@ -2645,7 +2861,15 @@ fn normalize_select_item(item: &mut SelectItem, alias: Option<&str>) {
     }
     match item {
         SelectItem::Attr(a) => normalize_attr(a, alias),
-        SelectItem::Aggregate { arg, .. } => normalize_select_item(arg, alias),
+        SelectItem::Aggregate { arg, filter, .. } => {
+            normalize_select_item(arg, alias);
+            // `FILTER (WHERE i.next.qty > 0)`: strip the alias and lower paths like
+            // a WHERE does. No text promotion (`i.name = "x"` stays a field compare
+            // so the planner can still refuse a FILTER over decoded text).
+            if let Some(p) = filter {
+                normalize_predicate_impl(p, alias, false);
+            }
+        }
         SelectItem::Star => {}
         // `path(a, b)` operands are already resolved to Alias/Class at parse time;
         // they carry no dotted RefPath to normalize.
@@ -2679,12 +2903,19 @@ fn normalize_select_item(item: &mut SelectItem, alias: Option<&str>) {
 }
 
 fn normalize_predicate(pred: &mut Predicate, alias: Option<&str>) {
+    normalize_predicate_impl(pred, alias, true);
+}
+
+/// `promote_strings`: promote `field op "text"` to a decoded-String path. Not for
+/// HAVING, whose operands name output columns / group keys (`HAVING c = "x"` with
+/// `SELECT toString(..) AS c`), never heap fields.
+fn normalize_predicate_impl(pred: &mut Predicate, alias: Option<&str>, promote_strings: bool) {
     match pred {
         Predicate::And(a, b) | Predicate::Or(a, b) => {
-            normalize_predicate(a, alias);
-            normalize_predicate(b, alias);
+            normalize_predicate_impl(a, alias, promote_strings);
+            normalize_predicate_impl(b, alias, promote_strings);
         }
-        Predicate::Not(a) => normalize_predicate(a, alias),
+        Predicate::Not(a) => normalize_predicate_impl(a, alias, promote_strings),
         Predicate::Compare { lhs, rhs, op } => {
             normalize_expr(lhs, alias);
             normalize_expr(rhs, alias);
@@ -2692,10 +2923,11 @@ fn normalize_predicate(pred: &mut Predicate, alias: Option<&str>) {
             // A bare Field on an Object-typed (String-ref) field returns Null at
             // scan time; promoting it to a RefPath routes through the RefWalk late
             // phase where the String can be decoded. LIKE/NOT LIKE also get this.
-            let is_str_op = matches!(
-                op,
-                CompareOp::Eq | CompareOp::Ne | CompareOp::Like | CompareOp::NotLike
-            );
+            let is_str_op = promote_strings
+                && matches!(
+                    op,
+                    CompareOp::Eq | CompareOp::Ne | CompareOp::Like | CompareOp::NotLike
+                );
             if is_str_op {
                 let rhs_is_str = matches!(rhs, Expr::Lit(crate::query::ast::Value::Str(_)));
                 if rhs_is_str {
@@ -2723,7 +2955,15 @@ fn normalize_predicate(pred: &mut Predicate, alias: Option<&str>) {
         }
         // The inner query of an IN-subquery is normalized against its own alias
         // when it is parsed; the outer LHS attr is normalized here.
-        Predicate::InSubquery { lhs, .. } => normalize_attr(lhs, alias),
+        Predicate::InSubquery { lhs, .. } => {
+            // `x IN (SELECT @objectAddress ..)`: the bare FROM alias names the
+            // object itself, i.e. its heap address (the inner side yields addresses).
+            if matches!((&*lhs, alias), (Attr::Field(n), Some(al)) if n == al) {
+                *lhs = Attr::ObjectAddress;
+            } else {
+                normalize_attr(lhs, alias);
+            }
+        }
         Predicate::InstanceOf(_) => {}
         // EXISTS inner is normalized when it is parsed; the outer has no alias to normalize.
         Predicate::Exists { .. } => {}
@@ -3798,8 +4038,52 @@ fn substitute_ctes(q: &mut Query, ctes: &[Cte]) {
         FromSource::Subquery(inner) => substitute_ctes(inner.as_mut(), ctes),
         _ => {}
     }
+    // A CTE is visible in every nested query: `x IN (SELECT .. FROM cte)`,
+    // `EXISTS (SELECT .. FROM cte)` (WHERE, HAVING, aggregate FILTER) and
+    // `JOIN (SELECT .. FROM cte) AS t`. Without this the name was looked up as a
+    // heap class, found nothing, and the subquery silently came back empty.
+    if let Some(w) = q.where_.as_mut() {
+        substitute_ctes_in_pred(w, ctes);
+    }
+    if let Some(h) = q.having.as_mut() {
+        substitute_ctes_in_pred(h, ctes);
+    }
+    for it in q.select.iter_mut() {
+        if let SelectItem::Aggregate {
+            filter: Some(f), ..
+        } = it
+        {
+            substitute_ctes_in_pred(f, ctes);
+        }
+    }
+    for j in q.joins.iter_mut() {
+        if let JoinSource::Subquery { query, .. } = &mut j.source {
+            substitute_ctes(query.as_mut(), ctes);
+        }
+    }
     for b in q.union_branches.iter_mut() {
         substitute_ctes(b, ctes);
+    }
+    for b in q.intersect_branches.iter_mut() {
+        substitute_ctes(b, ctes);
+    }
+    for b in q.except_branches.iter_mut() {
+        substitute_ctes(b, ctes);
+    }
+}
+
+/// [`substitute_ctes`] for the subqueries inside a predicate tree.
+fn substitute_ctes_in_pred(p: &mut Predicate, ctes: &[Cte]) {
+    match p {
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            substitute_ctes_in_pred(a, ctes);
+            substitute_ctes_in_pred(b, ctes);
+        }
+        Predicate::Not(a) => substitute_ctes_in_pred(a, ctes),
+        Predicate::InSubquery { inner, .. } | Predicate::Exists { inner, .. } => {
+            substitute_ctes(inner.as_mut(), ctes)
+        }
+        Predicate::Compare { .. } | Predicate::InstanceOf(_) | Predicate::Bool(_) => {}
     }
 }
 
@@ -3817,6 +4101,8 @@ fn from_references_name(q: &Query, name: &str) -> bool {
     from_matches
         || q.union_branches
             .iter()
+            .chain(q.intersect_branches.iter())
+            .chain(q.except_branches.iter())
             .any(|b| from_references_name(b, name))
 }
 
@@ -8263,5 +8549,74 @@ mod tests {
         assert!(q.union_order_by.is_some() && q.order_by.is_none());
         assert_eq!(q.union_limit, Some(5));
         assert_eq!(q.offset, Some(2));
+    }
+
+    #[test]
+    fn tostring_of_an_unqualified_field_names_the_field() {
+        let q = super::parse("SELECT toString(name) AS t FROM app.Item i").unwrap();
+        assert!(
+            matches!(
+                &q.select[0],
+                SelectItem::Attr(Attr::RefPath { hops, tail, .. })
+                    if hops == &["name"] && matches!(tail.as_ref(), Attr::ToString(_))
+            ),
+            "got {:?}",
+            q.select[0]
+        );
+    }
+
+    #[test]
+    fn tostring_of_the_alias_stays_the_object() {
+        let q = super::parse("SELECT toString(i) AS t FROM app.Item i").unwrap();
+        assert!(matches!(&q.select[0], SelectItem::ToString(a) if a == "i"));
+    }
+
+    #[test]
+    fn having_text_compare_keeps_the_column_reference() {
+        // HAVING names output columns: `c = "x"` must not become a decoded-String path.
+        let q = super::parse(
+            "SELECT classof(i) AS c, COUNT(*) AS n FROM app.Item i GROUP BY classof(i) \
+             HAVING c = \"app.Item\"",
+        )
+        .unwrap();
+        let Some(Predicate::Compare { lhs, .. }) = &q.having else {
+            panic!("expected a comparison");
+        };
+        assert!(
+            matches!(lhs, Expr::Attr(Attr::Field(f)) if f == "c"),
+            "got {lhs:?}"
+        );
+    }
+
+    #[test]
+    fn cte_is_visible_inside_in_and_exists_subqueries() {
+        let q = super::parse(
+            "WITH big AS (SELECT i.qty AS q FROM app.Item i WHERE i.qty > 5) \
+             SELECT COUNT(*) FROM app.Item i WHERE i.qty IN (SELECT b.q FROM big b) \
+             AND EXISTS (SELECT b.q FROM big b)",
+        )
+        .unwrap();
+        fn subqueries(p: &Predicate, out: &mut Vec<Query>) {
+            match p {
+                Predicate::And(a, b) | Predicate::Or(a, b) => {
+                    subqueries(a, out);
+                    subqueries(b, out);
+                }
+                Predicate::InSubquery { inner, .. } | Predicate::Exists { inner, .. } => {
+                    out.push((**inner).clone())
+                }
+                _ => {}
+            }
+        }
+        let mut inners = Vec::new();
+        subqueries(q.where_.as_ref().unwrap(), &mut inners);
+        assert_eq!(inners.len(), 2);
+        for inner in inners {
+            assert!(
+                inner.from.as_subquery().is_some(),
+                "the CTE name must become a FROM subquery, got {:?}",
+                inner.from
+            );
+        }
     }
 }

@@ -1200,6 +1200,9 @@ fn eval_having_string_method(
                     Some(QueryValue::Int(n)) => (n.max(1) - 1) as usize,
                     _ => return QueryValue::Null,
                 };
+                if matches!(&len_val, Some(QueryValue::Int(n)) if *n < 0) {
+                    return QueryValue::Null; // negative length: NULL on every path
+                }
                 let chars: Vec<char> = s.chars().collect();
                 if start_char >= chars.len() {
                     return QueryValue::Str(String::new());
@@ -2125,6 +2128,9 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
                                     Some(QueryValue::Int(n)) => (n.max(1) - 1) as usize,
                                     _ => return QueryValue::Null,
                                 };
+                                if matches!(&len_val, Some(QueryValue::Int(n)) if *n < 0) {
+                                    return QueryValue::Null; // negative length: NULL on every path
+                                }
                                 let chars: Vec<char> = s.chars().collect();
                                 if start_char >= chars.len() {
                                     return QueryValue::Str(String::new());
@@ -2278,6 +2284,9 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
                             Some(QueryValue::Int(n)) => (n.max(1) - 1) as usize,
                             _ => return QueryValue::Null,
                         };
+                        if matches!(&len_val, Some(QueryValue::Int(n)) if *n < 0) {
+                            return QueryValue::Null; // negative length: NULL on every path
+                        }
                         // Work in char positions to avoid UTF-8 byte-boundary panics.
                         let chars: Vec<char> = s.chars().collect();
                         if start_char >= chars.len() {
@@ -2865,6 +2874,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             // The retained-late path carries indices forward and sorts in
             // stage_runner, so it never reaches here with rows to sort; guard on
             // carry so we never emit a spurious note for a late-sorted query.
+            let mut cut_by_limit = false;
             if self.carry.is_none() {
                 // A FROM-subquery defers its LIMIT to the post-scan semi-join in
                 // run.rs (truncating here would cap rows the semi-join has not yet
@@ -2912,6 +2922,9 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
                         if let Some(limit) = self.plan.limit {
                             if rows.len() > limit as usize {
                                 rows.truncate(limit as usize);
+                                // Rows were cut: flag it like the deferred/reachable
+                                // path does, so `--all`, cached and scan agree.
+                                cut_by_limit = limit > 0;
                                 if let Some(v) = &mut row_src {
                                     v.truncate(limit as usize);
                                 }
@@ -2933,6 +2946,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
                     if let Some(limit) = self.plan.limit {
                         if rows.len() > limit as usize {
                             rows.truncate(limit as usize);
+                            cut_by_limit = limit > 0;
                             if let Some(v) = &mut row_src {
                                 v.truncate(limit as usize);
                             }
@@ -2947,7 +2961,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
                     columns,
                     row_count: rows.len() as u64,
                     rows,
-                    truncated: self.truncated || scan_limit_hit,
+                    truncated: self.truncated || scan_limit_hit || cut_by_limit,
                     error: None,
                     note,
                     viz: None,
@@ -3714,7 +3728,11 @@ pub(crate) fn cast_query_value(
             // Non-finite floats (NaN/±inf) have no integer representation → NULL,
             // matching Float→Bool's NaN→NULL rule (OQL-63).
             QueryValue::Float(f) => {
-                if f.is_finite() {
+                // Out of the 64-bit INT range: NULL (not a silent saturation).
+                if f.is_finite()
+                    && f >= -9.223_372_036_854_775_808e18
+                    && f < 9.223_372_036_854_775_808e18
+                {
                     QueryValue::Int(f as i64)
                 } else {
                     QueryValue::Null
@@ -3854,7 +3872,7 @@ pub(crate) fn apply_window_functions(
         for (row_idx, row) in rows.iter().enumerate() {
             let key: String = part_indices
                 .iter()
-                .map(|&i| format!("{:?}", row.get(i).unwrap_or(&QueryValue::Null)))
+                .map(|&i| canonical_distinct_key(row.get(i).unwrap_or(&QueryValue::Null)))
                 .collect::<Vec<_>>()
                 .join("|");
             let part_idx = *part_map.entry(key).or_insert_with(|| {

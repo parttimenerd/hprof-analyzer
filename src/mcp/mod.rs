@@ -1985,9 +1985,7 @@ fn run_query_on_dump(
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.0))?;
     let plan = query::optimize::optimize(plan, &q, &query::optimize::SchemaStats::default());
     let flat_plans = vec![(q, plan)];
-    let uses_subqueries = flat_plans.iter().any(|(_, p)| {
-        p.from_subplan.is_some() || !p.in_subplans.is_empty() || !p.exists_subplans.is_empty()
-    });
+    let uses_subqueries = flat_plans.iter().any(|(_, p)| p.uses_subqueries());
     // VALUES-only queries have no heap FROM source; short-circuit them before the
     // heap scan so `SELECT * FROM (VALUES ...)` returns inline rows (mirrors
     // `run_oql_query` in lib.rs).

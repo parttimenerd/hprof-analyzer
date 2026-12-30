@@ -368,11 +368,17 @@ pub fn refwalk_field_levels(q: &crate::query::ast::Query) -> Vec<(usize, String)
     for item in &q.select {
         match item {
             SelectItem::Attr(a) => collect_attr(a, &mut out, true, 0),
-            SelectItem::Aggregate { arg, .. } => match arg.as_ref() {
-                SelectItem::Attr(a) => collect_attr(a, &mut out, false, 0),
-                SelectItem::Expr(e) => collect_expr(e, &mut out, false),
-                _ => {}
-            },
+            SelectItem::Aggregate { arg, filter, .. } => {
+                match arg.as_ref() {
+                    SelectItem::Attr(a) => collect_attr(a, &mut out, false, 0),
+                    SelectItem::Expr(e) => collect_expr(e, &mut out, false),
+                    _ => {}
+                }
+                // `FILTER (WHERE x.a.b > 0)` walks paths exactly like a WHERE.
+                if let Some(p) = filter {
+                    collect_pred(p, &mut out);
+                }
+            }
             SelectItem::Star => {}
             // path(a, b) carries no RefPath hops to collect.
             SelectItem::Path { .. } => {}
@@ -510,11 +516,16 @@ pub fn refwalk_tail_field_names(q: &crate::query::ast::Query) -> Vec<String> {
     for item in &q.select {
         match item {
             SelectItem::Attr(a) => collect_attr(a, &mut out),
-            SelectItem::Aggregate { arg, .. } => match arg.as_ref() {
-                SelectItem::Attr(a) => collect_attr(a, &mut out),
-                SelectItem::Expr(e) => collect_expr(e, &mut out),
-                _ => {}
-            },
+            SelectItem::Aggregate { arg, filter, .. } => {
+                match arg.as_ref() {
+                    SelectItem::Attr(a) => collect_attr(a, &mut out),
+                    SelectItem::Expr(e) => collect_expr(e, &mut out),
+                    _ => {}
+                }
+                if let Some(p) = filter {
+                    collect_pred(p, &mut out);
+                }
+            }
             SelectItem::Star => {}
             // path(a, b) carries no RefPath hops to collect.
             SelectItem::Path { .. } => {}
@@ -630,8 +641,9 @@ pub fn refwalk_has_length_tail(q: &crate::query::ast::Query) -> bool {
 
     let select_has = q.select.iter().any(|item| match item {
         SelectItem::Attr(a) => attr_has(a),
-        SelectItem::Aggregate { arg, .. } => {
+        SelectItem::Aggregate { arg, filter, .. } => {
             matches!(arg.as_ref(), SelectItem::Attr(a) if attr_has(a))
+                || filter.as_ref().is_some_and(pred_has)
         }
         SelectItem::Expr(e) => expr_has(e),
         _ => false,
@@ -697,8 +709,9 @@ pub fn refwalk_has_address_tail(q: &crate::query::ast::Query) -> bool {
 
     let select_has = q.select.iter().any(|item| match item {
         SelectItem::Attr(a) => attr_has(a),
-        SelectItem::Aggregate { arg, .. } => {
+        SelectItem::Aggregate { arg, filter, .. } => {
             matches!(arg.as_ref(), SelectItem::Attr(a) if attr_has(a))
+                || filter.as_ref().is_some_and(pred_has)
         }
         SelectItem::Expr(e) => expr_has(e),
         _ => false,

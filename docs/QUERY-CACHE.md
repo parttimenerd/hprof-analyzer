@@ -80,9 +80,9 @@ reads stale data.
 | `SELECT <fields> FROM <class> WHERE ...` (also `INSTANCEOF`, globs, regex) on a plain `.hprof` | cache plus a seek to each instance of the matching classes: only those records are read |
 | the same, when the matching classes hold more than a quarter of all objects | full parse (a sequential scan is cheaper than that many seeks) |
 | `toString(x.f)` / `toString(x)`, N-hop reference paths (`n.val.cache.store.size`, `... .@retainedHeapSize`, `toString(n.key.value)`), `@retainedHeapSize` next to field reads, in `WHERE` and `SELECT`, also under `UNION`, on a plain `.hprof` | cache plus seeks: the FROM-class instances, then only the objects each hop reaches, the Strings and `value` arrays `toString` renders, and the cached retained sizes. Same quarter-of-all-objects guard on the FROM class; also a full parse when a hop frontier exceeds 2 million objects |
-| dominators, `@inbounds`/`@outbounds`/`path()`, subqueries, array `FROM`, `INSTANCEOF java.lang.Object`, `@length`/`@objectAddress` path tails, `toString` landing on a bare `char[]`/`byte[]`, `FROM ENTRIES`, `.gz`/`.zip` dumps for field reads | full parse (prints a note) |
+| dominators, `@inbounds`/`@outbounds`/`path()`, `@superclass`/`@category`/`@collectionSize`, `JOIN __classes__`/`__gc_roots__`/`__threads__`, subqueries, array `FROM`, `INSTANCEOF java.lang.Object`, `@length`/`@objectAddress` path tails, `toString` landing on a bare `char[]`/`byte[]`, `FROM ENTRIES`, `.gz`/`.zip` dumps for field reads | full parse (prints a note) |
 
-Results are the same rows in the same order as a full parse, with one
+Results are the same rows in the same order as a full parse (the cached walk visits objects in HPROF record order, as the scan does, so an unordered `LIMIT n`, tie winners and the `truncated` flag agree), with one
 deliberate difference: in the default reachable-only mode, aggregates with a
 `WHERE`/`GROUP BY` over instance fields now skip unreachable objects, as
 `COUNT(*)` by class already did and as `--all` leaves them in. A full parse

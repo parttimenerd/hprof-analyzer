@@ -218,6 +218,7 @@ A `WITH <name> AS (<select>) [, …]` clause may precede the first `SELECT`
 |------|---------|
 | `FROM java.lang.String` | exact class name |
 | `FROM OBJECTS java.lang.String` | identical to the above (`OBJECTS` is an optional MAT no-op keyword) |
+| `FROM OBJECTS OF CLASS java.lang.Number` | MAT spelling of `FROM INSTANCEOF`: the class **and its subclasses** (unlike plain `FROM OBJECTS <class>`, which is exact) |
 | `FROM INSTANCEOF java.lang.Object` | the class and all subclasses (superclass chain only; see below) |
 | `FROM java.util.zip.ZipFile*` | prefix glob: the class itself plus subclasses and `$`-joined inner classes (`ZipFile$Source`) |
 | `FROM "java\.lang\..*"` | class-name regex (double-quoted) |
@@ -435,6 +436,28 @@ SELECT COALESCE(toString(s), "<null>") AS val FROM java.lang.String s
 SELECT COUNT(*) FROM java.lang.Object
 WHERE @usedHeapSize BETWEEN 100 AND 1000
 ```
+
+---
+
+## Arithmetic, NULL and aggregate edge cases
+
+Every execution path (scan, cached, escalated) follows the same rules:
+
+- **Integer arithmetic wraps** like Java `long`: `+`, `-`, `*` (and `SUM`'s running total) overflow
+  silently in two's complement; `/ 0` and `% 0` give `NULL`. If a result must not wrap, `CAST` an
+  operand to `FLOAT`.
+- **`CAST(x AS INT)`** is the 64-bit integer type (there is no narrower type, so
+  `CAST(9000000000 AS INT)` is `9000000000`); a float outside the 64-bit range, `NaN` or an
+  unparsable string gives `NULL`.
+- **Aggregates over nothing**: `COUNT` is `0`; `SUM`, `AVG`, `MIN`, `MAX`, `MEDIAN`, `PERCENTILE`
+  and `STDDEV` are `NULL` when there are no rows or every input is `NULL` (also per group, and for
+  `FILTER`ed aggregates whose filter matches nothing).
+- **`-0.0` and `0.0`** are the same `GROUP BY` / `DISTINCT` key.
+- **`substring(s, start, len)`** with a negative `len` is `NULL`; a `start` past the end gives `""`.
+- **Type errors on constants**: a literal of the wrong type for a string function
+  (`upper(5)`, `substring(s, "a")`, `replace(s, 1, 2)`) is a query error, not a silent `NULL`.
+  (A non-constant operand of the wrong type still evaluates to `NULL` for that row.)
+- **`LAG` / `LEAD`** take a non-negative integer offset; a negative offset is an error.
 
 ---
 
@@ -707,6 +730,11 @@ WHERE @usedHeapSize > (SELECT t.threshold FROM (VALUES (65536)) AS t(threshold))
 
 Column names are declared in `AS alias(col1, col2, …)` and referenced as
 `alias.col1` in JOIN conditions or `@col0`, `@col1`, … by position.
+
+Every tuple must have exactly as many values as the alias declares columns (otherwise the query is
+rejected), and `alias.foo` / `foo` for an undeclared column is an "unknown column" error rather than a
+silent `NULL`. The same check applies to a `FROM (SELECT a, b …) t` subquery with an explicit select
+list (`t.c` is an error); a `SELECT *` subquery is not checked.
 
 ---
 
@@ -1196,7 +1224,8 @@ These constructs produce results matching MAT (modulo the reachability note belo
 | `WHERE`, `ORDER BY`, `LIMIT`, `UNION`, `SELECT DISTINCT` | standard SQL clauses |
 | `LIKE "pattern"` / `NOT LIKE` — SQL globs (`%`, `_`) and regex both accepted | `LIKE "%error%"`, `LIKE ".*error.*"` |
 | `WHERE x INSTANCEOF C` | |
-| `SELECT … AS RETAINED SET`, `SELECT OBJECTS …` | MAT set-operation markers (no-ops here) |
+| `SELECT OBJECTS …` | MAT marker (no-op here) |
+| `SELECT x AS RETAINED SET …` | implemented (full pipeline): every matched object (the *source*) is expanded into its dominator-retained closure. The result always has two columns, the source and `retained`, with one row per (source, retained object) pair (a source retains itself, so `[obj, obj]` is one of its rows); the SELECT list and `ORDER BY` do not shape or sort it. Aggregates with `AS RETAINED SET` are rejected |
 | `<expr> AS <name>` column alias | `@usedHeapSize AS bytes` |
 | `COUNT(*)`, `SUM`, `MIN`, `MAX`, `AVG` | |
 | `classof(x)`, `toString(x)` (String only), `dominators(x)`, `dominatorof(x)` | |

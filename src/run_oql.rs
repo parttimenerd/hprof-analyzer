@@ -134,9 +134,7 @@ pub fn run_oql_escalated(
     // ("flat results shorter than groups describe") — reachable from
     // `heap query` (run_oql_query) while the MCP tool had its own routing.
     // Route here once, for every caller.
-    let uses_subqueries = flat.iter().any(|(_, p)| {
-        p.from_subplan.is_some() || !p.in_subplans.is_empty() || !p.exists_subplans.is_empty()
-    });
+    let uses_subqueries = flat.iter().any(|(_, p)| p.uses_subqueries());
     if uses_subqueries {
         let _ = (union_groups, opts); // groups are rebuilt inside; opts carry
         // reachable_only into the scan (AnalyzeOptions::default() there only
@@ -144,15 +142,22 @@ pub fn run_oql_escalated(
         return query::run::run_single_dump(input, flat, reachable_only);
     }
     let source = crate::source::HprofSource::from(input);
-    let p1 = pass1::Pass1::run(&source, false)?;
+    // Array subscripts / slices (`a.data[1]`, `a.data[1:3]`) seek to the array's
+    // record: when no cached offsets exist, this pass 1 captures them, so the
+    // scan answers exactly what the cached path answers instead of NULL.
+    let want_offsets = flat.iter().any(|(_, p)| p.needs.array_index);
+    #[cfg_attr(not(feature = "native"), allow(unused_mut))]
+    let mut p1 = pass1::Pass1::run(&source, want_offsets)?;
     let id_size = p1.id_size as usize;
     // Read offsets.bin from cache dir if available (written by `heap load`).
+    // Otherwise (array subscripts only) the offsets pass 1 just captured.
     // If absent, array subscript and jsonify return their "no offsets" note.
     #[cfg(feature = "native")]
     let disk_offsets: Vec<u64> = crate::cache::CacheDir::for_dump(std::path::Path::new(input))
         .ok()
         .and_then(|cd| cd.read_hprof_offsets().ok().flatten())
-        .unwrap_or_default();
+        .filter(|o| !o.is_empty())
+        .unwrap_or_else(|| std::mem::take(&mut p1.hprof_offsets));
     #[cfg(not(feature = "native"))]
     let disk_offsets: Vec<u64> = Vec::new();
     // Clone pass1 fields needed by EscalatedJsonifySession before p1 is consumed.
@@ -831,10 +836,8 @@ pub fn warm_split(
     let mut miss = None;
     for (i, pair) in queries.iter().enumerate() {
         let (q, p) = pair;
-        let no_warm_shape = p.from_subplan.is_some()
-            || !p.in_subplans.is_empty()
-            || !p.exists_subplans.is_empty()
-            || matches!(q.from, query::ast::FromSource::Values { .. });
+        let no_warm_shape =
+            p.uses_subqueries() || matches!(q.from, query::ast::FromSource::Values { .. });
         if no_warm_shape {
             continue;
         }

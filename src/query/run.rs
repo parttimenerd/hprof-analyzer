@@ -1540,7 +1540,9 @@ fn drive_resident<R: ClassResolver>(
     driver: &mut ScanDriver<'_, R>,
     dfn_for_scan: Option<&[u32]>,
 ) {
-    for i in 0..cache.n {
+    let order = cache.file_order();
+    for pos in 0..cache.n {
+        let i = order.map_or(pos, |o| o[pos] as usize);
         let kind = cache.p1.kind[i];
         if kind == 3 {
             continue;
@@ -3595,6 +3597,15 @@ pub(crate) fn eval_expr_on_row(
                 QueryValue::Null
             }
         }
+        // `col = "text"` / `col LIKE "text"` is promoted at parse time to the
+        // decoded-String path `RefPath{hops:[col], tail: ToString}` (a heap
+        // String field). In a projected-row context (virtual table, VALUES,
+        // JOIN rows) the column already holds the text: read it.
+        Expr::Attr(Attr::RefPath { hops, tail, .. })
+            if hops.len() == 1 && matches!(tail.as_ref(), Attr::ToString(_)) =>
+        {
+            eval_expr_on_row(&Expr::Attr(Attr::Field(hops[0].clone())), col_names, row)
+        }
         Expr::Attr(Attr::RefPath { hops, tail, .. }) if hops.len() == 1 => {
             // OQL-61: in a projected-row context (VALUES / JOIN / virtual-table
             // rows) a SINGLE-hop `t.col` RefPath is table qualification, not a
@@ -3749,6 +3760,9 @@ fn eval_method_on_qv(
                     Some(QueryValue::Int(n)) => (n.max(1) - 1) as usize,
                     _ => return QueryValue::Null,
                 };
+                if matches!(&len_val, Some(QueryValue::Int(n)) if *n < 0) {
+                    return QueryValue::Null; // negative length: NULL on every path
+                }
                 let chars: Vec<char> = s.chars().collect();
                 if start_char >= chars.len() {
                     return QueryValue::Str(String::new());
@@ -3980,9 +3994,18 @@ fn materialise_join_source(
             let Some(g) = graph else {
                 return (Vec::new(), Vec::new());
             };
+            // Raw (slash-separated) names from a scan graph must be shown in the
+            // dotted display form `classof(x)` uses, or `JOIN __classes__ ON
+            // classof(x) = c.class_name` matches nothing (idempotent on the
+            // already-pretty names of the escalated pipeline).
+            let pretty_names: Vec<String> = g
+                .class_names
+                .iter()
+                .map(|n| crate::report::pretty_class_name(n))
+                .collect();
             let data = crate::query::vtable::VTableData {
                 n: g.n,
-                class_names: &g.class_names,
+                class_names: &pretty_names,
                 class_idx: &g.class_idx,
                 shallow: &g.shallow,
                 retained: &g.retained,
@@ -4446,8 +4469,20 @@ pub fn cache_eligible_with(
     plan: &crate::query::plan::QueryPlan,
     warm: bool,
 ) -> bool {
+    // A plan with a late stage (`@superclass` / `@category` / `@collectionSize`
+    // class metadata, `path(a, b)`, `@inbounds` in WHERE, ...) needs data the
+    // resident walk does not have: it would answer NULL or fail with a bogus
+    // "requires the full analysis pipeline" error. Only the retained-size join
+    // is served here (`retained_resident`); everything else takes the scan.
+    // A `JOIN __classes__ / __gc_roots__ / __threads__` is materialized from the
+    // scan's graph, which the resident walk does not have (the join would drop
+    // every row): it takes the scan.
     let resident = |p: &QueryPlan, pq: &Query| {
-        p.is_resident_only() || (warm && (metadata_only(pq, p) || retained_resident(pq, p)))
+        !p.join_plans
+            .iter()
+            .any(|j| matches!(j.source, crate::query::ast::JoinSource::VirtualTable { .. }))
+            && ((p.late_ops.is_empty() && (p.is_resident_only() || (warm && metadata_only(pq, p))))
+                || (warm && retained_resident(pq, p)))
     };
     fn is_array_name(n: &str) -> bool {
         n.starts_with('[') || n.ends_with("[]")
@@ -4464,6 +4499,8 @@ pub fn cache_eligible_with(
     let head_ok = resident(plan, q)
         && plan.from_subplan.is_none()
         && plan.in_subplans.is_empty()
+        && plan.exists_subplans.is_empty()
+        && !plan.has_join_subquery()
         && from_ok(q);
     // `optimize` preserves `plan.union_branches` positionally against
     // `q.union_branches`, so pair them 1:1. If the counts disagree (defensive),
@@ -4477,6 +4514,8 @@ pub fn cache_eligible_with(
                 resident(bp, bq)
                     && bp.from_subplan.is_none()
                     && bp.in_subplans.is_empty()
+                    && bp.exists_subplans.is_empty()
+                    && !bp.has_join_subquery()
                     && from_ok(bq)
             });
     // The cache has no array lengths (`drive_resident` passes 0), so any
@@ -4698,11 +4737,22 @@ pub fn run_single_source_with_retained(
 /// and per-row cost; beyond it, use an identity `IN` (`@objectId`) or a join.
 const VALUE_IN_MAX_VALUES: usize = 5_000;
 
-/// Rewrite every value `IN (<subquery>)` in `queries` into a literal list. Each
-/// inner query runs through the normal pipeline (so decoded text, paths and
-/// aggregates all work); NULL results are skipped (`x IN (NULL)` never matches).
-/// Returns the rewritten queries plus, per query, whether an inner result was
-/// truncated (the membership set was incomplete, so the outer result is too).
+/// Resolve the non-correlated subqueries the scan machinery cannot (or must not)
+/// evaluate itself into literals, then re-plan:
+///
+/// * a value `IN (<subquery>)` (text / number / path on the left) in WHERE or
+///   HAVING becomes a literal list (`x = v1 OR x = v2 ..`);
+/// * every `IN` / `EXISTS` in HAVING (the group filter has no scan-time sets);
+/// * an `EXISTS` whose inner query itself contains a subquery or a CTE (the
+///   scan machinery nests one level only) becomes `TRUE` / `FALSE`;
+/// * a `JOIN (SELECT ..) AS t` becomes a VALUES join over the inner's rows.
+///
+/// Each inner query runs through the normal pipeline (so decoded text, paths,
+/// aggregates, CTEs and reachability all apply). A NULL inner value is KEPT as a
+/// `x = NULL` term, so `x NOT IN (.., NULL)` is never TRUE (SQL three-valued
+/// logic, like the literal list). Returns the rewritten queries plus, per query,
+/// whether an inner result was truncated (the set was incomplete, so is the
+/// outer result).
 #[allow(clippy::type_complexity)]
 fn resolve_value_in_subqueries(
     source: &crate::source::HprofSource,
@@ -4710,12 +4760,27 @@ fn resolve_value_in_subqueries(
     reachable_only: bool,
     retained: &[u64],
 ) -> std::io::Result<(Vec<(Query, QueryPlan)>, Vec<bool>)> {
-    use crate::query::ast::{CompareOp, Expr, Value};
-    fn has_value_in(p: &Predicate) -> bool {
+    use crate::query::ast::{CompareOp, Expr, JoinSource, Value};
+    /// A subquery in `q` itself (FROM / WHERE / HAVING).
+    fn query_has_subquery(q: &Query) -> bool {
+        q.from.as_subquery().is_some()
+            || q.where_
+                .as_ref()
+                .is_some_and(|w| pred_has_subquery(w, true))
+            || q.having
+                .as_ref()
+                .is_some_and(|h| pred_has_subquery(h, true))
+    }
+    /// `any_kind`: any IN / EXISTS counts (HAVING); otherwise only the kinds the
+    /// scan machinery cannot take (value IN, EXISTS over a nested subquery).
+    fn pred_has_subquery(p: &Predicate, any_kind: bool) -> bool {
         match p {
-            Predicate::And(a, b) | Predicate::Or(a, b) => has_value_in(a) || has_value_in(b),
-            Predicate::Not(a) => has_value_in(a),
-            Predicate::InSubquery { lhs, .. } => crate::query::plan::is_value_in(lhs),
+            Predicate::And(a, b) | Predicate::Or(a, b) => {
+                pred_has_subquery(a, any_kind) || pred_has_subquery(b, any_kind)
+            }
+            Predicate::Not(a) => pred_has_subquery(a, any_kind),
+            Predicate::InSubquery { lhs, .. } => any_kind || crate::query::plan::is_value_in(lhs),
+            Predicate::Exists { inner, .. } => any_kind || query_has_subquery(inner),
             _ => false,
         }
     }
@@ -4734,93 +4799,341 @@ fn resolve_value_in_subqueries(
         reachable_only: bool,
         retained: &'a [u64],
         truncated: bool,
+        /// A `JOIN (SELECT ..)` was turned into a VALUES join (needs a re-lift).
+        joined: bool,
     }
-    fn rewrite(p: &Predicate, cx: &mut Ctx) -> std::io::Result<Predicate> {
+    /// Plan and run one inner query through the full pipeline.
+    fn run_inner(inner: &Query, cx: &mut Ctx) -> std::io::Result<QueryResult> {
         let bad = |m: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, m);
-        Ok(match p {
-            Predicate::And(a, b) => {
-                Predicate::And(Box::new(rewrite(a, cx)?), Box::new(rewrite(b, cx)?))
-            }
-            Predicate::Or(a, b) => {
-                Predicate::Or(Box::new(rewrite(a, cx)?), Box::new(rewrite(b, cx)?))
-            }
-            Predicate::Not(a) => Predicate::Not(Box::new(rewrite(a, cx)?)),
-            Predicate::InSubquery { lhs, inner } if crate::query::plan::is_value_in(lhs) => {
-                let plan =
-                    crate::query::plan::plan_query(inner, crate::query::DEFAULT_PATH_DEPTH_CAP)
-                        .map_err(|e| bad(format!("inner subquery failed: {}", e.0)))?;
-                let plan = crate::query::optimize::optimize(
-                    plan,
-                    inner,
-                    &crate::query::optimize::SchemaStats::default(),
-                );
-                let pair = [((**inner).clone(), plan)];
-                let r = run_single_source_with_retained(
-                    cx.source,
-                    &pair,
-                    cx.reachable_only,
-                    cx.retained,
-                )?
-                .into_iter()
-                .next()
-                .ok_or_else(|| bad("inner subquery returned no result".into()))?;
-                if let Some(e) = r.error {
-                    return Err(bad(format!("inner subquery failed: {e}")));
+        let plan = crate::query::plan::plan_query(inner, crate::query::DEFAULT_PATH_DEPTH_CAP)
+            .map_err(|e| bad(format!("inner subquery failed: {}", e.0)))?;
+        let plan = crate::query::optimize::optimize(
+            plan,
+            inner,
+            &crate::query::optimize::SchemaStats::default(),
+        );
+        let pair = [(inner.clone(), plan)];
+        let r = run_single_source_with_retained(cx.source, &pair, cx.reachable_only, cx.retained)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| bad("inner subquery returned no result".into()))?;
+        if let Some(e) = r.error {
+            return Err(bad(format!("inner subquery failed: {e}")));
+        }
+        cx.truncated |= r.truncated;
+        Ok(r)
+    }
+    /// `lhs [NOT] IN (<inner>)` as literal terms. `having`: the group filter
+    /// evaluates two-valued, so the NULL rules of NOT IN are spelled out.
+    fn resolve_in(
+        lhs: &crate::query::ast::Attr,
+        inner: &Query,
+        negated: bool,
+        having: bool,
+        cx: &mut Ctx,
+    ) -> std::io::Result<Predicate> {
+        let r = run_inner(inner, cx)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut terms = Vec::new();
+        let mut had_null = false;
+        for row in &r.rows {
+            let lit = match row.first() {
+                Some(QueryValue::Str(s)) => Value::Str(s.clone()),
+                Some(QueryValue::Int(i)) => Value::Int(*i),
+                Some(QueryValue::Float(f)) => Value::Float(*f),
+                Some(QueryValue::Bool(b)) => Value::Bool(*b),
+                Some(QueryValue::Null) | None => {
+                    had_null = true;
+                    continue;
                 }
-                cx.truncated |= r.truncated;
-                let mut seen = std::collections::HashSet::new();
-                let mut terms = Vec::new();
-                for row in &r.rows {
-                    let lit = match row.first() {
-                        Some(QueryValue::Str(s)) => Value::Str(s.clone()),
-                        Some(QueryValue::Int(i)) => Value::Int(*i),
-                        Some(QueryValue::Float(f)) => Value::Float(*f),
-                        Some(QueryValue::Bool(b)) => Value::Bool(*b),
-                        _ => continue, // NULL / object refs never match by value
-                    };
-                    if !seen.insert(canonical_distinct_key_pub(&row[0])) {
-                        continue;
-                    }
-                    if terms.len() >= VALUE_IN_MAX_VALUES {
-                        return Err(bad(format!(
-                            "IN (<subquery>) returned more than {VALUE_IN_MAX_VALUES} distinct values; \
-                             narrow the inner query, or compare object identity \
-                             (`@objectId IN (SELECT @objectId ...)`)"
-                        )));
-                    }
+                _ => continue, // object refs never match by value
+            };
+            if !seen.insert(canonical_distinct_key_pub(&row[0])) {
+                continue;
+            }
+            if terms.len() >= VALUE_IN_MAX_VALUES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "IN (<subquery>) returned more than {VALUE_IN_MAX_VALUES} distinct values; \
+                         narrow the inner query, or compare object identity \
+                         (`@objectId IN (SELECT @objectId ...)`)"
+                    ),
+                ));
+            }
+            terms.push(Predicate::Compare {
+                lhs: Expr::Attr(lhs.clone()),
+                op: CompareOp::Eq,
+                rhs: Expr::Lit(lit),
+            });
+        }
+        let lhs_expr = || Expr::Attr(lhs.clone());
+        Ok(match (negated, having) {
+            // `x IN (.., NULL)`: the NULL term is UNKNOWN, i.e. never matches.
+            (false, _) => balanced_or(terms),
+            (true, false) => {
+                // Three-valued WHERE: a NULL member makes `NOT IN` UNKNOWN.
+                if had_null {
                     terms.push(Predicate::Compare {
-                        lhs: Expr::Attr(lhs.clone()),
+                        lhs: lhs_expr(),
                         op: CompareOp::Eq,
-                        rhs: Expr::Lit(lit),
+                        rhs: Expr::Lit(Value::Null),
                     });
                 }
-                balanced_or(terms)
+                Predicate::Not(Box::new(balanced_or(terms)))
+            }
+            (true, true) => {
+                // Two-valued HAVING: NOT IN is never TRUE when the set holds a
+                // NULL or the left side is NULL, and TRUE for an empty set.
+                if had_null {
+                    Predicate::Bool(false)
+                } else if terms.is_empty() {
+                    Predicate::Bool(true)
+                } else {
+                    Predicate::And(
+                        Box::new(Predicate::Compare {
+                            lhs: lhs_expr(),
+                            op: CompareOp::IsNotNull,
+                            rhs: Expr::Lit(Value::Null),
+                        }),
+                        Box::new(Predicate::Not(Box::new(balanced_or(terms)))),
+                    )
+                }
+            }
+        })
+    }
+    fn rewrite(p: &Predicate, cx: &mut Ctx, having: bool) -> std::io::Result<Predicate> {
+        Ok(match p {
+            Predicate::And(a, b) => Predicate::And(
+                Box::new(rewrite(a, cx, having)?),
+                Box::new(rewrite(b, cx, having)?),
+            ),
+            Predicate::Or(a, b) => Predicate::Or(
+                Box::new(rewrite(a, cx, having)?),
+                Box::new(rewrite(b, cx, having)?),
+            ),
+            Predicate::Not(a) => match &**a {
+                Predicate::InSubquery { lhs, inner }
+                    if having || crate::query::plan::is_value_in(lhs) =>
+                {
+                    resolve_in(lhs, inner, true, having, cx)?
+                }
+                _ => Predicate::Not(Box::new(rewrite(a, cx, having)?)),
+            },
+            Predicate::InSubquery { lhs, inner }
+                if having || crate::query::plan::is_value_in(lhs) =>
+            {
+                resolve_in(lhs, inner, false, having, cx)?
+            }
+            Predicate::Exists { inner, negated } if having || query_has_subquery(inner) => {
+                let r = run_inner(inner, cx)?;
+                Predicate::Bool((r.row_count > 0) != *negated)
             }
             other => other.clone(),
         })
     }
-    fn rewrite_query(q: &Query, cx: &mut Ctx) -> std::io::Result<Query> {
-        let mut q = q.clone();
-        if let Some(w) = &q.where_ {
-            if has_value_in(w) {
-                q.where_ = Some(rewrite(w, cx)?);
+    /// `FROM (SELECT * FROM C c [WHERE w] ..) t`: the inner rows are whole objects,
+    /// with no named columns for `t.qty` to read. The outer is the same objects, so
+    /// it scans `C` itself: the inner WHERE is merged into the outer WHERE when the
+    /// inner has nothing else, otherwise the outer keeps only the objects the inner
+    /// selects (`@objectId IN (SELECT @objectId ...)`).
+    fn star_subquery(q: &Query) -> Option<&Query> {
+        let inner = q.from.as_subquery()?;
+        (inner.select.len() == 1
+            && matches!(inner.select[0], crate::query::ast::SelectItem::Star)
+            && inner.joins.is_empty()
+            && inner.group_by.is_empty()
+            && inner.having.is_none()
+            && inner.union_branches.is_empty()
+            && inner.intersect_branches.is_empty()
+            && inner.except_branches.is_empty()
+            && !inner.retained_set
+            && matches!(inner.from, crate::query::ast::FromSource::Class(_)))
+        .then_some(inner)
+    }
+    /// `w.qty` written against a CTE name parses as a one-hop path (the alias was
+    /// only bound to the CTE name after the grammar normalized the query). Once the
+    /// CTE is replaced by the class it selects from, `w` IS the object: drop the
+    /// leading hop so the path reads the object's own fields.
+    fn strip_alias_hop(q: &mut Query, alias: &str) {
+        use crate::query::ast::{Attr, Expr, SelectItem};
+        fn attr(a: &mut Attr, alias: &str) {
+            if let Attr::RefPath { hops, tail, .. } = a {
+                if hops.first().is_some_and(|h| h == alias) {
+                    hops.remove(0);
+                    if hops.is_empty() && matches!(**tail, Attr::Field(_)) {
+                        let t = (**tail).clone();
+                        *a = t;
+                    }
+                }
             }
         }
-        q.union_branches = q
-            .union_branches
-            .iter()
-            .map(|b| rewrite_query(b, cx))
-            .collect::<std::io::Result<_>>()?;
+        fn expr(e: &mut Expr, alias: &str) {
+            match e {
+                Expr::Attr(a) => attr(a, alias),
+                Expr::Lit(_) => {}
+                Expr::Binary { lhs, rhs, .. } | Expr::NullIf { lhs, rhs } => {
+                    expr(lhs, alias);
+                    expr(rhs, alias);
+                }
+                Expr::Unary { arg, .. } => expr(arg, alias),
+                Expr::Method { receiver, args, .. } => {
+                    expr(receiver, alias);
+                    args.iter_mut().for_each(|a| expr(a, alias));
+                }
+                Expr::Aggregate { arg, .. } => item(arg, alias),
+                Expr::Case { branches, else_ } => {
+                    for (p, t) in branches.iter_mut() {
+                        pred(p, alias);
+                        expr(t, alias);
+                    }
+                    if let Some(e) = else_ {
+                        expr(e, alias);
+                    }
+                }
+                Expr::Coalesce(args) => args.iter_mut().for_each(|a| expr(a, alias)),
+                Expr::Cast { expr: inner, .. } => expr(inner, alias),
+            }
+        }
+        fn pred(p: &mut Predicate, alias: &str) {
+            match p {
+                Predicate::And(a, b) | Predicate::Or(a, b) => {
+                    pred(a, alias);
+                    pred(b, alias);
+                }
+                Predicate::Not(a) => pred(a, alias),
+                Predicate::Compare { lhs, rhs, .. } => {
+                    expr(lhs, alias);
+                    expr(rhs, alias);
+                }
+                _ => {}
+            }
+        }
+        fn item(it: &mut SelectItem, alias: &str) {
+            match it {
+                SelectItem::Attr(a) => attr(a, alias),
+                SelectItem::Expr(e) => expr(e, alias),
+                SelectItem::Aggregate { arg, filter, .. } => {
+                    item(arg, alias);
+                    if let Some(p) = filter {
+                        pred(p, alias);
+                    }
+                }
+                SelectItem::Window { arg, over, .. } => {
+                    if let Some(a) = arg {
+                        expr(a, alias);
+                    }
+                    over.partition_by.iter_mut().for_each(|e| expr(e, alias));
+                    over.order_by.iter_mut().for_each(|(e, _)| expr(e, alias));
+                }
+                _ => {}
+            }
+        }
+        q.select.iter_mut().for_each(|it| item(it, alias));
+        if let Some(w) = q.where_.as_mut() {
+            pred(w, alias);
+        }
+        if let Some(h) = q.having.as_mut() {
+            pred(h, alias);
+        }
+        q.group_by.iter_mut().for_each(|e| expr(e, alias));
+        if let Some(ob) = q.order_by.as_mut() {
+            ob.keys.iter_mut().for_each(|(e, _)| expr(e, alias));
+        }
+    }
+    fn and_opt(a: Option<Predicate>, b: Option<Predicate>) -> Option<Predicate> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(Predicate::And(Box::new(a), Box::new(b))),
+            (a, None) => a,
+            (None, b) => b,
+        }
+    }
+    fn rewrite_query(q: &Query, cx: &mut Ctx) -> std::io::Result<Query> {
+        let mut q = q.clone();
+        if let Some(inner) = star_subquery(&q).cloned() {
+            q.from = inner.from.clone();
+            if let Some(alias) = q.alias.clone() {
+                strip_alias_hop(&mut q, &alias);
+            }
+            if !inner.distinct
+                && inner.order_by.is_none()
+                && inner.limit.is_none()
+                && inner.offset.is_none()
+            {
+                q.where_ = and_opt(inner.where_.clone(), q.where_.take());
+            } else {
+                let mut ids = inner.clone();
+                ids.select = vec![crate::query::ast::SelectItem::Attr(
+                    crate::query::ast::Attr::ObjectId,
+                )];
+                ids.select_aliases = vec![None];
+                ids.distinct = false;
+                let pred = Predicate::InSubquery {
+                    lhs: crate::query::ast::Attr::ObjectId,
+                    inner: Box::new(ids),
+                };
+                q.where_ = and_opt(Some(pred), q.where_.take());
+            }
+        }
+        if let Some(w) = &q.where_ {
+            if pred_has_subquery(w, false) {
+                q.where_ = Some(rewrite(w, cx, false)?);
+            }
+        }
+        if let Some(h) = &q.having {
+            if pred_has_subquery(h, true) {
+                q.having = Some(rewrite(h, cx, true)?);
+            }
+        }
+        // `JOIN (SELECT ..) AS t`: run the inner and join its rows as a VALUES
+        // table, which the join machinery (and its aggregate / GROUP BY lift)
+        // already handles.
+        for j in q.joins.iter_mut() {
+            if let JoinSource::Subquery { query, alias } = &j.source {
+                let r = run_inner(query, cx)?;
+                j.source = JoinSource::Values {
+                    rows: r
+                        .rows
+                        .iter()
+                        .map(|row| row.iter().map(query_value_to_value).collect())
+                        .collect(),
+                    alias: alias.clone(),
+                    columns: r.columns.iter().map(|c| c.name.clone()).collect(),
+                };
+                cx.joined = true;
+            }
+        }
+        for branches in [
+            &mut q.union_branches,
+            &mut q.intersect_branches,
+            &mut q.except_branches,
+        ] {
+            *branches = branches
+                .iter()
+                .map(|b| rewrite_query(b, cx))
+                .collect::<std::io::Result<_>>()?;
+        }
         Ok(q)
     }
-    fn query_has_value_in(q: &Query) -> bool {
-        q.where_.as_ref().is_some_and(has_value_in)
-            || q.union_branches.iter().any(query_has_value_in)
+    fn query_needs_resolve(q: &Query) -> bool {
+        star_subquery(q).is_some()
+            || q.where_
+                .as_ref()
+                .is_some_and(|w| pred_has_subquery(w, false))
+            || q.having
+                .as_ref()
+                .is_some_and(|h| pred_has_subquery(h, true))
+            || q.joins
+                .iter()
+                .any(|j| matches!(j.source, JoinSource::Subquery { .. }))
+            || q.union_branches.iter().any(query_needs_resolve)
+            || q.intersect_branches.iter().any(query_needs_resolve)
+            || q.except_branches.iter().any(query_needs_resolve)
     }
     let mut out = Vec::with_capacity(queries.len());
     let mut truncated = Vec::with_capacity(queries.len());
     for (q, plan) in queries {
-        if !query_has_value_in(q) {
+        if !query_needs_resolve(q) {
             out.push((q.clone(), plan.clone()));
             truncated.push(false);
             continue;
@@ -4830,8 +5143,14 @@ fn resolve_value_in_subqueries(
             reachable_only,
             retained,
             truncated: false,
+            joined: false,
         };
-        let nq = rewrite_query(q, &mut cx)?;
+        let mut nq = rewrite_query(q, &mut cx)?;
+        if cx.joined {
+            // Joins over a heap class see WHERE / GROUP BY / aggregates after the
+            // join: the rewrite the parser applies to VALUES joins.
+            crate::query::join_lift::lift(&mut nq);
+        }
         let np = crate::query::plan::plan_query(&nq, crate::query::DEFAULT_PATH_DEPTH_CAP)
             .map_err(|e| {
                 std::io::Error::new(
@@ -4848,6 +5167,27 @@ fn resolve_value_in_subqueries(
         truncated.push(cx.truncated);
     }
     Ok((out, truncated))
+}
+
+/// A `FROM (VALUES ..)` slot of a flattened set operation (a UNION / INTERSECT /
+/// EXCEPT head or branch next to heap queries) has no heap rows: the scan only
+/// produced a placeholder for it. Run it as rows; the group head leaves LIMIT /
+/// OFFSET to the collapse. `None` for every other slot.
+pub fn values_slot_result(
+    q: &Query,
+    plan: &QueryPlan,
+    slot: usize,
+    groups: &[UnionGroup],
+) -> Option<QueryResult> {
+    if !matches!(q.from, crate::query::ast::FromSource::Values { .. }) {
+        return None;
+    }
+    let mut vq = q.clone();
+    if groups.iter().any(|g| g.head == slot) {
+        vq.limit = None;
+        vq.offset = None;
+    }
+    Some(execute_values_query(&vq, plan))
 }
 
 fn run_single_source_resolved(
@@ -4956,6 +5296,9 @@ fn run_single_source_resolved(
             .enumerate()
             .map(|(slot, result)| {
                 if let Some((q, plan)) = flat.get(slot) {
+                    if let Some(r) = values_slot_result(q, plan, slot, &groups) {
+                        return r;
+                    }
                     if !plan.join_plans.is_empty() {
                         return apply_joins_and_project(result, q, &plan.join_plans, Some(&g));
                     }
@@ -5427,6 +5770,9 @@ fn run_single_source_resolved(
         .enumerate()
         .map(|(slot, result)| {
             if let Some((q, plan)) = flat.get(slot) {
+                if let Some(r) = values_slot_result(q, plan, slot, &groups) {
+                    return r;
+                }
                 if !plan.join_plans.is_empty() && !projected_slots.contains(&slot) {
                     return apply_joins_and_project(result, q, &plan.join_plans, Some(&outer_g));
                 }
@@ -5864,12 +6210,19 @@ pub fn collapse_union_results(
     let mut it = results.drain(..);
     let mut out: Vec<QueryResult> = Vec::with_capacity(groups.len());
     for g in groups {
-        let branch_results: Vec<QueryResult> = (0..g.count)
+        let mut branch_results: Vec<QueryResult> = (0..g.count)
             .map(|_| {
                 it.next()
                     .expect("flat results shorter than groups describe")
             })
             .collect();
+        // `SELECT DISTINCT a UNION ALL SELECT b`: DISTINCT belongs to the head
+        // SELECT only, not to the whole union (plain UNION dedups it all anyway).
+        let head_only_distinct = g.count > 1 && g.union_all;
+        if head_only_distinct && g.distinct {
+            let head = branch_results.remove(0);
+            branch_results.insert(0, stable_dedup(head));
+        }
         let mut result = if g.count == 1 {
             branch_results.into_iter().next().unwrap()
         } else {
@@ -5907,7 +6260,7 @@ pub fn collapse_union_results(
         // DISTINCT: stable first-occurrence dedup on the full row tuple, then
         // apply the deferred per-query LIMIT. This path is only entered when
         // the query carried SELECT DISTINCT; non-distinct queries are untouched.
-        if g.distinct {
+        if g.distinct && !head_only_distinct {
             result = stable_dedup(result);
             if let Some(n) = g.limit {
                 // OFFSET is dropped below, so keep limit + offset rows here.
@@ -6076,6 +6429,9 @@ pub struct ReplCache {
     /// Decoded String values, built on the first `toString(s)` query and kept
     /// for the session (building them re-reads the whole dump).
     pub string_values_memo: std::sync::OnceLock<std::collections::HashMap<u32, String>>,
+    /// Dense indices in HPROF record (file) order, or `None` when dense order
+    /// already is file order (or offsets are unavailable). See [`ReplCache::file_order`].
+    pub file_order_memo: std::sync::OnceLock<Option<Vec<u32>>>,
 }
 
 /// String dense index → `(owner_class, field_label)` referrers.
@@ -6097,6 +6453,40 @@ pub struct StringScanStats {
 }
 
 impl ReplCache {
+    /// Dense indices in the order the scan pipeline visits objects (HPROF record
+    /// order). Dense indices are address-sorted, so a resident walk over
+    /// `0..n` would visit objects in a different order than the scan, making
+    /// unordered `LIMIT n`, tie winners and unsorted row order differ between
+    /// the cached and the scanned answer. `None` = dense order already is file
+    /// order (or the offsets are unavailable): walk `0..n`.
+    pub fn file_order(&self) -> Option<&[u32]> {
+        self.file_order_memo
+            .get_or_init(|| {
+                if self.offsets.len() != self.n {
+                    return None;
+                }
+                let mut prev = 0u64;
+                let mut sorted = true;
+                for &o in &self.offsets {
+                    if o == 0 {
+                        continue;
+                    }
+                    if o < prev {
+                        sorted = false;
+                        break;
+                    }
+                    prev = o;
+                }
+                if sorted {
+                    return None;
+                }
+                let mut v: Vec<u32> = (0..self.n as u32).collect();
+                v.sort_by_key(|&i| (self.offsets[i as usize], i));
+                Some(v)
+            })
+            .as_deref()
+    }
+
     /// Decoded String values for `toString(s)`, computed once per session.
     pub fn string_values_cached(&self) -> std::collections::HashMap<u32, String> {
         self.string_values_memo
@@ -6176,6 +6566,7 @@ impl ReplCache {
             source: source.clone(),
             offsets,
             string_values_memo: std::sync::OnceLock::new(),
+            file_order_memo: std::sync::OnceLock::new(),
         };
         // Write offsets.bin to the default cache dir so future `heap query` runs
         // can use jsonify without a prior `heap load`. Ignore errors — the query
@@ -6281,6 +6672,7 @@ impl ReplCache {
             source: source.clone(),
             offsets,
             string_values_memo: std::sync::OnceLock::new(),
+            file_order_memo: std::sync::OnceLock::new(),
         }))
     }
 

@@ -733,7 +733,46 @@ fn pred_for_each_attr(p: &Predicate, f: &mut impl FnMut(&Attr)) {
 fn reject_unsupported_methods(q: &Query) -> Result<(), QueryError> {
     let mut bad: Option<String> = None;
     let mut arity_err: Option<String> = None;
-    let mut check = |name: &str, arg_count: usize| {
+    let mut type_err: Option<String> = None;
+    let mut check = |name: &str, receiver: &Expr, args: &[Expr]| {
+        let arg_count = args.len();
+        // A constant of the wrong type can never work (`upper(5)`,
+        // `substr(s, "a")`): reject it instead of silently evaluating to NULL.
+        if type_err.is_none() {
+            let lit_kind = |e: &Expr| match e {
+                Expr::Lit(Value::Int(_)) => Some("integer"),
+                Expr::Lit(Value::Float(_)) => Some("float"),
+                Expr::Lit(Value::Bool(_)) => Some("boolean"),
+                Expr::Lit(Value::Str(_)) => Some("string"),
+                _ => None,
+            };
+            let str_recv = matches!(
+                name,
+                "lower" | "upper" | "trim" | "ltrim" | "rtrim" | "strlen" | "substr" | "replace"
+            );
+            if str_recv {
+                if let Some(k) = lit_kind(receiver).filter(|k| *k != "string") {
+                    type_err = Some(format!(
+                        "string function `{name}()` needs a string operand but got the {k} constant"
+                    ));
+                }
+            }
+            let want: Option<(&str, &[usize])> = match name {
+                "substr" => Some(("integer", &[0usize, 1][..])),
+                "replace" => Some(("string", &[0usize, 1][..])),
+                _ => None,
+            };
+            if let Some((ty, positions)) = want {
+                for &p in positions {
+                    if let Some(k) = args.get(p).and_then(lit_kind).filter(|k| *k != ty) {
+                        type_err = Some(format!(
+                            "argument {} of `{name}()` must be {ty}, got the {k} constant",
+                            p + 1
+                        ));
+                    }
+                }
+            }
+        }
         if !crate::query::parse::METHODS.contains(&name) {
             if bad.is_none() {
                 bad = Some(name.to_string());
@@ -825,17 +864,20 @@ fn reject_unsupported_methods(q: &Query) -> Result<(), QueryError> {
     if let Some(msg) = arity_err {
         return Err(QueryError(msg));
     }
+    if let Some(msg) = type_err {
+        return Err(QueryError(msg));
+    }
     Ok(())
 }
 
-fn check_method_arity_in_expr(e: &Expr, check: &mut impl FnMut(&str, usize)) {
+fn check_method_arity_in_expr(e: &Expr, check: &mut impl FnMut(&str, &Expr, &[Expr])) {
     match e {
         Expr::Method {
             receiver,
             name,
             args,
         } => {
-            check(name.as_str(), args.len());
+            check(name.as_str(), &**receiver, args.as_slice());
             check_method_arity_in_expr(receiver, check);
             for a in args {
                 check_method_arity_in_expr(a, check);
@@ -868,7 +910,10 @@ fn check_method_arity_in_expr(e: &Expr, check: &mut impl FnMut(&str, usize)) {
     }
 }
 
-fn check_method_arity_in_select_item(item: &SelectItem, check: &mut impl FnMut(&str, usize)) {
+fn check_method_arity_in_select_item(
+    item: &SelectItem,
+    check: &mut impl FnMut(&str, &Expr, &[Expr]),
+) {
     use crate::query::ast::SelectItem as SI;
     match item {
         SI::Expr(e) => check_method_arity_in_expr(e, check),
@@ -883,7 +928,7 @@ fn check_method_arity_in_select_item(item: &SelectItem, check: &mut impl FnMut(&
     }
 }
 
-fn check_method_arity_in_pred(pred: &Predicate, check: &mut impl FnMut(&str, usize)) {
+fn check_method_arity_in_pred(pred: &Predicate, check: &mut impl FnMut(&str, &Expr, &[Expr])) {
     match pred {
         Predicate::And(a, b) | Predicate::Or(a, b) => {
             check_method_arity_in_pred(a, check);
@@ -1081,12 +1126,138 @@ fn reject_reference_array_on_instance(q: &Query) -> Result<(), QueryError> {
     Ok(())
 }
 
+/// Visit every `Attr` reachable from a query's own clauses (SELECT list incl.
+/// aggregate arguments / FILTERs / window keys, WHERE, GROUP BY, HAVING, ORDER BY).
+fn query_each_attr(q: &Query, f: &mut impl FnMut(&Attr)) {
+    fn item(it: &SelectItem, f: &mut dyn FnMut(&Attr)) {
+        match it {
+            SelectItem::Attr(a) => f(a),
+            SelectItem::Aggregate { arg, filter, .. } => {
+                item(arg, f);
+                if let Some(p) = filter {
+                    pred_for_each_attr(p, &mut |a| f(a));
+                }
+            }
+            SelectItem::Expr(e) => expr_for_each_attr(e, &mut |a| f(a)),
+            SelectItem::Window { arg, over, .. } => {
+                if let Some(e) = arg {
+                    expr_for_each_attr(e, &mut |a| f(a));
+                }
+                for e in &over.partition_by {
+                    expr_for_each_attr(e, &mut |a| f(a));
+                }
+                for (e, _) in &over.order_by {
+                    expr_for_each_attr(e, &mut |a| f(a));
+                }
+            }
+            _ => {}
+        }
+    }
+    for it in &q.select {
+        item(it, f);
+    }
+    if let Some(p) = &q.where_ {
+        pred_for_each_attr(p, f);
+    }
+    for e in &q.group_by {
+        expr_for_each_attr(e, f);
+    }
+    if let Some(p) = &q.having {
+        pred_for_each_attr(p, f);
+    }
+    if let Some(ob) = &q.order_by {
+        for (e, _) in &ob.keys {
+            expr_for_each_attr(e, f);
+        }
+    }
+}
+
+/// A derived table (`(VALUES ..) AS v(a, b)` / `(SELECT a, b FROM ..) t`) has a
+/// fixed column list: `v.foo` / `t.foo` for a column it does not declare used to
+/// read silently as NULL. Reject it with the declared columns listed. Skipped
+/// when JOINs add columns, or when the inner SELECT is `*` / has dotted names
+/// (its shape is not known here).
+fn validate_derived_columns(q: &Query) -> Result<(), QueryError> {
+    if !q.joins.is_empty() {
+        return Ok(());
+    }
+    let (cols, alias, what): (Vec<String>, String, &str) = match &q.from {
+        FromSource::Values { columns, alias, .. } => (columns.clone(), alias.clone(), "VALUES"),
+        FromSource::Subquery(inner) => {
+            if !inner.union_branches.is_empty()
+                || inner.select.iter().any(|s| {
+                    matches!(
+                        s,
+                        SelectItem::Star | SelectItem::Path { .. } | SelectItem::Jsonify { .. }
+                    )
+                })
+            {
+                return Ok(());
+            }
+            let cols: Vec<String> = crate::query::execute::query_columns(inner)
+                .into_iter()
+                .map(|c| c.name)
+                .collect();
+            if cols.iter().any(|c| c.contains('.') || c.starts_with('@')) {
+                return Ok(());
+            }
+            (cols, q.alias.clone().unwrap_or_default(), "subquery")
+        }
+        _ => return Ok(()),
+    };
+    let own_aliases: Vec<&str> = q
+        .select_aliases
+        .iter()
+        .flatten()
+        .map(|s| s.as_str())
+        .collect();
+    let known = |c: &str| {
+        cols.iter().any(|x| x.eq_ignore_ascii_case(c))
+            || own_aliases.iter().any(|x| x.eq_ignore_ascii_case(c))
+            || c.starts_with('@')
+            || crate::query::parse::is_hidden_key(c)
+    };
+    let mut bad: Option<String> = None;
+    query_each_attr(q, &mut |a| {
+        let col = match a {
+            Attr::Field(n) if !n.contains('.') => Some(n.as_str()),
+            Attr::RefPath { hops, tail, .. }
+                if hops.len() == 1 && !alias.is_empty() && hops[0] == alias =>
+            {
+                match tail.as_ref() {
+                    Attr::Field(n) => Some(n.as_str()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(c) = col {
+            if bad.is_none() && !known(c) {
+                bad = Some(c.to_string());
+            }
+        }
+    });
+    match bad {
+        Some(c) => Err(QueryError(format!(
+            "unknown column `{c}` on {what} table{}; available columns: {}",
+            if alias.is_empty() {
+                String::new()
+            } else {
+                format!(" `{alias}`")
+            },
+            cols.join(", ")
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
     // Lower @valueArray to a 1-hop RefPath before any planning so all
     // downstream logic (needs analysis, refwalk op emission) sees it as a
     // standard RefPath and handles it for free.
     let q_owned = rewrite_value_array_in_query(q.clone());
     let q = &q_owned;
+    validate_derived_columns(q)?;
 
     // VALUES inline table: executed without any heap scan.
     // Return a stub plan; `run_single_dump` (and `run_oql_escalated`) short-circuit
@@ -1220,6 +1391,13 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
     }
     let mut exists_subplans = Vec::new();
     if let Some(pred) = &q.where_ {
+        collect_exists_subplans(pred, &mut exists_subplans, depth_cap)?;
+    }
+    // HAVING subqueries are registered like WHERE ones so the plan reports "has
+    // subqueries" (warm / cached routing must not answer such a query itself);
+    // the driver resolves them to literals before the scan (`run::resolve_...`).
+    if let Some(pred) = &q.having {
+        collect_in_subplans(pred, &mut in_subplans, depth_cap)?;
         collect_exists_subplans(pred, &mut exists_subplans, depth_cap)?;
     }
 
@@ -1507,6 +1685,23 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
     // Register needs for GROUP BY key expressions.
     for ge in &q.group_by {
         expr_for_each_attr(ge, &mut |a| note_attr_need_attr(a, &mut needs));
+    }
+    // An ORDER BY key that decodes text (`ORDER BY length(toString(x.name))`) needs
+    // the string-values table like a projected `toString`.
+    if let Some(ob) = &q.order_by {
+        for (key, _) in &ob.keys {
+            let mut decodes = expr_has_string_method(key);
+            expr_for_each_attr(key, &mut |a| match a {
+                Attr::ToString(_) => decodes = true,
+                Attr::RefPath { tail, .. } if matches!(tail.as_ref(), Attr::ToString(_)) => {
+                    decodes = true
+                }
+                _ => {}
+            });
+            if decodes {
+                needs.string_values = true;
+            }
+        }
     }
 
     // True when any aggregate arg is a compound SelectItem::Expr — i.e. the arg
@@ -1873,12 +2068,35 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
     let where_hops = q.where_.as_ref().map(pred_refpath_hops).unwrap_or(0);
     // `v.lab` naming a JOIN-source column is a row column, not a heap path.
     let join_aliases: Vec<&str> = q.joins.iter().map(|j| j.source.alias()).collect();
+    // ORDER BY keys walk paths exactly like projected columns (resolved late,
+    // after the walk), so their hops count toward the projection-only walk.
+    let order_hops = q
+        .order_by
+        .iter()
+        .flat_map(|ob| ob.keys.iter().map(|(e, _)| e))
+        .map(|e| {
+            let mut max = 0usize;
+            expr_for_each_attr(e, &mut |a| {
+                if let Attr::RefPath { hops, role, .. } = a {
+                    if !hops.is_empty()
+                        && *role != RefRole::ForeignHead
+                        && !join_aliases.contains(&hops[0].as_str())
+                    {
+                        max = max.max(hops.len());
+                    }
+                }
+            });
+            max
+        })
+        .max()
+        .unwrap_or(0);
     let select_hops = q
         .select
         .iter()
         .map(|it| select_refpath_hops_excl(it, &join_aliases))
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(order_hops);
     // GROUP BY expressions may contain RefPath hops (e.g. GROUP BY s.value.@objectAddress).
     // These can't be resolved at scan time (the ref graph doesn't exist yet), so we treat
     // them as projection-only RefPaths and force carry mode + P2 finalization so the
@@ -2254,18 +2472,15 @@ fn collect_in_subplans(
         Predicate::InSubquery { lhs, inner } => {
             enforce_in_subquery_projection(lhs, inner)?;
             let inner_plan = plan_query(inner, depth_cap)?;
-            // A VALUE `IN` is resolved by running its inner query first, so the
-            // inner may itself contain value `IN`s (they resolve recursively);
-            // identity IN / EXISTS / FROM-subqueries stay one level deep.
-            let nested_non_value = inner_plan.from_subplan.is_some()
-                || !inner_plan.exists_subplans.is_empty()
-                || inner_plan.in_subplans.iter().any(|i| !is_value_in(&i.lhs));
-            if (is_value_in(lhs) && nested_non_value)
-                || (!is_value_in(lhs) && plan_has_subqueries(&inner_plan))
-            {
+            // A VALUE `IN` is resolved by running its inner query through the full
+            // pipeline first, so the inner may contain any subquery (or CTE) of
+            // its own; an identity IN is matched inside the scan, one level deep.
+            if !is_value_in(lhs) && plan_has_subqueries(&inner_plan) {
                 return Err(QueryError(
-                    "nested subqueries are not supported: the inner query of IN (<subquery>) \
-                     must not itself contain IN, EXISTS, or FROM (<subquery>) clauses"
+                    "nested subqueries are not supported: the inner query of an identity \
+                     IN (<subquery>) (`@objectId IN (SELECT @objectId ...)`) must not itself \
+                     contain IN, EXISTS, FROM (<subquery>) or a CTE; compare a value instead \
+                     (`x.field IN (SELECT ...)`)"
                         .into(),
                 ));
             }
@@ -2307,14 +2522,9 @@ fn collect_exists_subplans(
         }
         Predicate::Not(a) => collect_exists_subplans(a, out, depth_cap),
         Predicate::Exists { inner, negated } => {
+            // An inner with subqueries of its own (or a CTE) is resolved by running
+            // it through the full pipeline first (`run::resolve_value_in_subqueries`).
             let inner_plan = plan_query(inner, depth_cap)?;
-            if plan_has_subqueries(&inner_plan) {
-                return Err(QueryError(
-                    "nested subqueries are not supported: the inner query of EXISTS (<subquery>) \
-                     must not itself contain IN, EXISTS, or FROM (<subquery>) clauses"
-                        .into(),
-                ));
-            }
             reject_virtual_table_inner(&inner_plan, "EXISTS (<subquery>)")?;
             out.push(ExistsSubplan {
                 negated: *negated,
@@ -2729,7 +2939,10 @@ fn select_refpath_hops_excl(it: &SelectItem, join_aliases: &[&str]) -> usize {
                 hops.len()
             }
         }
-        SelectItem::Aggregate { arg, .. } => select_refpath_hops_excl(arg, join_aliases),
+        // An aggregate's FILTER (WHERE ..) walks paths exactly like a WHERE does, so
+        // its hops count too (`SUM(x.v) FILTER (WHERE x.next.v > 0)`).
+        SelectItem::Aggregate { arg, filter, .. } => select_refpath_hops_excl(arg, join_aliases)
+            .max(filter.as_ref().map_or(0, pred_refpath_hops)),
         SelectItem::Expr(e) => {
             let mut max = 0;
             expr_for_each_attr(e, &mut |a| {
@@ -3258,6 +3471,10 @@ fn note_attr_need_attr(a: &Attr, needs: &mut QueryNeeds) {
         }
         // G1: GC-root attrs require the full analyze pipeline.
         Attr::GcRoots | Attr::GcRootInfo | Attr::IsGcRoot => needs.gc_roots = true,
+        // `toHex(<expr>)`: the nested expression's needs apply (`toHex(i.qty)`
+        // reads an instance field). Without this the plan looked metadata-only
+        // and the cached path answered NULL where the scan printed the hex.
+        Attr::ToHex(inner) => expr_for_each_attr(inner, &mut |a| note_attr_need_attr(a, needs)),
         // Array index/slice: resolved in P2 late window via ResolveArrayIndex op.
         Attr::ArrayIndex { .. } | Attr::ArraySlice { .. } => {
             needs.array_index = true;
@@ -3428,12 +3645,34 @@ fn collect_agg_exprs<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
 /// same per-object tail table that serves `x.a.count`). Applied once, right after
 /// parsing, so the planner, the scan and the late phase all see the same query.
 pub(crate) fn normalize_late_leaves(q: &mut Query) {
-    // An expression wrapping an aggregate runs as rows over the aggregate.
-    crate::query::join_lift::lift_aggregate_exprs(q);
-    // A heap query joined to VALUES runs as rows after the join (see join_lift).
-    crate::query::join_lift::lift(q);
+    normalize_late_leaves_impl(q, true);
+}
+
+/// `top`: also apply the structural rewrites (aggregate lifting, JOIN lift). Inner
+/// subqueries (IN / EXISTS / FROM / JOIN sources) only get the leaf lowering.
+fn normalize_late_leaves_impl(q: &mut Query, top: bool) {
+    if top {
+        // An expression wrapping an aggregate runs as rows over the aggregate.
+        crate::query::join_lift::lift_aggregate_exprs(q);
+        // A heap query joined to VALUES runs as rows after the join (see join_lift).
+        crate::query::join_lift::lift(q);
+    }
     if let Some(w) = q.where_.take() {
         q.where_ = Some(normalize_pred(w));
+    }
+    // An aggregate's FILTER (WHERE ..) that walks a path is evaluated in the late
+    // phase for every row (there is no scan-time term split like WHERE's), so ALL
+    // of its plain-field leaves must be lowered, not only those under OR / NOT.
+    for it in &mut q.select {
+        if let SelectItem::Aggregate {
+            filter: Some(p), ..
+        } = it
+        {
+            if pred_uses_heap_path(p) {
+                let owned = std::mem::replace(p, Predicate::Bool(true));
+                *p = lower_pred(owned, RefRole::PredicateCritical);
+            }
+        }
     }
     let join_aliases: Vec<&str> = q.joins.iter().map(|j| j.source.alias()).collect();
     let late_walk = q
@@ -3441,36 +3680,99 @@ pub(crate) fn normalize_late_leaves(q: &mut Query) {
         .iter()
         .any(|it| select_refpath_hops_excl(it, &join_aliases) > 0)
         || q.where_.as_ref().is_some_and(|w| pred_refpath_hops(w) > 0)
-        || q.group_by.iter().any(|e| {
-            let mut n = 0;
-            expr_for_each_attr(e, &mut |a| {
-                if matches!(a, Attr::RefPath { .. }) {
-                    n += 1;
-                }
-            });
-            n > 0
-        });
-    if late_walk {
-        for it in &mut q.select {
-            if let SelectItem::Expr(e) = it {
-                lower_case_conds(e);
-                // Arithmetic / functions mixing a path with a plain field
-                // (`l.next.id * 10 + l.rank`): the field would read NULL late.
-                let mut has_path = false;
+        || q.group_by
+            .iter()
+            .chain(
+                q.order_by
+                    .iter()
+                    .flat_map(|ob| ob.keys.iter().map(|(e, _)| e)),
+            )
+            .any(|e| {
+                let mut n = 0;
                 expr_for_each_attr(e, &mut |a| {
                     if matches!(a, Attr::RefPath { .. }) {
-                        has_path = true;
+                        n += 1;
                     }
                 });
-                if has_path {
-                    let owned = std::mem::replace(e.as_mut(), Expr::Lit(Value::Null));
-                    **e = lower_expr(owned, RefRole::ProjectionOnly);
+                n > 0
+            });
+    if late_walk {
+        fn lower_late_expr(e: &mut Expr) {
+            lower_case_conds(e);
+            // Arithmetic / functions mixing a path with a plain field
+            // (`l.next.id * 10 + l.rank`): the field would read NULL late.
+            let mut has_path = false;
+            expr_for_each_attr(e, &mut |a| {
+                if matches!(a, Attr::RefPath { .. }) {
+                    has_path = true;
                 }
+            });
+            if has_path {
+                let owned = std::mem::replace(e, Expr::Lit(Value::Null));
+                *e = lower_expr(owned, RefRole::ProjectionOnly);
+            }
+        }
+        for it in &mut q.select {
+            match it {
+                SelectItem::Expr(e) => lower_late_expr(e),
+                // `SUM(CASE WHEN x.f < x.next.f THEN 1 END)`: the aggregate argument
+                // is evaluated in the late phase like a projected expression.
+                SelectItem::Aggregate { arg, .. } => {
+                    if let SelectItem::Expr(e) = arg.as_mut() {
+                        lower_late_expr(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A GROUP BY key is the same expression as its SELECT item (the planner
+        // matches them structurally), so it must be lowered identically.
+        for e in &mut q.group_by {
+            lower_late_expr(e);
+        }
+        // An ORDER BY key that walks a path is evaluated late, so a plain field
+        // inside it (`ORDER BY x.next.n * 2 + x.n`) must be a zero-hop path too.
+        if let Some(ob) = &mut q.order_by {
+            for (e, _) in &mut ob.keys {
+                lower_late_expr(e);
             }
         }
     }
-    for b in &mut q.union_branches {
+    for b in q
+        .union_branches
+        .iter_mut()
+        .chain(q.intersect_branches.iter_mut())
+        .chain(q.except_branches.iter_mut())
+    {
         normalize_late_leaves(b);
+    }
+    // Inner queries run as queries of their own: lower their leaves as well.
+    fn pred_inner(p: &mut Predicate) {
+        match p {
+            Predicate::And(a, b) | Predicate::Or(a, b) => {
+                pred_inner(a);
+                pred_inner(b);
+            }
+            Predicate::Not(a) => pred_inner(a),
+            Predicate::InSubquery { inner, .. } | Predicate::Exists { inner, .. } => {
+                normalize_late_leaves_impl(inner, false)
+            }
+            _ => {}
+        }
+    }
+    if let Some(w) = &mut q.where_ {
+        pred_inner(w);
+    }
+    if let Some(h) = &mut q.having {
+        pred_inner(h);
+    }
+    if let FromSource::Subquery(inner) = &mut q.from {
+        normalize_late_leaves_impl(inner, false);
+    }
+    for j in &mut q.joins {
+        if let crate::query::ast::JoinSource::Subquery { query, .. } = &mut j.source {
+            normalize_late_leaves_impl(query, false);
+        }
     }
 }
 
@@ -3498,8 +3800,36 @@ fn normalize_pred_in(p: Predicate, late: bool) -> Predicate {
             Box::new(normalize_pred_in(*b, late)),
         ),
         Predicate::Not(a) => Predicate::Not(Box::new(normalize_pred_in(*a, late))),
+        // One comparison that reads a path AND a plain field of the same row
+        // (`i.next.qty > i.qty`): the scan skips it (it walks a path) and the late
+        // phase has no blob, so the field must be read as a zero-hop path too.
+        Predicate::Compare { .. } if compare_mixes_heap_path_and_field(&p) => {
+            lower_pred(p, RefRole::PredicateCritical)
+        }
         other => other,
     }
+}
+
+/// True if a predicate walks a heap path of the FROM object (not a column of a
+/// JOIN source / outer row, whose paths carry a foreign head).
+fn pred_uses_heap_path(p: &Predicate) -> bool {
+    pred_any_attr(p, |a| {
+        matches!(
+            a,
+            Attr::RefPath { role, .. } if *role != RefRole::ForeignHead
+        ) || matches!(a, Attr::ValueArray)
+    })
+}
+
+/// A comparison that reads a heap path AND a plain instance field (a leaf the
+/// late phase cannot recompute) in the same row.
+fn compare_mixes_heap_path_and_field(p: &Predicate) -> bool {
+    let Predicate::Compare { lhs, rhs, .. } = p else {
+        return false;
+    };
+    pred_uses_heap_path(p)
+        && (expr_any_attr(lhs, |a| matches!(a, Attr::Field(_)))
+            || expr_any_attr(rhs, |a| matches!(a, Attr::Field(_))))
 }
 
 fn lower_attr(a: Attr, role: RefRole) -> Attr {
@@ -3888,6 +4218,32 @@ fn pred_cost_rank(c: PredCost) -> u8 {
 }
 
 impl QueryPlan {
+    /// True when the query needs the two-phase inner-then-outer pipeline: a FROM,
+    /// IN, EXISTS (WHERE or HAVING) or `JOIN (SELECT ..)` subquery. Such a query is
+    /// never answered from the warm cache.
+    pub fn uses_subqueries(&self) -> bool {
+        self.from_subplan.is_some()
+            || !self.in_subplans.is_empty()
+            || !self.exists_subplans.is_empty()
+            || self.has_join_subquery()
+            // A UNION / INTERSECT / EXCEPT branch plans on its own: a subquery in a
+            // non-head branch needs the same two-phase pipeline as in the head.
+            || self.union_branches.iter().any(QueryPlan::uses_subqueries)
+            || self
+                .intersect_branch_plans
+                .iter()
+                .any(QueryPlan::uses_subqueries)
+            || self.except_branch_plans.iter().any(QueryPlan::uses_subqueries)
+    }
+
+    /// True when a `JOIN (SELECT ..) AS t` source is present (see
+    /// [`QueryPlan::uses_subqueries`]).
+    pub fn has_join_subquery(&self) -> bool {
+        self.join_plans
+            .iter()
+            .any(|j| matches!(j.source, crate::query::ast::JoinSource::Subquery { .. }))
+    }
+
     /// Human-readable plan summary for `!explain` / `!plan`.
     pub fn explain(&self) -> String {
         self.explain_inner(0)
@@ -6309,19 +6665,28 @@ mod tests {
     }
 
     #[test]
-    fn nested_exists_subquery_is_rejected_at_plan_time() {
-        // A nested EXISTS (inner has its own EXISTS) must fail at plan time with
-        // an actionable error rather than silently returning wrong results.
+    fn nested_exists_subquery_plans_and_resolves_at_run_time() {
+        // A nested EXISTS (inner has its own EXISTS) plans: the driver resolves the
+        // outer EXISTS by running the inner through the full pipeline first.
         let oql = "SELECT @objectId FROM java.lang.Object \
                    WHERE EXISTS (SELECT * FROM java.lang.Thread \
                                  WHERE EXISTS (SELECT * FROM java.lang.String))";
         let q = parse(oql).expect("parses");
-        let err = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP)
-            .expect_err("nested EXISTS must be rejected at plan time");
-        assert!(
-            err.0.contains("nested subqueries are not supported"),
-            "error must mention nesting: {err:?}"
-        );
+        let plan =
+            plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP).expect("nested EXISTS plans");
+        assert_eq!(plan.exists_subplans.len(), 1);
+        assert!(!plan.exists_subplans[0].plan.exists_subplans.is_empty());
+    }
+
+    #[test]
+    fn having_subqueries_are_registered_in_the_plan() {
+        let oql = "SELECT i.qty, COUNT(*) AS n FROM app.Item i GROUP BY i.qty \
+                   HAVING EXISTS (SELECT j.qty FROM app.Item j) \
+                   AND i.qty IN (SELECT j.qty FROM app.Item j)";
+        let q = parse(oql).expect("parses");
+        let plan = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP).expect("plans");
+        assert_eq!(plan.exists_subplans.len(), 1);
+        assert_eq!(plan.in_subplans.len(), 1);
     }
 
     #[test]
@@ -6396,5 +6761,52 @@ mod correlated_path_tests {
             .unwrap();
         let err = pq(&q).expect_err("correlated path must be rejected");
         assert!(format!("{err:?}").contains("correlated"), "{err:?}");
+    }
+
+    #[test]
+    fn aggregate_filter_path_arms_the_ref_walk() {
+        // The FILTER predicate walks a path like a WHERE: it needs the late walk.
+        let q = parse("SELECT COUNT(*) FILTER (WHERE i.next.qty > 0) AS c FROM app.Item i")
+            .expect("parses");
+        let plan = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP).expect("plans");
+        assert!(plan.needs.ref_walk, "FILTER path must arm ref_walk");
+        assert_eq!(plan.finalize_at, Phase::P2);
+    }
+
+    #[test]
+    fn path_compared_with_field_lowers_the_field_to_a_zero_hop_path() {
+        // `i.next.qty > i.qty`: the row's own field is unreadable in the late
+        // phase, so it is read like a path with no hops.
+        let q = parse("SELECT COUNT(*) FROM app.Item i WHERE i.next.qty > i.qty").expect("parses");
+        let Some(Predicate::Compare { lhs, rhs, .. }) = &q.where_ else {
+            panic!("expected a comparison, got {:?}", q.where_);
+        };
+        assert!(matches!(lhs, Expr::Attr(Attr::RefPath { hops, .. }) if hops.len() == 1));
+        assert!(
+            matches!(rhs, Expr::Attr(Attr::RefPath { hops, .. }) if hops.is_empty()),
+            "rhs must be a zero-hop path, got {rhs:?}"
+        );
+    }
+
+    #[test]
+    fn join_subquery_is_flagged_as_a_subquery_plan() {
+        let q = parse(
+            "SELECT i.qty FROM app.Item i JOIN (SELECT j.qty AS q FROM app.Item j) AS s ON i.qty = s.q",
+        )
+        .expect("parses");
+        let plan = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP).expect("plans");
+        assert!(plan.has_join_subquery());
+        assert!(plan.uses_subqueries());
+    }
+
+    #[test]
+    fn union_branch_subquery_is_flagged_on_the_head_plan() {
+        let q = parse(
+            "SELECT i.qty AS q FROM app.Item i UNION ALL \
+             SELECT t.q AS q FROM (SELECT j.qty AS q FROM app.Item j) t",
+        )
+        .expect("parses");
+        let plan = plan_query(&q, crate::query::DEFAULT_PATH_DEPTH_CAP).expect("plans");
+        assert!(plan.uses_subqueries());
     }
 }

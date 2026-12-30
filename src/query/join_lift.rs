@@ -21,7 +21,9 @@
 
 use std::collections::HashSet;
 
-use crate::query::ast::{Attr, Expr, FromSource, JoinSource, Predicate, Query, SelectItem};
+use crate::query::ast::{
+    Attr, CompareOp, Expr, FromSource, JoinSource, Predicate, Query, SelectItem, Value,
+};
 
 /// Rewrite `q` (and its UNION / INTERSECT / EXCEPT branches) when it joins a
 /// VALUES table to a heap class. Leaves every other query untouched.
@@ -121,7 +123,7 @@ pub(crate) fn lift(q: &mut Query) {
         }
     }
 
-    let mut leaves: Vec<Attr> = Vec::new();
+    let mut leaves: Vec<Leaf> = Vec::new();
     let mut rw = Rewriter {
         cx: &cx,
         leaves: &mut leaves,
@@ -182,7 +184,18 @@ pub(crate) fn lift(q: &mut Query) {
     let mut inner_select: Vec<SelectItem> = Vec::new();
     let mut inner_aliases: Vec<Option<String>> = Vec::new();
     for (i, leaf) in leaves.iter().enumerate() {
-        inner_select.push(SelectItem::Attr(leaf.clone()));
+        inner_select.push(match leaf {
+            Leaf::Attr(a) => SelectItem::Attr(a.clone()),
+            // `x INSTANCEOF C` next to a JOIN column (`.. OR v.tag = "five"`): the
+            // heap query computes the truth value, the outer row query tests it.
+            Leaf::InstanceOf(c) => SelectItem::Expr(Box::new(Expr::Case {
+                branches: vec![(
+                    Predicate::InstanceOf(c.clone()),
+                    Expr::Lit(Value::Bool(true)),
+                )],
+                else_: Some(Box::new(Expr::Lit(Value::Bool(false)))),
+            })),
+        });
         inner_aliases.push(Some(format!("__c{i}")));
     }
     if inner_select.is_empty() {
@@ -259,9 +272,17 @@ impl Cx {
     }
 }
 
+/// One column of the inner heap query.
+#[derive(PartialEq)]
+enum Leaf {
+    Attr(Attr),
+    /// The truth value of `INSTANCEOF <class>` on the FROM object.
+    InstanceOf(String),
+}
+
 struct Rewriter<'a> {
     cx: &'a Cx,
-    leaves: &'a mut Vec<Attr>,
+    leaves: &'a mut Vec<Leaf>,
     alias_ok: bool,
 }
 
@@ -270,14 +291,18 @@ impl Rewriter<'_> {
         if self.cx.is_row_column(a, self.alias_ok) {
             return;
         }
-        let idx = match self.leaves.iter().position(|l| l == a) {
+        let idx = self.leaf_index(Leaf::Attr(a.clone()));
+        *a = Attr::Field(format!("__c{idx}"));
+    }
+
+    fn leaf_index(&mut self, leaf: Leaf) -> usize {
+        match self.leaves.iter().position(|l| *l == leaf) {
             Some(i) => i,
             None => {
-                self.leaves.push(a.clone());
+                self.leaves.push(leaf);
                 self.leaves.len() - 1
             }
-        };
-        *a = Attr::Field(format!("__c{idx}"));
+        }
     }
 
     fn select_item(&mut self, it: &mut SelectItem) {
@@ -350,10 +375,15 @@ impl Rewriter<'_> {
                 self.expr(lhs);
                 self.expr(rhs);
             }
-            Predicate::Bool(_)
-            | Predicate::InstanceOf(_)
-            | Predicate::InSubquery { .. }
-            | Predicate::Exists { .. } => {}
+            Predicate::InstanceOf(c) => {
+                let idx = self.leaf_index(Leaf::InstanceOf(c.clone()));
+                *p = Predicate::Compare {
+                    lhs: Expr::Attr(Attr::Field(format!("__c{idx}"))),
+                    op: CompareOp::Eq,
+                    rhs: Expr::Lit(Value::Bool(true)),
+                };
+            }
+            Predicate::Bool(_) | Predicate::InSubquery { .. } | Predicate::Exists { .. } => {}
         }
     }
 }
@@ -374,8 +404,9 @@ fn pred_has_unliftable(p: &Predicate) -> bool {
             pred_has_unliftable(a) || pred_has_unliftable(b)
         }
         Predicate::Not(a) => pred_has_unliftable(a),
-        Predicate::InstanceOf(_) | Predicate::InSubquery { .. } | Predicate::Exists { .. } => true,
-        Predicate::Compare { .. } | Predicate::Bool(_) => false,
+        Predicate::InSubquery { .. } | Predicate::Exists { .. } => true,
+        // `INSTANCEOF` on the FROM object is carried as a boolean leaf column.
+        Predicate::InstanceOf(_) | Predicate::Compare { .. } | Predicate::Bool(_) => false,
     }
 }
 

@@ -2072,6 +2072,25 @@ impl Pass2 {
         // Runs unconditionally: reachability pruning does not apply (the rows
         // are not heap objects). retained_total is Null here because retained
         // sizes are computed after build by callers that need them.
+        // `graph.class_idx` / `graph.shallow` are compressed away by now (they
+        // live in `class_idx_c` / `shallow_c`). A virtual table (FROM, or JOIN
+        // right-hand side applied by the caller against this graph) tallies per
+        // class from them: restore them, or every class shows 0 instances and
+        // 0 bytes (and a `JOIN __classes__` finds nothing).
+        let uses_vtable = queries.iter().any(|(_, p)| {
+            p.kind == crate::query::plan::StageKind::VirtualTable
+                || p.join_plans
+                    .iter()
+                    .any(|j| matches!(j.source, crate::query::ast::JoinSource::VirtualTable { .. }))
+        });
+        if uses_vtable {
+            if graph.class_idx.is_empty() {
+                graph.class_idx = class_idx_c.restore().unwrap_or_default();
+            }
+            if graph.shallow.is_empty() {
+                graph.shallow = shallow_c.restore().unwrap_or_default();
+            }
+        }
         {
             let has_vtable = queries
                 .iter()

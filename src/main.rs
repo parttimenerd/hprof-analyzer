@@ -5064,9 +5064,7 @@ fn run_queries(input: &str, opts: AnalyzeOptions, json_out: bool) -> io::Result<
     // implements that. When any query uses a FROM- or IN-subquery, route through
     // it so the `query` subcommand fully supports subqueries. The inline path
     // below stays for the common no-subquery case (one scan, no re-parse).
-    let uses_subqueries = parsed.iter().any(|(_, p)| {
-        p.from_subplan.is_some() || !p.in_subplans.is_empty() || !p.exists_subplans.is_empty()
-    });
+    let uses_subqueries = parsed.iter().any(|(_, p)| p.uses_subqueries());
 
     // Cross-phase queries (retained sizes, dominators, N-hop RefPath, edges,
     // gc-roots) cannot be answered by the query-only fast path — it never builds
@@ -5203,6 +5201,9 @@ fn run_queries(input: &str, opts: AnalyzeOptions, json_out: bool) -> io::Result<
             .enumerate()
             .map(|(slot, result)| {
                 if let Some((q, plan)) = flat.get(slot) {
+                    if let Some(r) = query::run::values_slot_result(q, plan, slot, &union_groups) {
+                        return r;
+                    }
                     if !plan.join_plans.is_empty() {
                         return query::run::apply_joins_and_project(
                             result,
@@ -7018,11 +7019,7 @@ fn run_cached(
         if !rest_idx.is_empty() {
             let rest: Vec<_> = rest_idx.iter().map(|&i| parsed[i].clone()).collect();
             let (flat, union_groups) = query::run::expand_union_queries(&rest);
-            let uses_subqueries = rest.iter().any(|(_, p)| {
-                p.from_subplan.is_some()
-                    || !p.in_subplans.is_empty()
-                    || !p.exists_subplans.is_empty()
-            });
+            let uses_subqueries = rest.iter().any(|(_, p)| p.uses_subqueries());
             let values_only = rest
                 .iter()
                 .all(|(q, _)| matches!(q.from, crate::query::ast::FromSource::Values { .. }));
