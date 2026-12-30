@@ -353,6 +353,113 @@
      "21.833333333333332"
     ]
    ]
+  },
+  {
+   "id": "not_plain_field_next_to_tostring",
+   "query": "SELECT i.qty AS a, toString(i.name) AS n FROM app.Item i WHERE NOT (i.qty < 5)",
+   "unordered": true,
+   "rows": [
+    [
+     "10",
+     "ALPHA"
+    ],
+    [
+     "5",
+     "beta"
+    ],
+    [
+     "10",
+     "alpha"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10",
+     "ALPHA"
+    ],
+    [
+     "5",
+     "beta"
+    ],
+    [
+     "10",
+     "alpha"
+    ],
+    [
+     "10",
+     "null"
+    ],
+    [
+     "99",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "not_arith_field_next_to_tostring",
+   "query": "SELECT i.qty AS a, toString(i.name) AS n FROM app.Item i WHERE NOT (0 + (15 - i.qty) < 5)",
+   "unordered": true,
+   "rows": [
+    [
+     "10",
+     "ALPHA"
+    ],
+    [
+     "5",
+     "beta"
+    ],
+    [
+     "10",
+     "alpha"
+    ],
+    [
+     "-3",
+     "null"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10",
+     "ALPHA"
+    ],
+    [
+     "5",
+     "beta"
+    ],
+    [
+     "10",
+     "alpha"
+    ],
+    [
+     "-3",
+     "null"
+    ],
+    [
+     "10",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "or_plain_field_with_tostring",
+   "query": "SELECT i.qty AS a, toString(i.name) AS n FROM app.Item i WHERE i.qty > 50 OR toString(i.name) = \"beta\"",
+   "unordered": true,
+   "rows": [
+    [
+     "5",
+     "beta"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5",
+     "beta"
+    ],
+    [
+     "99",
+     "null"
+    ]
+   ]
   }
  ]
 }

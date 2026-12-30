@@ -1993,6 +1993,29 @@ fn pred_is_subquery_only(p: &Predicate) -> bool {
     }
 }
 
+/// A predicate made only of comparisons the scan already applied (plain instance
+/// fields, `@objectId` ..., see the Compare arm of `eval_late_pred_tri`) and
+/// subquery terms, joined by AND / OR / NOT.
+fn pred_is_scan_applied_only(p: &Predicate) -> bool {
+    match p {
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            pred_is_scan_applied_only(a) && pred_is_scan_applied_only(b)
+        }
+        Predicate::Not(a) => pred_is_scan_applied_only(a),
+        Predicate::InSubquery { .. } | Predicate::Exists { .. } => true,
+        Predicate::Compare { .. } => {
+            pred_has_attr_dyn(p, &|a| matches!(a, Attr::Field(_)))
+                && !pred_has_attr_dyn(p, &|a| {
+                    !matches!(
+                        a,
+                        Attr::Field(_) | Attr::ObjectId | Attr::ObjectAddress | Attr::UsedHeapSize
+                    )
+                })
+        }
+        _ => false,
+    }
+}
+
 fn eval_late_pred_impl(
     p: &Predicate,
     idx: u32,
@@ -2044,6 +2067,10 @@ fn eval_late_pred_tri(
         // subquery term and the late window passes it through as TRUE; negating that
         // pass-through would drop every row.
         Predicate::Not(a) if pred_is_subquery_only(a) => Some(true),
+        // `NOT (i.qty < 5)` over plain fields only: the scan applied the whole term and
+        // the Compare arm below passes each leaf through as TRUE, so negating it would
+        // drop every row (a `toString(..)` in the SELECT list puts the query here).
+        Predicate::Not(a) if pred_is_scan_applied_only(a) => Some(true),
         Predicate::Not(a) => eval_late_pred_tri(a, idx, ret, ctx, like_regexes, carry).map(|v| !v),
         Predicate::Compare { lhs, op, rhs } => {
             // In carry mode, `@length` comparisons were already applied at scan
