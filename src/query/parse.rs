@@ -2216,7 +2216,8 @@ where
                 // `A UNION ALL B UNION C` is `(A UNION ALL B) UNION C`: each branch
                 // remembers the operator in front of it (`Query::union_all` of a
                 // branch); the head flag means "every operator is ALL".
-                head.union_all = union_tail.iter().all(|(_, _, is_all)| *is_all);
+                head.union_all =
+                    !union_tail.is_empty() && union_tail.iter().all(|(_, _, is_all)| *is_all);
                 head.union_branches = union_tail
                     .into_iter()
                     .map(|(mut q, _, is_all)| {

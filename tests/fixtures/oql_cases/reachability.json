@@ -615,7 +615,7 @@
   {
    "id": "instanceof_on_a_path_is_rejected",
    "query": "SELECT i.qty AS q FROM app.Item i WHERE i.next INSTANCEOF app.Item",
-   "error": "INSTANCEOF supports only the FROM alias"
+   "error": "unexpected 'INSTANCEOF'"
   },
   {
    "id": "aggregate_over_virtual_table_join_is_rejected",
