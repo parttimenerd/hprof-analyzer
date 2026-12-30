@@ -66,9 +66,11 @@ _Automated signals pointing to where memory concentrates and what to investigate
 - **One Leak or Many:** _(info)_ the single biggest object, `java.lang.Thread`, retains 76.7% and the top 10 retain 92.6% of the heap; 4 objects each hold ≥1%. See [Top Consumers](#top-consumers).
 - **Class-Loader Reload (Low Count):** _(info)_ `scala.collection.immutable.$colon$colon` is loaded by 2 class loaders (8.6 MB retained) — possible reload, but count is low; investigate only if count grows. See [Duplicate Classes](#duplicate-classes).
 - **Sparse Object Arrays:** _(info)_ 38,119 object arrays are ≤20% full (5.9 MB wasted on null slots) — sparse or multi-dimensional array structures consuming excess memory. Replace with a `HashMap` / `SparseArray`, a `List` that grows on demand, or a dedicated sparse-matrix library. See [Collections](#collections).
-- **Empty-Collection Cemetery:** _(info)_ 5,841 of 6,710 tracked collections (87.0%) are empty, using 364.4 KB (1.2% of the heap) in the empty wrapper objects alone (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
+- **Empty-Collection Cemetery:** _(info)_ 5,841 of 6,710 tracked collections (87.0%) are empty, using 364.4 KB (1.2% of the heap) in the empty wrapper objects alone — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
 
 </details>
+
+<sub>Signal wrong or missing? [Open an issue](https://github.com/parttimenerd/hprof-analyzer/issues), ideally with a dump you redact first ([in the browser](https://parttimenerd.github.io/hprof-analyzer/), Redact mode, or `hprof-analyzer redact`).</sub>
 
 ## Waste Summary
 

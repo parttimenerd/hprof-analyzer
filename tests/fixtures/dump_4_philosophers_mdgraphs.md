@@ -64,9 +64,11 @@ _Automated signals pointing to where memory concentrates and what to investigate
 - **Concentration:** _(info)_ diffuse — no suspect exceeds the threshold; retention is spread across multiple roots. Inspect individual suspects to find the most impactful target. See [Leak Suspects](#leak-suspects).
 - **Heap Shape:** _(info)_ deep — long dominator chains suggest nested collections or linked structures; the depth histogram shows the distribution; use the Big Drops table to find the retaining objects — 90% of objects within depth 7, max depth 28. See [Dominator-Depth Distribution](#dominator-depth-distribution).
 - **One Leak or Many:** _(info)_ the single biggest object, `scala.runtime.LazyVals$`, retains 21.5% and the top 10 retain 44.7% of the heap; 12 objects each hold ≥1%. See [Top Consumers](#top-consumers).
-- **Empty-Collection Cemetery:** _(info)_ 5,542 of 6,393 tracked collections (86.7%) are empty, using 345.5 KB (2.9% of the heap) in the empty wrapper objects alone (1 additional empties are recognized JDK/Scala singleton sentinels — e.g. `scala.Nil$`, `Collections.emptyList()` — expected runtime constants, counted separately in `singleton_sentinels` and excluded from this signal) — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
+- **Empty-Collection Cemetery:** _(info)_ 5,542 of 6,393 tracked collections (86.7%) are empty, using 345.5 KB (2.9% of the heap) in the empty wrapper objects alone — pre-allocated but never populated containers waste object-header overhead at scale. Check whether these containers are genuinely never used: allocate on first insert (lazy init) rather than pre-allocating fields that stay empty. See [Collections](#collections).
 
 </details>
+
+<sub>Signal wrong or missing? [Open an issue](https://github.com/parttimenerd/hprof-analyzer/issues), ideally with a dump you redact first ([in the browser](https://parttimenerd.github.io/hprof-analyzer/), Redact mode, or `hprof-analyzer redact`).</sub>
 
 ## Waste Summary
 
