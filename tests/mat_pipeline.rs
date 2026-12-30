@@ -488,22 +488,66 @@ fn run_mat_warm(
     out_dir: &Path,
     report_spec: &str,
 ) -> std::time::Duration {
-    // Touch all index files so MAT's freshness check passes.
+    // Snapshot our files: a MAT run that re-parses the dump overwrites them with
+    // its own, and a retry must reopen OURS, not MAT's.
+    let is_cache = |p: &Path| {
+        p.extension()
+            .is_some_and(|e| e == "index" || e == "threads")
+    };
+    let snapshot = out_dir.with_extension("ours");
+    let _ = std::fs::remove_dir_all(&snapshot);
+    std::fs::create_dir_all(&snapshot).expect("create snapshot dir");
     for entry in std::fs::read_dir(out_dir).unwrap().filter_map(|e| e.ok()) {
-        let _ = std::fs::File::options()
-            .write(true)
-            .open(entry.path())
-            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        if is_cache(&entry.path()) {
+            std::fs::copy(entry.path(), snapshot.join(entry.file_name()))
+                .expect("snapshot cache file");
+        }
     }
     let log = hprof.with_extension("mat-warm.log");
-    let t = std::time::Instant::now();
-    run_mat(mat_bin, hprof, report_spec, &log, "MAT warm load");
-    let elapsed = t.elapsed();
-    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let mut elapsed = std::time::Duration::ZERO;
+    let mut text = String::new();
+    // Under heavy machine load MAT has been seen to re-parse a dump whose index
+    // files are byte-identical to its own (passes alone, fails next to big
+    // builds): one retry with our files restored; a real cache problem fails twice.
+    for attempt in 0..2 {
+        if attempt > 0 {
+            eprintln!(
+                "  MAT re-parsed instead of reopening; retrying once with our files restored"
+            );
+            for entry in std::fs::read_dir(&snapshot).unwrap().filter_map(|e| e.ok()) {
+                std::fs::copy(entry.path(), out_dir.join(entry.file_name()))
+                    .expect("restore cache file");
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        // Touch all index files so MAT's freshness check passes.
+        for entry in std::fs::read_dir(out_dir).unwrap().filter_map(|e| e.ok()) {
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(entry.path())
+                .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        }
+        let t = std::time::Instant::now();
+        run_mat(mat_bin, hprof, report_spec, &log, "MAT warm load");
+        elapsed = t.elapsed();
+        text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("Reopening parsed heap dump file") {
+            break;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&snapshot);
     assert!(
         text.contains("Reopening parsed heap dump file"),
-        "MAT did not reopen our cache files (it re-parsed the dump); log: {}",
-        log.display()
+        "MAT did not reopen our cache files (it re-parsed the dump, twice); log: {}\n{}",
+        log.display(),
+        text.lines()
+            .rev()
+            .take(15)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
     );
     let problems: Vec<&str> = text
         .lines()

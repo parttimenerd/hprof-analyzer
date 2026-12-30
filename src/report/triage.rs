@@ -476,6 +476,24 @@ pub fn evaluate_triage(r: &Report) -> Vec<TriageSignal> {
     consolidate(r, signals)
 }
 
+/// The map a `…$Node[]` / `…$Entry[]` array is the hash table of (a culprit
+/// resolved below a thread can be a map's table caught mid-resize).
+fn map_table_owner(class: &str) -> Option<&str> {
+    let outer = ["$Node[]", "$Entry[]", "$TreeNode[]"]
+        .iter()
+        .find_map(|suffix| class.strip_suffix(suffix))?;
+    [
+        "java.util.HashMap",
+        "java.util.LinkedHashMap",
+        "java.util.concurrent.ConcurrentHashMap",
+        "java.util.Hashtable",
+        "java.util.WeakHashMap",
+        "java.util.IdentityHashMap",
+    ]
+    .contains(&outer)
+    .then_some(outer)
+}
+
 /// "On thread `main`, the largest stack locals are `X` (4.6 MB) in `frame`
 /// and …" — the code location behind a thread that retains the heap. The
 /// same object usually shows up in several frames (callee and callers); it is
@@ -627,7 +645,12 @@ fn consolidate(r: &Report, mut signals: Vec<TriageSignal>) -> Vec<TriageSignal> 
             .threads
             .threads
             .iter()
-            .filter(|t| t.retained == c.retained)
+            // The culprit is the thread, or the one object below it that holds
+            // (within 5%) all of the thread's heap.
+            .filter(|t| {
+                t.retained == c.retained
+                    || (c.retained <= t.retained && t.retained - c.retained <= t.retained / 20)
+            })
             .max_by_key(|t| t.retained);
         if let Some(t) = thread {
             let hint = thread_locals_hint(t);
@@ -1084,10 +1107,10 @@ impl Rule for HeadlineRetainer {
         let total = r.leaks.total_shallow;
         if let Some(c) = r.primary_culprits.first() {
             let s = &r.leaks.suspects[c.suspect_index];
-            let kind = if s.is_single {
-                "a single object"
-            } else {
-                "a class group"
+            let kind = match map_table_owner(&c.class_name) {
+                Some(map) => format!("the table of a `{map}`"),
+                None if s.is_single => "a single object".to_string(),
+                None => "a class group".to_string(),
             };
             let value_hint = map_entry_value_suffix(&c.class_name, r);
             // Issue-2: a static-held, cache-shaped dominant retainer is reported
@@ -5865,6 +5888,55 @@ mod tests {
         r.collections.collections_by_size.singleton_sentinels = 20_000;
         let s = EmptyCollectionCemetery.eval(&r).unwrap();
         assert!(s.detail.contains("sentinel"), "{}", s.detail);
+    }
+
+    #[test]
+    fn headline_calls_a_map_table_the_table_of_its_map_and_keeps_the_thread_hint() {
+        // memo-cache: the culprit is resolved below the thread to the map's table.
+        let mut r = base_report();
+        r.leaks.total_shallow = 67_000_000;
+        r.leaks.suspects = vec![Suspect {
+            is_single: true,
+            pretty_class: "java.lang.Thread".into(),
+            instance_count: 1,
+            retained: 64_000_000,
+            ..Default::default()
+        }];
+        r.primary_culprits = vec![CulpritRef {
+            class_name: "java.util.concurrent.ConcurrentHashMap$Node[]".into(),
+            suspect_index: 0,
+            retained: 63_200_000,
+            retained_pct: 94.3,
+            ..Default::default()
+        }];
+        r.threads.threads = vec![ThreadInfo {
+            name: Some("main".into()),
+            retained: 64_000_000,
+            significant_frames: vec![SignificantFrame {
+                frame:
+                    "java.util.concurrent.ConcurrentHashMap.transfer (ConcurrentHashMap.java:2458)"
+                        .into(),
+                locals: vec![SignificantLocal {
+                    display_class: "java.util.concurrent.ConcurrentHashMap$Node[]".into(),
+                    retained: 63_200_000,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        let fired = evaluate_triage(&r);
+        let h = fired.iter().find(|s| s.id == "headline-retainer").unwrap();
+        assert!(
+            h.detail.starts_with("`java.util.concurrent.ConcurrentHashMap$Node[]` (the table of a `java.util.concurrent.ConcurrentHashMap`)"),
+            "{}",
+            h.detail
+        );
+        assert!(
+            h.detail.contains("On thread `main`"),
+            "the stack-local hint stays: {}",
+            h.detail
+        );
     }
 
     #[test]

@@ -5194,6 +5194,32 @@ pub(crate) fn resolve_primary_culprits(leaks: &LeakSuspects) -> Vec<crate::repor
                 best = (next.display_class.clone(), next.retained);
             }
         }
+        // A thread is a GC root, not a culprit: when one object below it still
+        // holds (nearly) all of its heap — a collection caught mid-grow, a
+        // request's huge buffer, a map table mid-resize — name that object.
+        // Prefer a container (`ArrayList`, `HashMap`, …) over its backing
+        // array; keep the thread only when no single child qualifies.
+        let thread_at_top = best_i.unwrap_or(0) == 0
+            && (best.0 == "java.lang.Thread"
+                || (s.root_type_label == "Thread" && best.0.ends_with("Thread")));
+        if thread_at_top && suspect_ret > 0 {
+            let holds_nearly_all = |st: &&crate::report::model::PathStep| {
+                st.retained as f64 / suspect_ret as f64 * 100.0 >= CULPRIT_PATH_RETAINED_PCT
+            };
+            let below: Vec<&crate::report::model::PathStep> = s
+                .path
+                .iter()
+                .skip(1)
+                .take_while(|st| holds_nearly_all(st))
+                .collect();
+            let pick = below
+                .iter()
+                .find(|st| container_classes.contains(st.display_class.as_str()))
+                .or_else(|| below.first());
+            if let Some(st) = pick {
+                best = (st.display_class.clone(), st.retained);
+            }
+        }
         CulpritRef {
             class_name: best.0,
             suspect_index: idx,
@@ -7214,5 +7240,76 @@ mod anonymous_inner_tests {
             "com.x.UserProfile",
             "com.x.UserProfile"
         ));
+    }
+}
+
+#[cfg(test)]
+mod thread_culprit_tests {
+    use super::resolve_primary_culprits;
+    use crate::report::model::{LeakSuspects, PathStep, Suspect};
+
+    fn step(class: &str, retained: u64) -> PathStep {
+        PathStep {
+            depth: 0,
+            obj_index_1based: 1,
+            object_index: 0,
+            display_class: class.into(),
+            retained,
+            is_class_mirror: false,
+        }
+    }
+
+    fn thread_suspect(path: Vec<PathStep>) -> LeakSuspects {
+        LeakSuspects {
+            total_shallow: 72_000_000,
+            suspects: vec![Suspect {
+                is_single: true,
+                pretty_class: "java.lang.Thread".into(),
+                instance_count: 1,
+                retained: 68_871_792,
+                root_type_label: "Thread".into(),
+                path,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_thread_is_never_the_culprit_when_one_collection_below_it_holds_everything() {
+        // swiss-cheese dumped mid-grow: Thread → ArrayList → Object[].
+        let leaks = thread_suspect(vec![
+            step("java.lang.Thread", 68_871_792),
+            step("java.util.ArrayList", 68_749_984),
+            step("java.lang.Object[]", 68_749_960),
+        ]);
+        let c = resolve_primary_culprits(&leaks);
+        assert_eq!(c[0].class_name, "java.util.ArrayList");
+        assert_eq!(c[0].retained, 68_749_984);
+    }
+
+    #[test]
+    fn a_thread_holding_only_an_internal_array_names_the_array() {
+        // memo-cache dumped mid-resize: Thread → ConcurrentHashMap$Node[] (the table).
+        let leaks = thread_suspect(vec![
+            step("java.lang.Thread", 68_871_792),
+            step("java.util.concurrent.ConcurrentHashMap$Node[]", 67_100_000),
+        ]);
+        let c = resolve_primary_culprits(&leaks);
+        assert_eq!(
+            c[0].class_name,
+            "java.util.concurrent.ConcurrentHashMap$Node[]"
+        );
+    }
+
+    #[test]
+    fn a_thread_that_spreads_its_heap_stays_the_culprit() {
+        // No single child holds (nearly) all of it: the thread is the answer.
+        let leaks = thread_suspect(vec![
+            step("java.lang.Thread", 68_871_792),
+            step("java.util.ArrayList", 20_000_000),
+        ]);
+        let c = resolve_primary_culprits(&leaks);
+        assert_eq!(c[0].class_name, "java.lang.Thread");
     }
 }

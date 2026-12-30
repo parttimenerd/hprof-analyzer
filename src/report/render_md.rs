@@ -375,10 +375,7 @@ pub fn render_markdown(r: &Report) -> String {
 /// and either an error line or a result table with a row-count footer. Emits
 /// nothing when there are no queries so the document structure is unchanged for
 /// the common (no `--query`) case.
-pub(crate) fn render_custom_queries(
-    queries: &[crate::query::model::QueryResult],
-    out: &mut String,
-) {
+pub fn render_custom_queries(queries: &[crate::query::model::QueryResult], out: &mut String) {
     use std::fmt::Write;
     if queries.is_empty() {
         return;
