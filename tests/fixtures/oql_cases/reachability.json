@@ -1132,6 +1132,73 @@
    "id": "unknown_alias_is_an_error",
    "query": "SELECT z.qty FROM app.Item i",
    "error": "unknown alias or field `z`"
+  },
+  {
+   "id": "startswith_on_a_string_field",
+   "query": "SELECT i.qty AS q, STARTSWITH(i.name, \"be\") AS v, i.name.contains(\"et\") AS c FROM app.Item i WHERE i.qty = 5",
+   "rows": [
+    [
+     "5",
+     "true",
+     "true"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5",
+     "true",
+     "true"
+    ]
+   ]
+  },
+  {
+   "id": "constant_scalar_subquery",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i WHERE i.qty > (SELECT t.k FROM (VALUES (5)) AS t(k))",
+   "rows": [
+    [
+     "2"
+    ]
+   ],
+   "rows_all": [
+    [
+     "4"
+    ]
+   ]
+  },
+  {
+   "id": "to_string_of_the_object_next_to_a_late_column",
+   "query": "SELECT i.qty AS q, toString(i.name) AS t FROM app.Item i WHERE toString(i) LIKE \"app.Item%\" AND i.qty = 5",
+   "rows": [
+    [
+     "5",
+     "beta"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5",
+     "beta"
+    ]
+   ]
+  },
+  {
+   "id": "reference_field_in_address_subquery",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.next IN (SELECT @objectAddress FROM app.Item j WHERE j.qty = 5) ORDER BY q",
+   "rows": [
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "unknown_alias_in_a_filter_is_an_error",
+   "query": "SELECT COUNT(*) FILTER (WHERE z.qty = 1) AS n FROM app.Item i",
+   "error": "unknown alias or field `z`"
   }
  ]
 }

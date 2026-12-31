@@ -827,7 +827,7 @@ fn reject_unsupported_methods(q: &Query) -> Result<(), QueryError> {
             | "getKey"
             | "getValue" => Some(0..=0),
             // One-argument methods:
-            "equals" | "contains" | "get" => Some(1..=1),
+            "equals" | "contains" | "get" | "startsWith" | "endsWith" => Some(1..=1),
             // substr: 1 or 2 args (start, optional length):
             "substr" => Some(1..=2),
             // concat/replace: 1+ or exactly 2 args respectively:
@@ -3087,6 +3087,9 @@ pub fn validate_fields(q: &Query, schema: &dyn FieldSchema) -> Result<(), QueryE
             match item {
                 SelectItem::Attr(a) => check(a),
                 SelectItem::Expr(e) => expr_for_each_attr(e, &mut check),
+                SelectItem::Aggregate {
+                    filter: Some(f), ..
+                } => pred_for_each_attr(f, &mut check),
                 _ => {}
             }
         }

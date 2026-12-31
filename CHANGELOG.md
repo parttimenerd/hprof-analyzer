@@ -26,6 +26,7 @@ All notable changes to hprof-analyzer are documented here.
 - **OQL: windows** — `RANK() OVER (ORDER BY q)` with `q` a SELECT alias works; ties in a window `ORDER BY` are ordered by the rest of the row, so default and `--all` agree.
 - **OQL: `LIKE` matches line breaks** with `%` / `_`; `AVG` over integers is exact; `HAVING SUM(i.qty + 1)` no longer panics; `x.d[0]` over an array column carried through a CTE or subquery.
 - **OQL: an unknown alias or first path hop is an error** (`SELECT z.qty FROM app.Item i`) instead of silent NULLs.
+- **OQL: `STARTSWITH` / `ENDSWITH` / `CONTAINS` (function and method forms) and `.equals()` on String fields; `toString(i)` in a `WHERE` next to a late column; `i.next IN (SELECT @objectAddress ...)` (a reference compares by its address); the documented constant scalar subquery `(SELECT t.c FROM (VALUES (65536)) AS t(c))`; an unknown alias inside an aggregate `FILTER` is an error.**
 - **OQL: a plain field combined with `@retainedHeapSize` (or `@dominatorDepth`, `@dominatorClass`) in one term**, and array subscripts under an aggregate or `GROUP BY`: `WHERE i.qty < i.@retainedHeapSize`, `NOT (field AND retained)`, `field OR retained`, `i.qty + i.@retainedHeapSize`, `ORDER BY retained - field`, `HAVING SUM(field + retained)`, `SUM(x[0])`, `GROUP BY x[0]`. The query is answered over a column-per-attribute inner scan, which every engine evaluates correctly.
 
 ## [0.4.1] — 2026-12-31

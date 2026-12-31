@@ -2605,7 +2605,18 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
                 };
                 Some(self.resolver.is_instance_of(class_id, &spec, None))
             }
-            P::InSubquery { lhs, .. } => Some(self.eval_in_subquery(lhs, src_idx)),
+            P::InSubquery { lhs, .. } => {
+                // A reference field (`i.next IN (SELECT @objectAddress ...)`) is the address of
+                // the object it points to.
+                let field_addr = match lhs {
+                    Attr::Field(_) => match self.project_attr(lhs, src_idx, class_id, blob) {
+                        QueryValue::ObjRef { addr, .. } => addr,
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                Some(self.eval_in_subquery(lhs, src_idx, field_addr))
+            }
             P::Exists { .. } => {
                 // Non-correlated: look up the pre-evaluated bool by encounter
                 // order. The cursor was reset to 0 in `where_passes` before
@@ -2639,7 +2650,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
     /// The outer object's `lhs` attribute value is extracted and tested for
     /// membership in the set (which always stores heap addresses since the inner
     /// is enforced to project `@objectAddress`).
-    fn eval_in_subquery(&self, lhs: &Attr, src_idx: usize) -> bool {
+    fn eval_in_subquery(&self, lhs: &Attr, src_idx: usize, field_addr: Option<u64>) -> bool {
         let idx = self.in_cursor.get();
         self.in_cursor.set(idx + 1);
         let Some(inset) = self.in_sets.get(idx) else {
@@ -2654,6 +2665,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             Attr::ObjectAddress => self.resolver.addr_of(src_idx),
             Attr::ObjectId => Some(src_idx as u64),
             Attr::UsedHeapSize => self.resolver.shallow_of(src_idx).map(|v| v as u64),
+            Attr::Field(_) => field_addr,
             _ => return false,
         };
         match val {
@@ -2752,7 +2764,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
                 };
                 Some(array_instanceof_matches(class_name, &spec, None))
             }
-            P::InSubquery { lhs, .. } => Some(self.eval_in_subquery(lhs, src_idx)),
+            P::InSubquery { lhs, .. } => Some(self.eval_in_subquery(lhs, src_idx, None)),
             P::Exists { .. } => {
                 let idx = self.exists_cursor.get();
                 self.exists_cursor.set(idx + 1);
@@ -4130,6 +4142,21 @@ pub(crate) fn compare_values_3vl(
         } else {
             !is_null
         });
+    }
+    // A reference field compared with a number is a comparison with the object's address
+    // (`i.next IN (SELECT @objectAddress ...)`, `i.next = 4128`).
+    if matches!(op, CompareOp::Eq | CompareOp::Ne) {
+        let as_addr = |r: &QueryValue, n: &QueryValue| -> Option<bool> {
+            match (r, n) {
+                (QueryValue::ObjRef { addr: Some(a), .. }, QueryValue::Int(i)) => {
+                    Some(*a as i64 == *i)
+                }
+                _ => None,
+            }
+        };
+        if let Some(eq) = as_addr(lv, rv).or_else(|| as_addr(rv, lv)) {
+            return Some(if matches!(op, CompareOp::Eq) { eq } else { !eq });
+        }
     }
     if matches!(op, CompareOp::Like | CompareOp::NotLike) {
         let is_like = match (lv, rv) {

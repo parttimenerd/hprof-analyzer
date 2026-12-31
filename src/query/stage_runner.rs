@@ -1536,10 +1536,16 @@ fn eval_late_expr_multi(
             // This lets eval_late_pred_multi act as a unified WHERE evaluator that
             // correctly handles OR predicates mixing toString, retained, and other
             // late attrs (e.g. `toString(s) LIKE '%foo%' OR @retainedHeapSize > 1000`).
-            Attr::ToString(_) => ctx
-                .string_value(idx)
-                .map(|s| QueryValue::Str(s.to_string()))
-                .unwrap_or(QueryValue::Null),
+            Attr::ToString(_) => match ctx.string_value(idx) {
+                Some(s) => QueryValue::Str(s.to_string()),
+                // A non-String object: MAT's `<class> @ 0x<addr>` display, as at scan time.
+                None => match ctx.class_name_of(idx) {
+                    Some(c) if c != "java.lang.String" => {
+                        QueryValue::Str(format!("{c} @ 0x{:x}", ctx.id_map.to_addr(idx)))
+                    }
+                    _ => QueryValue::Null,
+                },
+            },
             // RefPath: walk hops from `idx` and project the tail. This lets
             // eval_late_pred_multi correctly handle WHERE predicates that mix
             // multiple distinct RefPath comparisons (each resolved independently).
@@ -1938,6 +1944,23 @@ fn eval_late_string_method(
                 }
             } else {
                 QueryValue::Null
+            }
+        }
+        // `i.name.contains("l")`, `startsWith`, `endsWith`, `equals` over a String's text.
+        "contains" | "startsWith" | "endsWith" | "startswith" | "endswith" | "equals" => {
+            let arg = args
+                .first()
+                .map(|a| eval_late_expr_multi(a, idx, ret, ctx, like_regexes));
+            match (recv, arg) {
+                (QueryValue::Str(hay), Some(QueryValue::Str(pat))) => {
+                    QueryValue::Bool(match name {
+                        "contains" => hay.contains(pat.as_str()),
+                        "startsWith" | "startswith" => hay.starts_with(pat.as_str()),
+                        "endsWith" | "endswith" => hay.ends_with(pat.as_str()),
+                        _ => *hay == pat,
+                    })
+                }
+                _ => QueryValue::Null,
             }
         }
         "get" => {

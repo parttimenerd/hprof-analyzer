@@ -613,6 +613,28 @@ where
                 }
             });
 
+        // STARTSWITH(a, b) / ENDSWITH(a, b) / CONTAINS(a, b): the function form of the methods.
+        let text2_fn = select! {
+            Token::Ident(s) if matches!(s.to_ascii_lowercase().as_str(), "startswith" | "endswith" | "contains") => s
+        }
+        .then_ignore(just(Token::LParen))
+        .then(expr.clone())
+        .then_ignore(just(Token::Comma))
+        .then(expr.clone())
+        .then_ignore(just(Token::RParen))
+        .map(|((name, a), b): ((String, Expr), Expr)| {
+            let name = match name.to_ascii_lowercase().as_str() {
+                "startswith" => "startsWith",
+                "endswith" => "endsWith",
+                _ => "contains",
+            };
+            Expr::Method {
+                receiver: Box::new(a),
+                name: name.to_string(),
+                args: vec![b],
+            }
+        });
+
         // REPLACE(expr, search, replacement)
         let replace_fn = ident_ci("REPLACE")
             .ignore_then(just(Token::LParen))
@@ -695,6 +717,7 @@ where
             .or(string_fn_1arg)
             .or(substr_fn)
             .or(concat_fn)
+            .or(text2_fn)
             .or(replace_fn)
             .or(coalesce_expr)
             .or(nullif_expr)
@@ -4424,6 +4447,8 @@ pub const FUNCS: &[&str] = &[
 /// completions never drift from the dispatcher. `get(n)` is included here and
 /// gated at plan time by `plan_query_with_opts` (requires --collections).
 pub const METHODS: &[&str] = &[
+    "startsWith",
+    "endsWith",
     "length",
     "size",
     "get",
@@ -4992,6 +5017,22 @@ fn compact_error(src: &str, e: &Rich<'_, Token>, ctx: &ParseContext<'_>) -> Stri
     }
     out
 }
+/// `x > (SELECT t.threshold FROM (VALUES (65536)) AS t(threshold))`: a scalar subquery over a
+/// one-value `VALUES` table is that value. (Other scalar subqueries are not supported.)
+fn fold_constant_scalar_subqueries(src: &str) -> std::borrow::Cow<'_, str> {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?is)\(\s*SELECT\s+[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*\s+FROM\s*\(\s*VALUES\s*\(\s*([^(),]+?)\s*\)\s*\)\s*(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\)\s*\)"#,
+        )
+        .expect("static regex")
+    });
+    if !re.is_match(src) {
+        return src.into();
+    }
+    re.replace_all(src, "($1)").into_owned().into()
+}
 
 /// Rewrite `"<string>".<method>(` → `method("<string",(` so that method calls on
 /// string literals are accepted without requiring a separate Dot token in the lexer.
@@ -5407,7 +5448,8 @@ fn parse_internal(src: &str) -> Result<Query, String> {
     if let Some(msg) = blank_query_message(src) {
         return Err(msg);
     }
-    let src = rewrite_string_dot_method(src);
+    let src = fold_constant_scalar_subqueries(src);
+    let src = rewrite_string_dot_method(&src);
     let src = src.as_ref();
     let toks = tokenize_spanned(src)?;
     parse_tokens(&toks, src, &ParseContext::empty())
@@ -5514,7 +5556,8 @@ pub fn parse_diagnostics(src: &str, ctx: &ParseContext<'_>) -> Result<Query, Vec
         return Err(vec![plain(msg)]);
     }
 
-    let rewritten = rewrite_string_dot_method(src);
+    let folded = fold_constant_scalar_subqueries(src);
+    let rewritten = rewrite_string_dot_method(&folded);
     let src = rewritten.as_ref();
     // Tokenizer errors have no chumsky span to underline; surface the message.
     let toks = match tokenize_spanned(src) {
