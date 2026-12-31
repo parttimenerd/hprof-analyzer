@@ -359,7 +359,9 @@ pub(crate) enum AggAcc {
     Sum { total: QueryValue, any_value: bool },
     /// AVG: tracks running sum and count of non-null numeric values; finalized
     /// as Float(sum/count). Zero numeric values → Null (matches histogram path).
-    Avg { sum: f64, count: i64 },
+    /// `isum` is the exact total of the integer inputs (no 2^53 loss, no wrap); `sum` the
+    /// float inputs.
+    Avg { sum: f64, isum: i128, count: i64 },
     /// STDDEV: collect non-null numeric values for population stddev.
     Stddev { values: Vec<f64> },
     /// MIN: running minimum over numeric values; Null until first non-Null value.
@@ -391,7 +393,11 @@ pub(crate) fn init_agg_acc(item: &SelectItem) -> AggAcc {
                 total: QueryValue::Int(0),
                 any_value: false,
             },
-            AggFunc::Avg => AggAcc::Avg { sum: 0.0, count: 0 },
+            AggFunc::Avg => AggAcc::Avg {
+                sum: 0.0,
+                isum: 0,
+                count: 0,
+            },
             AggFunc::Stddev => AggAcc::Stddev { values: Vec::new() },
             AggFunc::Min => AggAcc::Min { best: None },
             AggFunc::Max => AggAcc::Max { best: None },
@@ -448,11 +454,11 @@ pub(crate) fn fold_agg_acc(acc: &mut AggAcc, value: QueryValue) {
                 _ => {}
             }
         }
-        AggAcc::Avg { sum, count } => {
+        AggAcc::Avg { sum, isum, count } => {
             // AVG: accumulate numeric values; ignore Null and non-numeric.
             match value {
                 QueryValue::Int(v) => {
-                    *sum += v as f64;
+                    *isum += v as i128;
                     *count += 1;
                 }
                 QueryValue::Float(v) => {
@@ -552,9 +558,9 @@ pub(crate) fn finalize_agg_acc(acc: AggAcc) -> QueryValue {
                 QueryValue::Null
             }
         }
-        AggAcc::Avg { sum, count } => {
+        AggAcc::Avg { sum, isum, count } => {
             if count > 0 {
-                QueryValue::Float(sum / count as f64)
+                QueryValue::Float((isum as f64 + sum) / count as f64)
             } else {
                 // AVG with no numeric values → Null (matches histogram path).
                 QueryValue::Null
@@ -1023,6 +1029,15 @@ fn eval_having_expr(
     columns: &[QueryColumn],
     like_regexes: &std::collections::HashMap<String, regex::Regex>,
 ) -> QueryValue {
+    // A grouping expression (not just a plain column) is read from the group's key:
+    // `GROUP BY COALESCE(a, b) HAVING COALESCE(a, b) = 'x'`.
+    if !matches!(e, Expr::Lit(_) | Expr::Aggregate { .. }) {
+        if let Some(i) = query.group_by.iter().position(|g| g == e) {
+            if let Some(v) = key.get(i) {
+                return v.clone();
+            }
+        }
+    }
     match e {
         Expr::Lit(v) => match v {
             Value::Int(n) => QueryValue::Int(*n),
@@ -3071,6 +3086,16 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                                 v => Some((col, v)),
                             }
                         }
+                        // `toHex(i.qty)`: formatted from a plain field, which the late window
+                        // cannot read.
+                        SelectItem::Attr(a @ Attr::ToHex(inner))
+                            if crate::query::plan::expr_is_scan_fields_only(inner) =>
+                        {
+                            match self.project_attr(a, src_idx, class_id, blob) {
+                                QueryValue::Null => None,
+                                v => Some((col, v)),
+                            }
+                        }
                         SelectItem::ToString(_) if !self.from_is_string() => {
                             match self.project_attr(
                                 &Attr::ToString(String::new()),
@@ -3924,6 +3949,18 @@ pub(crate) fn apply_window_functions(
                         return ord;
                     }
                 }
+                // Ties: order by the rest of the row (window columns excluded: they are being
+                // computed), so the numbering does not depend on the order the rows arrived in.
+                let n = rows[a].len().min(rows[b].len());
+                for c in 0..n {
+                    if window_cols.iter().any(|w| w.0 == c) {
+                        continue;
+                    }
+                    let o = total_cmp_query_value(&rows[a][c], &rows[b][c]);
+                    if o != std::cmp::Ordering::Equal {
+                        return o;
+                    }
+                }
                 std::cmp::Ordering::Equal
             });
 
@@ -4113,7 +4150,7 @@ pub(crate) fn compare_values_3vl(
                         } else {
                             pat.clone()
                         };
-                    let anchored = format!("^(?:{effective_pat})$");
+                    let anchored = format!("(?s)^(?:{effective_pat})$");
                     regex::Regex::new(&anchored)
                         .map(|re| re.is_match(s))
                         .unwrap_or(false)
@@ -4307,7 +4344,7 @@ fn collect_like_regexes(
                         } else {
                             pat.clone()
                         };
-                    let anchored = format!("^(?:{effective_pat})$");
+                    let anchored = format!("(?s)^(?:{effective_pat})$");
                     let re = regex::Regex::new(&anchored).map_err(|e| {
                         crate::query::QueryError(format!(
                             "invalid regex in LIKE \"{pat}\": {e} \
@@ -4770,6 +4807,7 @@ pub fn expr_name(e: &Expr) -> String {
                         match arg.as_ref() {
                             SelectItem::Star => "*".to_string(),
                             SelectItem::Attr(a) => attr_name(a),
+                            SelectItem::Expr(e) => expr_name(e),
                             _ => "_".to_string(),
                         }
                     );
@@ -4785,7 +4823,8 @@ pub fn expr_name(e: &Expr) -> String {
             let arg_str = match arg.as_ref() {
                 SelectItem::Star => "*".to_string(),
                 SelectItem::Attr(a) => attr_name(a),
-                _ => unreachable!("Expr::Aggregate arg is always Star or Attr"),
+                SelectItem::Expr(e) => expr_name(e),
+                _ => "_".to_string(),
             };
             format!("{func_name}({arg_str})")
         }

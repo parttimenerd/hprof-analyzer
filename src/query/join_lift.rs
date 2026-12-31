@@ -50,6 +50,36 @@ pub(crate) fn lift(q: &mut Query) {
             _ => return,
         }
     }
+    // `SELECT *` (or the bare alias): the FROM object itself, then every column of the JOIN
+    // sources, like the joined row it stands for.
+    if let Some(al) = q.alias.clone() {
+        if q.select.iter().any(|s| matches!(s, SelectItem::Star)) {
+            if q.select_aliases.len() < q.select.len() {
+                q.select_aliases.resize(q.select.len(), None);
+            }
+            let mut new_sel: Vec<SelectItem> = Vec::new();
+            let mut new_al: Vec<Option<String>> = Vec::new();
+            for (it, a) in q.select.iter().zip(q.select_aliases.iter()) {
+                if matches!(it, SelectItem::Star) {
+                    new_sel.push(SelectItem::Attr(Attr::Field(al.clone())));
+                    new_al.push(Some(al.clone()));
+                    for j in &q.joins {
+                        if let JoinSource::Values { alias, columns, .. } = &j.source {
+                            for c in columns {
+                                new_sel.push(SelectItem::Attr(Attr::Field(format!("{alias}.{c}"))));
+                                new_al.push(Some(c.clone()));
+                            }
+                        }
+                    }
+                } else {
+                    new_sel.push(it.clone());
+                    new_al.push(a.clone());
+                }
+            }
+            q.select = new_sel;
+            q.select_aliases = new_al;
+        }
+    }
     if q.select.iter().any(|s| {
         !matches!(
             s,

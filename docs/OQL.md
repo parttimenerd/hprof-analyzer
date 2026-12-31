@@ -483,7 +483,11 @@ Notes:
   (`SELECT t.n FROM (SELECT i.name AS n …) t`) is still the object.
 - Text length counts Unicode code points (`LENGTH("😀a")` is 2), not UTF-16 units.
 - `COUNT(i.next.name)` counts the non-null references at the end of the path; `COALESCE(i.next.name, x)`
-  yields the first non-null one.
+  yields the first non-null one, and `COALESCE(i.name, "none") = "world"` compares text.
+- `CONCAT(i.name, "!")` joins the text of a String field (a numeric field stays a number).
+- `GROUP BY i.name HAVING i.name = "hello"` (or `LIKE`, `LENGTH(i.name) = 5`) groups and filters by the
+  text of the field; `COUNT(*) FILTER (WHERE i.next.name = "world")` compares text too.
+- In `JOIN (VALUES ("hello", "one")) v(k, tag) ON i.name = v.k` the String field is compared as text.
 
 ---
 
@@ -1357,11 +1361,18 @@ Reference fields are not affected: `x.parent` yields the referenced object, and 
 |------|-----------|
 | `UNION` / `INTERSECT` / `EXCEPT` chains | Evaluated **left to right**; there is no SQL-style precedence of `INTERSECT` over `UNION` — parenthesise a branch to group it. |
 | Trailing `LIMIT` / `ORDER BY` after the last (unparenthesised) branch | Applies to the **whole** combined result, as in standard SQL. Wrap a branch in parentheses to limit that branch alone. |
+| `ORDER BY` over a `UNION` | A key is an output column (or its alias), a position, an expression over output columns, or the source expression of an output column (`ORDER BY i.qty` for `SELECT i.qty AS q`). |
+| `SELECT DISTINCT` in a branch | Deduplicates that branch only, before the concatenation; a later plain `UNION` deduplicates everything before it. |
 | Mixed `UNION` and `UNION ALL` | Folded left to right: each plain `UNION` deduplicates everything before it, a later `UNION ALL` keeps its rows as they are. |
-| `AVG` of 64-bit extremes | `AVG` accumulates in floating point while `SUM` is exact (wrapping `long`); near `±2^63` they can disagree. |
-| `COALESCE` over references | Returns the first non-null reference, but a reference produced by `COALESCE` / `NULLIF` is shown as its object index, not `Class@addr`. |
+| `SELECT *` (or the bare alias) with a `JOIN` | The FROM object followed by the columns of the joined sources. |
+| Unknown alias / field | `SELECT z.qty FROM app.Item i` is a plan error (`z` is neither the alias nor a field of the class). An unknown field at the end of a longer path (`i.next.nope`) is `NULL`, because the type behind `next` is not known when the query is planned. |
+| Window functions | Ties in the window `ORDER BY` are ordered by the rest of the row, so `ROW_NUMBER()` does not depend on scan order. A window key that is a String **field** orders by object identity; write `ORDER BY toString(i.name)` to order by text. |
+| `AVG` of 64-bit integers | Accumulated exactly (128-bit) and divided once; `SUM` wraps like Java `long`, so near ±2^63 `AVG` can differ from `SUM / COUNT`. |
 | `@retainedHeapSize` inside `IN (SELECT …)` | Not supported in the inner query; compute it in the outer query or a CTE column. |
 | `IN (SELECT …)` over object references | `@objectId` / `@objectAddress` compare identity; String fields compare text (see above); other reference fields compare identity. |
+| `jsonify` | Needs the object-offset table (`offsets.bin`) of a cached dump. Without it the cell says so (`[jsonify unavailable: …]` / `"@jsonify": "not expanded"`) instead of guessing; run `heap load` first, or query through the server or REPL. |
+| `FROM java.lang.Object` | Matches instances of exactly that class. An array of objects is `java.lang.Object[]`, selected with `FROM java.lang.Object[]`. |
+| Strings sharing one backing array | The JVM only shares an array between Strings of the same coder, so each decodes to its own text; a synthetic dump that pairs one array with two coders decodes it once, with the first owner's coder. |
 
 ### `--query-file` parse error format
 

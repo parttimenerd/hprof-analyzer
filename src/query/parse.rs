@@ -366,8 +366,11 @@ where
                 // `@name` walks the `name` instance field and decodes it as a String.
                 // For Thread objects this returns the thread name; for objects with no
                 // `name` field (or a non-String `name`) it returns Null.
+                // The `name` hop is the FROM object's own field: it carries a marker head that
+                // `normalize_attr` removes, so an alias in scope does not turn it into a foreign
+                // (correlated) path.
                 "name" => Attr::RefPath {
-                    hops: vec!["name".to_string()],
+                    hops: vec![SELF_HOP.to_string(), "name".to_string()],
                     tail: Box::new(Attr::ToString("name".to_string())),
                     role: crate::query::ast::RefRole::ProjectionOnly,
                 },
@@ -659,7 +662,12 @@ where
         // `count_distinct` arm) — previously it failed to parse here with a
         // cryptic "unexpected '@attr'".
         let agg_star = just(Token::Star).to(SelectItem::Star);
-        let agg_attr_arg = attr.clone().map(SelectItem::Attr);
+        // The argument is a plain attribute or an arithmetic expression over them
+        // (`HAVING SUM(i.qty + 1) > 0`), like in the select list.
+        let agg_attr_arg = expr.clone().map(|e| match e {
+            Expr::Attr(a) => SelectItem::Attr(a),
+            other => SelectItem::Expr(Box::new(other)),
+        });
         let agg_arg = agg_star.or(agg_attr_arg);
         let having_count_distinct = ident_ci("COUNT")
             .ignore_then(just(Token::LParen))
@@ -2331,6 +2339,9 @@ fn validate_values_arity<'a>(
 /// Name prefix of a hidden key column (never part of a query's visible result).
 pub(crate) const HIDDEN_KEY_PREFIX: &str = "__hk";
 
+/// Head hop standing for "the FROM object itself" in a path built before the alias is known.
+const SELF_HOP: &str = "\u{1}self";
+
 /// True for the alias of a hidden key column added by [`hoist_hidden_keys`].
 pub(crate) fn is_hidden_key(name: &str) -> bool {
     name.strip_prefix(HIDDEN_KEY_PREFIX)
@@ -2590,6 +2601,12 @@ fn hoist_hidden_keys(q: &mut Query) {
 
 const WRAP_COL_PREFIX: &str = "__wl";
 
+thread_local! {
+    /// Set by `tp_expr` when it offered a text reading next to a plain field (`CONCAT`), so the
+    /// following `wrap_late_mixes` materialises both readings as inner-scan columns.
+    static TEXT_WRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const TEXT_FNS: &[&str] = &[
     "lower",
     "upper",
@@ -2603,6 +2620,8 @@ const TEXT_FNS: &[&str] = &[
     "replace",
     "startsWith",
     "endsWith",
+    "contains",
+    "equals",
 ];
 
 /// `i.name.upper()` / `LENGTH(i.name)` over a class scan: the receiver is a reference
@@ -2656,9 +2675,51 @@ fn tp_expr(e: &mut Expr, skip: &dyn Fn(&str) -> bool) {
         } => {
             tp_expr(receiver, skip);
             args.iter_mut().for_each(|a| tp_expr(a, skip));
+            // `CONCAT(i.name, "!")`: a plain field may be a String reference or a number.
+            // Offer both readings, text first: COALESCE(text of the String, the field).
+            if name.eq_ignore_ascii_case("concat") {
+                let mut hit = false;
+                let mut both = |e: &mut Expr| {
+                    let Expr::Attr(a) = e else { return };
+                    let text = match a {
+                        Attr::Field(n) if !skip(n) => Some(Attr::RefPath {
+                            hops: vec![n.clone()],
+                            tail: Box::new(Attr::ToString(n.clone())),
+                            role: RefRole::ProjectionOnly,
+                        }),
+                        Attr::RefPath { hops, tail, role }
+                            if *role != RefRole::ForeignHead
+                                && !hops.first().is_some_and(|h| skip(h))
+                                && matches!(tail.as_ref(), Attr::Field(_)) =>
+                        {
+                            let Attr::Field(t) = tail.as_ref() else {
+                                return;
+                            };
+                            let mut h = hops.clone();
+                            h.push(t.clone());
+                            Some(Attr::RefPath {
+                                hops: h,
+                                tail: Box::new(Attr::ToString(t.clone())),
+                                role: RefRole::ProjectionOnly,
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(t) = text {
+                        let raw = Expr::Attr(a.clone());
+                        *e = Expr::Coalesce(vec![Expr::Attr(t), raw]);
+                        hit = true;
+                    }
+                };
+                both(receiver);
+                args.iter_mut().for_each(&mut both);
+                if hit {
+                    TEXT_WRAP.with(|f| f.set(true));
+                }
+            }
             if TEXT_FNS.iter().any(|m| m.eq_ignore_ascii_case(name)) {
-                if let Expr::Attr(Attr::Field(n)) = receiver.as_mut() {
-                    if !skip(n) {
+                match receiver.as_mut() {
+                    Expr::Attr(Attr::Field(n)) if !skip(n) => {
                         let n = n.clone();
                         **receiver = Expr::Attr(Attr::RefPath {
                             hops: vec![n.clone()],
@@ -2666,6 +2727,18 @@ fn tp_expr(e: &mut Expr, skip: &dyn Fn(&str) -> bool) {
                             role: RefRole::ProjectionOnly,
                         });
                     }
+                    // `UPPER(i.next.name)`: a path that ends in a String field.
+                    Expr::Attr(Attr::RefPath { hops, tail, role })
+                        if *role != RefRole::ForeignHead
+                            && !hops.first().is_some_and(|h| skip(h)) =>
+                    {
+                        if let Attr::Field(t) = tail.as_ref() {
+                            let t = t.clone();
+                            hops.push(t.clone());
+                            **tail = Attr::ToString(t);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -2694,6 +2767,9 @@ fn tp_item(it: &mut SelectItem, skip: &dyn Fn(&str) -> bool) {
             tp_item(arg, skip);
             if let Some(f) = filter {
                 tp_pred(f, skip);
+                if promote_filter_text(f, skip) {
+                    TEXT_WRAP.with(|c| c.set(true));
+                }
             }
         }
         SelectItem::Window { arg, over, .. } => {
@@ -2715,7 +2791,6 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
     let mut plain_cols: Vec<String> = Vec::new();
     if let FromSource::Subquery(inner) = &q.from {
         let simple = q.joins.is_empty()
-            && !inner.distinct
             && inner.group_by.is_empty()
             && inner.union_branches.is_empty()
             && inner.intersect_branches.is_empty()
@@ -2724,7 +2799,7 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
             && inner
                 .select
                 .iter()
-                .all(|s| matches!(s, SelectItem::Attr(_)));
+                .all(|s| matches!(s, SelectItem::Attr(_) | SelectItem::Expr(_)));
         if simple {
             for (i, it) in inner.select.iter().enumerate() {
                 if let SelectItem::Attr(Attr::Field(f)) = it {
@@ -2777,6 +2852,9 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
                 || n.starts_with(WRAP_COL_PREFIX)
                 || (subquery_from && !plain_cols.iter().any(|c| c == n))
         };
+        if class_scan {
+            having_text_keys(q, &skip);
+        }
         for it in q.select.iter_mut() {
             tp_item(it, &skip);
         }
@@ -2790,12 +2868,35 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
             ob.keys.iter_mut().for_each(|(e, _)| tp_expr(e, &skip));
         }
         q.group_by.iter_mut().for_each(|e| tp_expr(e, &skip));
+        if class_scan {
+            promote_join_on_text(q, &skip);
+        }
     }
     if class_scan {
         path_array_bases(q);
     }
     if !plain_cols.is_empty() {
         pull_down_into_subquery(q);
+    }
+    // Over a subquery / VALUES row source the text promotion of `col = "x"` is moot: the column
+    // already holds the text (and a leftover `toString` path would be rejected as such).
+    if matches!(q.from, FromSource::Subquery(_) | FromSource::Values { .. }) {
+        let mut f = |a: &Attr| -> Option<Expr> {
+            if let Attr::RefPath { hops, tail, .. } = a {
+                if let (1, Attr::ToString(t)) = (hops.len(), tail.as_ref()) {
+                    if *t == hops[0] {
+                        return Some(Expr::Attr(Attr::Field(t.clone())));
+                    }
+                }
+            }
+            None
+        };
+        if let Some(w) = q.where_.as_mut() {
+            wl_map_pred(w, &mut f);
+        }
+        if let Some(h) = q.having.as_mut() {
+            wl_map_pred(h, &mut f);
+        }
     }
     wrap_late_mixes(q);
     if let FromSource::Subquery(inner) = &mut q.from {
@@ -2808,6 +2909,224 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
         .chain(q.except_branches.iter_mut())
     {
         promote_text_receivers(b);
+    }
+}
+
+/// `COUNT(*) FILTER (WHERE i.next.name = "world")` / `i.name LIKE "h%"`: a String field or a
+/// path ending in one is compared as text. Returns whether anything was promoted (the query
+/// then runs over an inner scan that materialises the text).
+fn promote_filter_text(p: &mut Predicate, skip: &dyn Fn(&str) -> bool) -> bool {
+    match p {
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            let x = promote_filter_text(a, skip);
+            let y = promote_filter_text(b, skip);
+            x || y
+        }
+        Predicate::Not(a) => promote_filter_text(a, skip),
+        Predicate::Compare { lhs, rhs, op } => {
+            if !matches!(
+                op,
+                CompareOp::Eq
+                    | CompareOp::Ne
+                    | CompareOp::Like
+                    | CompareOp::NotLike
+                    | CompareOp::Lt
+                    | CompareOp::Le
+                    | CompareOp::Gt
+                    | CompareOp::Ge
+            ) {
+                return false;
+            }
+            let l_lit = matches!(lhs, Expr::Lit(Value::Str(_)));
+            let r_lit = matches!(rhs, Expr::Lit(Value::Str(_)));
+            if l_lit == r_lit {
+                return false;
+            }
+            let side = if r_lit { lhs } else { rhs };
+            match side {
+                Expr::Attr(Attr::Field(n)) if !skip(n) => {
+                    let n = n.clone();
+                    *side = Expr::Attr(Attr::RefPath {
+                        hops: vec![n.clone()],
+                        tail: Box::new(Attr::ToString(n)),
+                        role: RefRole::ProjectionOnly,
+                    });
+                    true
+                }
+                Expr::Attr(Attr::RefPath { hops, tail, role })
+                    if *role != RefRole::ForeignHead && !hops.first().is_some_and(|h| skip(h)) =>
+                {
+                    if let Attr::Field(t) = tail.as_ref() {
+                        let t = t.clone();
+                        hops.push(t.clone());
+                        **tail = Attr::ToString(t);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// `GROUP BY i.name HAVING i.name = "hello"` (or a text function / `LIKE` over a grouped String
+/// field): the group key is compared as text. Every use of such a field in the query becomes
+/// `COALESCE(text of the String, the field)`, so the groups, the select list and the HAVING
+/// all see the same value (a number stays a number).
+fn having_text_keys(q: &mut Query, skip: &dyn Fn(&str) -> bool) {
+    if q.group_by.is_empty() || q.having.is_none() {
+        return;
+    }
+    let mut fields: Vec<String> = Vec::new();
+    let mut note = |e: &Expr, other_is_text: bool, fields: &mut Vec<String>| {
+        if let Expr::Attr(Attr::Field(n)) = e {
+            if other_is_text && !skip(n) && !fields.contains(n) {
+                fields.push(n.clone());
+            }
+        }
+    };
+    fn walk(
+        p: &Predicate,
+        fields: &mut Vec<String>,
+        note: &mut dyn FnMut(&Expr, bool, &mut Vec<String>),
+    ) {
+        match p {
+            Predicate::And(a, b) | Predicate::Or(a, b) => {
+                walk(a, fields, note);
+                walk(b, fields, note);
+            }
+            Predicate::Not(a) => walk(a, fields, note),
+            Predicate::Compare { lhs, rhs, .. } => {
+                let l_lit = matches!(lhs, Expr::Lit(Value::Str(_)));
+                let r_lit = matches!(rhs, Expr::Lit(Value::Str(_)));
+                note(lhs, r_lit, fields);
+                note(rhs, l_lit, fields);
+                for e in [lhs, rhs] {
+                    if let Expr::Method { receiver, name, .. } = e {
+                        if TEXT_FNS.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+                            note(receiver, true, fields);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(h) = &q.having {
+        walk(h, &mut fields, &mut note);
+    }
+    if fields.is_empty() {
+        return;
+    }
+    let mut f = |a: &Attr| -> Option<Expr> {
+        let Attr::Field(n) = a else { return None };
+        if !fields.contains(n) {
+            return None;
+        }
+        Some(Expr::Coalesce(vec![
+            Expr::Attr(Attr::RefPath {
+                hops: vec![n.clone()],
+                tail: Box::new(Attr::ToString(n.clone())),
+                role: RefRole::ProjectionOnly,
+            }),
+            Expr::Attr(a.clone()),
+        ]))
+    };
+    let mut out = q.clone();
+    let mut ok = true;
+    for it in out.select.iter_mut() {
+        ok &= wl_map_item(it, &mut f);
+    }
+    for e in out.group_by.iter_mut() {
+        ok &= wl_map_expr(e, &mut f);
+    }
+    if let Some(h) = out.having.as_mut() {
+        ok &= wl_map_pred(h, &mut f);
+    }
+    if ok {
+        *q = out;
+        TEXT_WRAP.with(|c| c.set(true));
+    }
+}
+
+/// `JOIN (VALUES ("hello","one")) v(k, tag) ON i.name = v.k`: the VALUES column holds text,
+/// so the heap-side String field is compared as text (and text functions in `ON` read text).
+fn promote_join_on_text(q: &mut Query, skip: &dyn Fn(&str) -> bool) {
+    use crate::query::ast::{JoinSource, Value};
+    let alias_of_from = q.alias.clone();
+    for j in q.joins.iter_mut() {
+        let JoinSource::Values {
+            rows,
+            columns,
+            alias,
+        } = &j.source
+        else {
+            continue;
+        };
+        let text_col = |c: &str| -> bool {
+            let Some(ci) = columns.iter().position(|x| x == c) else {
+                return false;
+            };
+            let mut any = false;
+            for r in rows {
+                match r.get(ci) {
+                    Some(Value::Str(_)) => any = true,
+                    Some(Value::Null) | None => {}
+                    _ => return false,
+                }
+            }
+            any
+        };
+        let join_col = |e: &Expr| -> Option<String> {
+            match e {
+                Expr::Attr(Attr::Field(n)) => Some(
+                    n.strip_prefix(&format!("{alias}."))
+                        .unwrap_or(n.as_str())
+                        .to_string(),
+                ),
+                Expr::Attr(Attr::RefPath { hops, tail, .. })
+                    if hops.len() == 1 && hops[0] == *alias =>
+                {
+                    match tail.as_ref() {
+                        Attr::Field(c) => Some(c.clone()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        };
+        // The `ON` is still raw here (the join lift normalizes it later): look at normalized
+        // copies, and replace the raw heap side only when it is promoted.
+        let mut nl = j.on.lhs.clone();
+        let mut nr = j.on.rhs.clone();
+        normalize_expr(&mut nl, alias_of_from.as_deref());
+        normalize_expr(&mut nr, alias_of_from.as_deref());
+        let lhs_is_join = crate::query::run::expr_references_alias(&j.on.lhs, alias);
+        let (heap_n, join_n, heap_raw) = if lhs_is_join {
+            (nr, nl, &mut j.on.rhs)
+        } else {
+            (nl, nr, &mut j.on.lhs)
+        };
+        let Some(col) = join_col(&join_n) else {
+            continue;
+        };
+        if !text_col(&col) {
+            continue;
+        }
+        if let Expr::Attr(Attr::Field(f)) = &heap_n {
+            if !skip(f) && alias_of_from.as_deref() != Some(f.as_str()) {
+                // `PredicateCritical`: already resolved against the FROM alias (the join lift
+                // normalizes `ON` again and must not take the head for a foreign alias).
+                *heap_raw = Expr::Attr(Attr::RefPath {
+                    hops: vec![f.clone()],
+                    tail: Box::new(Attr::ToString(f.clone())),
+                    role: RefRole::PredicateCritical,
+                });
+            }
+        }
     }
 }
 
@@ -2891,6 +3210,46 @@ fn pull_down_into_subquery(q: &mut Query) {
     let mut out = q.clone();
     let mut added: Vec<Attr> = Vec::new();
     let mut f = |a: &Attr| -> Option<Expr> {
+        // `x.d[0]` / `x.d[1:3]` over a carried array column: the inner scan reads `h.data[0]`.
+        let sub = match a {
+            Attr::ArrayIndex { base, index } if matches!(index.as_ref(), Expr::Lit(_)) => {
+                if let Attr::Field(n) = base.as_ref() {
+                    let (_, field) = cols.iter().find(|(c, _)| c == n)?;
+                    Some(Attr::ArrayIndex {
+                        base: Box::new(Attr::Field(field.clone())),
+                        index: index.clone(),
+                    })
+                } else {
+                    None
+                }
+            }
+            Attr::ArraySlice { base, start, end }
+                if start.as_deref().is_none_or(|e| matches!(e, Expr::Lit(_)))
+                    && end.as_deref().is_none_or(|e| matches!(e, Expr::Lit(_))) =>
+            {
+                if let Attr::Field(n) = base.as_ref() {
+                    let (_, field) = cols.iter().find(|(c, _)| c == n)?;
+                    Some(Attr::ArraySlice {
+                        base: Box::new(Attr::Field(field.clone())),
+                        start: start.clone(),
+                        end: end.clone(),
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(na) = sub {
+            let i = match added.iter().position(|x| *x == na) {
+                Some(i) => i,
+                None => {
+                    added.push(na);
+                    added.len() - 1
+                }
+            };
+            return Some(Expr::Attr(Attr::Field(format!("__pd{i}"))));
+        }
         let Attr::RefPath { hops, tail, .. } = a else {
             return None;
         };
@@ -3075,6 +3434,7 @@ fn wl_pred_mixes(p: &Predicate, skip: &dyn Fn(&str) -> bool) -> bool {
 /// original query over those columns, which every engine answers correctly.
 fn wrap_late_mixes(q: &mut Query) {
     use crate::query::ast::FromSource;
+    let text_flag = TEXT_WRAP.with(|f| f.replace(false));
     if !q.joins.is_empty()
         || q.retained_set
         || !q.union_branches.is_empty()
@@ -3092,7 +3452,7 @@ fn wrap_late_mixes(q: &mut Query) {
         q.select_aliases.iter().flatten().cloned().collect();
     let skip = |n: &str| aliases.contains(n) || from_alias.as_deref() == Some(n);
     // Trigger.
-    let mut trigger = false;
+    let mut trigger = text_flag;
     let grouped = !q.group_by.is_empty()
         || q.select
             .iter()
@@ -3407,8 +3767,15 @@ fn normalize_query_ref_paths(q: &mut Query) {
 /// visible. This keeps behavior deterministic and avoids forward-reference cycles.
 fn rewrite_same_select_alias_exprs(q: &mut Query) {
     let mut alias_exprs: std::collections::HashMap<String, Expr> = std::collections::HashMap::new();
+    let has_joins = !q.joins.is_empty();
     for (i, item) in q.select.iter_mut().enumerate() {
-        rewrite_alias_refs_in_select_item(item, &alias_exprs);
+        // A window key that names a SELECT alias (`RANK() OVER (ORDER BY q)`) keeps the name:
+        // the window is evaluated over the output columns, where `q` is a column, while the
+        // expression behind it is not. (With a JOIN the join lift resolves it instead.)
+        let keep_window_keys = !has_joins && matches!(item, SelectItem::Window { .. });
+        if !keep_window_keys {
+            rewrite_alias_refs_in_select_item(item, &alias_exprs);
+        }
         if let Some(alias) = q.select_aliases.get(i).and_then(|a| a.as_ref()) {
             if let Some(e) = select_item_as_alias_expr(item) {
                 alias_exprs.insert(alias.clone(), e);
@@ -3680,10 +4047,7 @@ fn normalize_predicate_impl(pred: &mut Predicate, alias: Option<&str>, promote_s
                 // compare the text of the String it points to.
                 let l_lit = matches!(lhs, Expr::Lit(crate::query::ast::Value::Str(_)));
                 let r_lit = matches!(rhs, Expr::Lit(crate::query::ast::Value::Str(_)));
-                let like_op = matches!(op, CompareOp::Like | CompareOp::NotLike);
-                let side = if like_op {
-                    None
-                } else if r_lit && !l_lit {
+                let side = if r_lit && !l_lit {
                     Some(&mut *lhs)
                 } else if l_lit && !r_lit {
                     Some(&mut *rhs)
@@ -3697,6 +4061,38 @@ fn normalize_predicate_impl(pred: &mut Predicate, alias: Option<&str>, promote_s
                         let t = t.clone();
                         hops.push(t.clone());
                         **tail = Attr::ToString(t);
+                    }
+                }
+                // `COALESCE(i.name, "none") = "world"`: the String fields among the arguments
+                // are compared as text.
+                let text_cmp = r_lit != l_lit;
+                for e in [&mut *lhs, &mut *rhs] {
+                    if !text_cmp {
+                        break;
+                    }
+                    if let Expr::Coalesce(args) = e {
+                        for a in args.iter_mut() {
+                            match a {
+                                Expr::Attr(Attr::Field(n)) if !n.is_empty() => {
+                                    let n = n.clone();
+                                    *a = Expr::Attr(Attr::RefPath {
+                                        hops: vec![n.clone()],
+                                        tail: Box::new(Attr::ToString(n)),
+                                        role: crate::query::ast::RefRole::ProjectionOnly,
+                                    });
+                                }
+                                Expr::Attr(Attr::RefPath { hops, tail, role })
+                                    if *role != crate::query::ast::RefRole::ForeignHead =>
+                                {
+                                    if let Attr::Field(t) = tail.as_ref() {
+                                        let t = t.clone();
+                                        hops.push(t.clone());
+                                        **tail = Attr::ToString(t);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
                 let rhs_is_str = matches!(rhs, Expr::Lit(crate::query::ast::Value::Str(_)));
@@ -3825,11 +4221,15 @@ fn normalize_attr(a: &mut Attr, alias: Option<&str>) {
     // in `at_attr`) never reaches this arm. If, after stripping, no hops remain,
     // the whole thing was just `alias.@attr` — collapse to the bare tail attr.
     if let Attr::RefPath { hops, tail, role } = a {
-        if let Some(al) = alias {
+        if hops.first().map(String::as_str) == Some(SELF_HOP) {
+            hops.remove(0);
+        } else if let Some(al) = alias {
             if hops.first().map(String::as_str) == Some(al) {
                 hops.remove(0);
-            } else if !hops.is_empty() {
-                // leading hop is not our own alias: a foreign head (correlation marker)
+            } else if !hops.is_empty() && *role == RefRole::ProjectionOnly {
+                // leading hop is not our own alias: a foreign head (correlation marker).
+                // A path that was already resolved against the alias (role set by a
+                // later pass) is left alone, so normalizing twice is harmless.
                 *role = RefRole::ForeignHead;
             }
         }
@@ -3838,7 +4238,11 @@ fn normalize_attr(a: &mut Attr, alias: Option<&str>) {
         } else {
             // Recurse into the tail so a nested dotted-field tail is normalized too.
             let _ = role; // role is preserved as-is (planner may refine it).
-            normalize_attr(tail, alias);
+            // A `ToString` tail is the already-lowered text of the path's last hop; lowering
+            // it again would nest a second path inside it.
+            if !matches!(tail.as_ref(), Attr::ToString(_)) {
+                normalize_attr(tail, alias);
+            }
         }
         return;
     }
@@ -4791,6 +5195,55 @@ fn split_with_clause(toks: &[(Token, SimpleSpan)]) -> Result<WithClauseSplit<'_>
 /// Substitute FROM references to `ctes` inside `q` (primary FROM, nested
 /// subqueries, UNION branches). A reference without an explicit alias keeps
 /// the CTE name as the alias so `SELECT big.id FROM big` resolves.
+/// `FROM <cte>`: the query was normalized before the CTE name was known, so a column read
+/// as `x.q` / `x.n = "w"` still carries the CTE name as a leading hop. Drop that head, so
+/// the column reads like it would over `FROM (<subquery>) x`.
+fn strip_head_alias(q: &mut Query, alias: &str) {
+    let mut f = |a: &Attr| -> Option<Expr> {
+        match a {
+            Attr::Field(n) => n
+                .strip_prefix(&format!("{alias}."))
+                .map(|rest| Expr::Attr(Attr::Field(rest.to_string()))),
+            Attr::RefPath { hops, tail, role } if hops.first().is_some_and(|h| h == alias) => {
+                let rest: Vec<String> = hops[1..].to_vec();
+                if rest.is_empty() {
+                    return Some(Expr::Attr(match tail.as_ref() {
+                        Attr::ToString(t) => Attr::RefPath {
+                            hops: vec![t.clone()],
+                            tail: Box::new(Attr::ToString(t.clone())),
+                            role: *role,
+                        },
+                        other => other.clone(),
+                    }));
+                }
+                Some(Expr::Attr(Attr::RefPath {
+                    hops: rest,
+                    tail: tail.clone(),
+                    role: *role,
+                }))
+            }
+            _ => None,
+        }
+    };
+    for it in q.select.iter_mut() {
+        wl_map_item(it, &mut f);
+    }
+    if let Some(w) = q.where_.as_mut() {
+        wl_map_pred(w, &mut f);
+    }
+    if let Some(h) = q.having.as_mut() {
+        wl_map_pred(h, &mut f);
+    }
+    if let Some(ob) = q.order_by.as_mut() {
+        for (e, _) in ob.keys.iter_mut() {
+            wl_map_expr(e, &mut f);
+        }
+    }
+    for e in q.group_by.iter_mut() {
+        wl_map_expr(e, &mut f);
+    }
+}
+
 fn substitute_ctes(q: &mut Query, ctes: &[Cte]) {
     match &mut q.from {
         FromSource::Class(spec) if !spec.instanceof && !spec.is_regex => {
@@ -4807,7 +5260,7 @@ fn substitute_ctes(q: &mut Query, ctes: &[Cte]) {
                 // The query was normalized while the CTE name was still unknown, so
                 // `COUNT(x.q)` kept its `x.` qualifier and read NULL.
                 if named_here {
-                    normalize_query_ref_paths(q);
+                    strip_head_alias(q, &cte.name);
                 }
             }
         }

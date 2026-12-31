@@ -2677,6 +2677,12 @@ fn values_windows_and_sort(
 }
 
 pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
+    let mut out = execute_values_query_inner(q, plan);
+    restore_object_refs(&mut out);
+    out
+}
+
+fn execute_values_query_inner(q: &Query, plan: &QueryPlan) -> QueryResult {
     use crate::query::ast::{AggFunc, FromSource, SelectItem, Value};
     use crate::query::execute::{
         canonical_distinct_key_pub as canonical_key, resolve_order_by_keys, sort_rows_by_columns,
@@ -2761,7 +2767,7 @@ pub fn execute_values_query(q: &Query, plan: &QueryPlan) -> QueryResult {
         };
         let mut p2 = plan.clone();
         p2.join_plans.clear();
-        return execute_values_query(&q2, &p2);
+        return execute_values_query_inner(&q2, &p2);
     }
 
     // Apply WHERE filtering.
@@ -3399,8 +3405,10 @@ fn query_value_to_value(v: &QueryValue) -> crate::query::ast::Value {
         QueryValue::Str(s) => crate::query::ast::Value::Str(s.clone()),
         QueryValue::Bool(b) => crate::query::ast::Value::Bool(*b),
         QueryValue::Null => crate::query::ast::Value::Null,
-        // Preserve object identity as a scalar token in row-context execution.
-        QueryValue::ObjRef { index, .. } => crate::query::ast::Value::Int(*index as i64),
+        // Preserve object identity as a self-contained token in row-context execution.
+        QueryValue::ObjRef { index, class, addr } => {
+            crate::query::ast::Value::Str(ref_token(*index, class, *addr))
+        }
     }
 }
 
@@ -3432,24 +3440,12 @@ fn run_from_subquery_projected_rows(
         .map(|c| c.name.clone())
         .collect();
     // Object references travel through the row engine as identity tokens (strings that
-    // compare, group and sort by object, are ignored by SUM/AVG, and are turned back into
-    // `Class@addr` in the output), not as their dense index (which SUM would add up).
-    let mut refs: std::collections::HashMap<u64, (String, Option<u64>)> =
-        std::collections::HashMap::new();
+    // compare, group and sort by object and are ignored by SUM/AVG); `execute_values_query`
+    // turns them back into `Class@addr` in its output.
     let value_rows: Vec<Vec<crate::query::ast::Value>> = inner_result
         .rows
         .iter()
-        .map(|r| {
-            r.iter()
-                .map(|v| match v {
-                    QueryValue::ObjRef { index, class, addr } => {
-                        refs.insert(*index, (class.clone(), *addr));
-                        crate::query::ast::Value::Str(format!("{REF_TOKEN}{index:020}"))
-                    }
-                    other => query_value_to_value(other),
-                })
-                .collect()
-        })
+        .map(|r| r.iter().map(query_value_to_value).collect())
         .collect();
 
     let mut qv = outer_q.clone();
@@ -3475,36 +3471,43 @@ fn run_from_subquery_projected_rows(
         plan.limit = plan.limit.map(|l| l.saturating_add(off));
     }
 
-    let mut out = execute_values_query(&qv, &plan);
-    restore_object_refs(&refs, &mut out);
-    out
+    execute_values_query(&qv, &plan)
 }
 
 /// Prefix of the string token that stands for an object reference inside the row engine.
 const REF_TOKEN: &str = "\u{1}ref:";
 
+/// `\u{1}ref:<index, 20 digits>|<addr hex or ->|<class>`: self-contained, and ordered by index.
+fn ref_token(index: u64, class: &str, addr: Option<u64>) -> String {
+    let a = addr.map(|a| format!("{a:x}")).unwrap_or_else(|| "-".into());
+    format!("{REF_TOKEN}{index:020}|{a}|{class}")
+}
+
+fn parse_ref_token(s: &str) -> Option<QueryValue> {
+    let rest = s.strip_prefix(REF_TOKEN)?;
+    let (idx, rest) = rest.split_once('|')?;
+    let (addr, class) = rest.split_once('|')?;
+    Some(QueryValue::ObjRef {
+        index: idx.parse().ok()?,
+        class: class.to_string(),
+        addr: if addr == "-" {
+            None
+        } else {
+            u64::from_str_radix(addr, 16).ok()
+        },
+    })
+}
+
 /// Turn the identity tokens of [`REF_TOKEN`] in `out` back into object references.
-fn restore_object_refs(
-    refs: &std::collections::HashMap<u64, (String, Option<u64>)>,
-    out: &mut QueryResult,
-) {
-    if out.error.is_some() || refs.is_empty() {
+fn restore_object_refs(out: &mut QueryResult) {
+    if out.error.is_some() {
         return;
     }
     for row in out.rows.iter_mut() {
         for cell in row.iter_mut() {
             if let QueryValue::Str(s) = cell {
-                if let Some(idx) = s
-                    .strip_prefix(REF_TOKEN)
-                    .and_then(|n| n.parse::<u64>().ok())
-                {
-                    if let Some((class, addr)) = refs.get(&idx) {
-                        *cell = QueryValue::ObjRef {
-                            index: idx,
-                            class: class.clone(),
-                            addr: *addr,
-                        };
-                    }
+                if let Some(v) = parse_ref_token(s) {
+                    *cell = v;
                 }
             }
         }
@@ -6184,6 +6187,9 @@ pub struct UnionGroup {
     /// For a chain that mixes `UNION` and `UNION ALL`: per branch, whether the operator in
     /// front of it was `ALL`. Empty when every operator is the same (`union_all` decides).
     pub branch_all: Vec<bool>,
+    /// Per UNION branch after the head: whether that branch is `SELECT DISTINCT`. Empty when
+    /// none is (DISTINCT of a branch dedups that branch only, before the concatenation).
+    pub branch_distinct: Vec<bool>,
     pub limit: Option<u64>,
     /// Rows to skip after sorting/dedup, before applying LIMIT.
     pub offset: Option<u64>,
@@ -6325,6 +6331,14 @@ pub fn expand_union_queries(
                     Vec::new()
                 }
             },
+            branch_distinct: {
+                let flags: Vec<bool> = q.union_branches.iter().map(|b| b.distinct).collect();
+                if flags.iter().any(|f| *f) {
+                    flags
+                } else {
+                    Vec::new()
+                }
+            },
             // The per-query LIMIT was cleared from the scan plan for DISTINCT queries;
             // capture it here from the AST so collapse can apply it post-dedup.
             limit: q.limit,
@@ -6342,7 +6356,42 @@ pub fn expand_union_queries(
                         .collect()
                 })
                 .unwrap_or_default(),
-            order_exprs: set_order(q).map(|ob| ob.keys.clone()).unwrap_or_default(),
+            // A key written as the source expression of an output column (`ORDER BY i.qty`
+            // for `SELECT i.qty AS q`) sorts by that output column.
+            order_exprs: set_order(q)
+                .map(|ob| {
+                    ob.keys
+                        .iter()
+                        .map(|(k, d)| {
+                            let col = q.select.iter().enumerate().find_map(|(i, it)| {
+                                let same = match (it, k) {
+                                    (
+                                        crate::query::ast::SelectItem::Attr(a),
+                                        crate::query::ast::Expr::Attr(b),
+                                    ) => a == b,
+                                    (crate::query::ast::SelectItem::Expr(a), b) => a.as_ref() == b,
+                                    _ => false,
+                                };
+                                same.then(|| {
+                                    q.select_aliases
+                                        .get(i)
+                                        .and_then(|a| a.clone())
+                                        .unwrap_or_else(|| crate::query::execute::column_name(it))
+                                })
+                            });
+                            match col {
+                                Some(name) => (
+                                    crate::query::ast::Expr::Attr(crate::query::ast::Attr::Field(
+                                        name,
+                                    )),
+                                    *d,
+                                ),
+                                None => (k.clone(), *d),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         });
     }
     (flat, groups)
@@ -6428,6 +6477,17 @@ pub fn collapse_union_results(
         if head_only_distinct && g.distinct {
             let head = branch_results.remove(0);
             branch_results.insert(0, stable_dedup(head));
+        }
+        // `... UNION ALL SELECT DISTINCT ...`: a branch's DISTINCT dedups that branch only.
+        if g.count > 1 && (g.union_all || mixed) {
+            for (k, flag) in g.branch_distinct.iter().enumerate() {
+                if *flag {
+                    if k + 1 < branch_results.len() {
+                        let b = branch_results.remove(k + 1);
+                        branch_results.insert(k + 1, stable_dedup(b));
+                    }
+                }
+            }
         }
         let mut result = if g.count == 1 {
             branch_results.into_iter().next().unwrap()
@@ -8537,6 +8597,7 @@ mod tests {
                     distinct: false,
                     union_all: false,
                     branch_all: Vec::new(),
+                    branch_distinct: Vec::new(),
                     limit: None,
                     offset: None,
                     intersect_count: 0,
@@ -8551,6 +8612,7 @@ mod tests {
                     distinct: false,
                     union_all: false,
                     branch_all: Vec::new(),
+                    branch_distinct: Vec::new(),
                     limit: None,
                     offset: None,
                     intersect_count: 0,
@@ -8581,6 +8643,7 @@ mod tests {
                 distinct: false,
                 union_all: false,
                 branch_all: Vec::new(),
+                branch_distinct: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8595,6 +8658,7 @@ mod tests {
                 distinct: false,
                 union_all: false,
                 branch_all: Vec::new(),
+                branch_distinct: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8624,6 +8688,7 @@ mod tests {
             distinct: false,
             union_all: false,
             branch_all: Vec::new(),
+            branch_distinct: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8652,6 +8717,7 @@ mod tests {
             distinct: false,
             union_all: false,
             branch_all: Vec::new(),
+            branch_distinct: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8675,6 +8741,7 @@ mod tests {
             distinct: false,
             union_all: false,
             branch_all: Vec::new(),
+            branch_distinct: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8699,6 +8766,7 @@ mod tests {
             distinct: false,
             union_all: false,
             branch_all: Vec::new(),
+            branch_distinct: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8723,6 +8791,7 @@ mod tests {
             distinct: false,
             union_all: false,
             branch_all: Vec::new(),
+            branch_distinct: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8778,6 +8847,7 @@ mod tests {
                 distinct: false,
                 union_all: false,
                 branch_all: Vec::new(),
+                branch_distinct: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8792,6 +8862,7 @@ mod tests {
                 distinct: false,
                 union_all: false,
                 branch_all: Vec::new(),
+                branch_distinct: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8818,6 +8889,7 @@ mod tests {
                 distinct: true,
                 union_all: false,
                 branch_all: Vec::new(),
+                branch_distinct: Vec::new(),
                 limit: None,
                 offset: None,
                 intersect_count: 0,
@@ -8888,6 +8960,7 @@ mod tests {
             distinct: true,
             union_all: false,
             branch_all: Vec::new(),
+            branch_distinct: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,
@@ -8938,6 +9011,7 @@ mod tests {
             distinct: true,
             union_all: false,
             branch_all: Vec::new(),
+            branch_distinct: Vec::new(),
             limit: None,
             offset: None,
             intersect_count: 0,

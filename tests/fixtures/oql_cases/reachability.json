@@ -974,6 +974,164 @@
      "5"
     ]
    ]
+  },
+  {
+   "id": "having_aggregate_over_an_expression",
+   "query": "SELECT i.qty AS q, SUM(i.price + 1) AS s FROM app.Item i GROUP BY i.qty HAVING SUM(i.price + 1) > 10 ORDER BY q",
+   "rows": [
+    [
+     "10",
+     "52"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10",
+     "54"
+    ]
+   ]
+  },
+  {
+   "id": "at_name_with_an_alias",
+   "query": "SELECT i.qty AS q, @name AS n FROM app.Item i WHERE i.qty = 5",
+   "rows": [
+    [
+     "5",
+     "beta"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5",
+     "beta"
+    ]
+   ]
+  },
+  {
+   "id": "concat_of_a_string_field",
+   "query": "SELECT i.qty AS q, CONCAT(i.name, \"!\") AS c FROM app.Item i WHERE i.qty = 5",
+   "rows": [
+    [
+     "5",
+     "beta!"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5",
+     "beta!"
+    ]
+   ]
+  },
+  {
+   "id": "having_on_the_text_of_a_group_key",
+   "query": "SELECT COUNT(*) AS c FROM app.Item i GROUP BY i.name HAVING i.name = \"beta\"",
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "rows_all": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "filter_text_predicate_on_a_path",
+   "query": "SELECT COUNT(*) FILTER (WHERE i.next.name = \"ALPHA\") AS c FROM app.Item i",
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "rows_all": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "union_all_with_a_distinct_branch",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.qty = 10 UNION ALL SELECT DISTINCT i.qty AS q FROM app.Item i WHERE i.qty = 10",
+   "rows": [
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "rank_over_a_select_alias",
+   "query": "SELECT i.qty AS q, RANK() OVER (ORDER BY q DESC) AS r FROM app.Item i ORDER BY i.qty",
+   "rows": [
+    [
+     "-3",
+     "4"
+    ],
+    [
+     "5",
+     "3"
+    ],
+    [
+     "10",
+     "1"
+    ],
+    [
+     "10",
+     "1"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-3",
+     "6"
+    ],
+    [
+     "5",
+     "5"
+    ],
+    [
+     "10",
+     "2"
+    ],
+    [
+     "10",
+     "2"
+    ],
+    [
+     "10",
+     "2"
+    ],
+    [
+     "99",
+     "1"
+    ]
+   ]
+  },
+  {
+   "id": "unknown_alias_is_an_error",
+   "query": "SELECT z.qty FROM app.Item i",
+   "error": "unknown alias or field `z`"
   }
  ]
 }

@@ -1103,7 +1103,7 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
                 // Arithmetic over plain fields (`n.count * 2`): evaluated at scan
                 // time too, where the instance blob is available.
                 SelectItem::Expr(_)
-                | SelectItem::Attr(Attr::ToString(_))
+                | SelectItem::Attr(Attr::ToString(_) | Attr::ToHex(_))
                 | SelectItem::ToString(_)
                     if entry.carry.scan_value(s, col).is_some() =>
                 {
@@ -1367,7 +1367,7 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
                 .enumerate()
                 .map(|(col, it)| match (it, entry.carry.scan_value(idx, col)) {
                     (
-                        SelectItem::Attr(Attr::Field(_) | Attr::ToString(_))
+                        SelectItem::Attr(Attr::Field(_) | Attr::ToString(_) | Attr::ToHex(_))
                         | SelectItem::Expr(_)
                         | SelectItem::ToString(_),
                         Some(v),
@@ -2564,7 +2564,8 @@ fn array_index_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryR
                 }
                 // Plain instance fields (and expressions over them) next to a subscript:
                 // the late window has no instance blob, the scan captured the value.
-                SelectItem::Attr(Attr::Field(_) | Attr::ToString(_)) | SelectItem::Expr(_)
+                SelectItem::Attr(Attr::Field(_) | Attr::ToString(_) | Attr::ToHex(_))
+                | SelectItem::Expr(_)
                     if entry.carry.scan_value(s, col).is_some() =>
                 {
                     entry
@@ -4043,6 +4044,7 @@ fn patch_length_cols(
             SelectItem::Attr(Attr::Length)
                 | SelectItem::Attr(Attr::Field(_))
                 | SelectItem::Attr(Attr::ToString(_))
+                | SelectItem::Attr(Attr::ToHex(_))
                 | SelectItem::ToString(_)
                 | SelectItem::Expr(_)
         ) {
@@ -5736,8 +5738,11 @@ mod refwalk_tests {
         // SELECT x.parent.name FROM C x WHERE x.parent.name LIKE "foo.*"
         // seed 0 --parent--> 3 (name "foobar", matches); seed 1 --parent--> 4
         // (name "bar", doesn't match). Only seed 0's row survives the filter.
-        let names = vec!["parent".to_string()];
-        let id_map = IdMap::identity(5);
+        // 0 --parent--> 3 --name--> 5 ("foobar"); 1 --parent--> 4 --name--> 6 ("bar").
+        let names = vec!["parent".to_string(), "name".to_string()];
+        let id_map = IdMap::identity(7);
+        let sv: std::collections::HashMap<u32, String> =
+            [(5, "foobar".to_string()), (6, "bar".to_string())].into();
         let mut tails = std::collections::HashMap::new();
         tails.insert(
             crate::query::refwalk::tail_key(3, crate::query::refwalk::field_kind("name")),
@@ -5747,14 +5752,15 @@ mod refwalk_tests {
             crate::query::refwalk::tail_key(4, crate::query::refwalk::field_kind("name")),
             QueryValue::Str("bar".to_string()),
         );
-        let ctx = fwd_ctx_tails(
-            &[0, 1, 2, 2, 2, 2],
-            &[3, 4],
-            &[0, 0],
+        let mut ctx = fwd_ctx_tails(
+            &[0, 1, 2, 2, 3, 4, 4, 4],
+            &[3, 4, 5, 6],
+            &[0, 0, 1, 1],
             &names,
             &id_map,
             &tails,
         );
+        ctx.string_values = &sv;
         let (st, q) = refwalk_state(
             "SELECT x.parent.name FROM C x WHERE x.parent.name LIKE \"foo.*\"",
             &[0, 1],
@@ -5773,8 +5779,11 @@ mod refwalk_tests {
     fn refwalk_not_like_on_string_tail_negates_correctly() {
         // SELECT x.parent.name FROM C x WHERE x.parent.name NOT LIKE "foo.*"
         // seed 0 -> name "foobar" (filtered out); seed 1 -> name "bar" (survives).
-        let names = vec!["parent".to_string()];
-        let id_map = IdMap::identity(5);
+        // 0 --parent--> 3 --name--> 5 ("foobar"); 1 --parent--> 4 --name--> 6 ("bar").
+        let names = vec!["parent".to_string(), "name".to_string()];
+        let id_map = IdMap::identity(7);
+        let sv: std::collections::HashMap<u32, String> =
+            [(5, "foobar".to_string()), (6, "bar".to_string())].into();
         let mut tails = std::collections::HashMap::new();
         tails.insert(
             crate::query::refwalk::tail_key(3, crate::query::refwalk::field_kind("name")),
@@ -5784,14 +5793,15 @@ mod refwalk_tests {
             crate::query::refwalk::tail_key(4, crate::query::refwalk::field_kind("name")),
             QueryValue::Str("bar".to_string()),
         );
-        let ctx = fwd_ctx_tails(
-            &[0, 1, 2, 2, 2, 2],
-            &[3, 4],
-            &[0, 0],
+        let mut ctx = fwd_ctx_tails(
+            &[0, 1, 2, 2, 3, 4, 4, 4],
+            &[3, 4, 5, 6],
+            &[0, 0, 1, 1],
             &names,
             &id_map,
             &tails,
         );
+        ctx.string_values = &sv;
         let (st, q) = refwalk_state(
             "SELECT x.parent.name FROM C x WHERE x.parent.name NOT LIKE \"foo.*\"",
             &[0, 1],

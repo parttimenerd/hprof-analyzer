@@ -3069,7 +3069,8 @@ pub fn validate_fields(q: &Query, schema: &dyn FieldSchema) -> Result<(), QueryE
     // foreign path head, which resolved to NULL for every row without an error.
     // With no alias, no joins and a head that is not a field of the class, no
     // alias can be meant: say so instead of returning silent NULLs.
-    if q.alias.is_none() && q.joins.is_empty() && q.from.as_subquery().is_none() {
+    let inherits = q.from.class_spec().is_some_and(|c| c.instanceof);
+    if q.joins.is_empty() && q.from.as_subquery().is_none() && (q.alias.is_none() || !inherits) {
         let mut bad: Option<String> = None;
         let mut check = |a: &Attr| {
             if let Attr::RefPath { hops, tail, .. } = a {
@@ -3094,10 +3095,17 @@ pub fn validate_fields(q: &Query, schema: &dyn FieldSchema) -> Result<(), QueryE
             expr_for_each_attr(rhs, &mut check);
         }
         if let Some(h) = bad {
-            return Err(QueryError(format!(
-                "unknown alias `{h}`: `FROM {class}` binds no alias, so `{h}.<field>` cannot \
-                 be resolved. Write `FROM {class} {h}`"
-            )));
+            return Err(QueryError(match q.alias.as_deref() {
+                None => format!(
+                    "unknown alias `{h}`: `FROM {class}` binds no alias, so `{h}.<field>` cannot \
+                     be resolved. Write `FROM {class} {h}`"
+                ),
+                Some(al) => format!(
+                    "unknown alias or field `{h}`: `FROM {class} {al}` binds `{al}`, and `{h}` is \
+                     not a field of {class} (known fields: {})",
+                    known.join(", ")
+                ),
+            }));
         }
     }
 
