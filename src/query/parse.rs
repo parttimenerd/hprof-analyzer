@@ -2087,6 +2087,7 @@ where
                     // BUG-4: allow same-SELECT alias reuse in later expression columns,
                     // e.g. `SELECT @retainedHeapSize AS ret, ret / 1024 AS kb ...`.
                     rewrite_same_select_alias_exprs(&mut q);
+                    unpromote_vtable_strings(&mut q);
                     q
                 },
             )
@@ -2583,6 +2584,529 @@ fn hoist_hidden_keys(q: &mut Query) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Late-term wrapping
+// ---------------------------------------------------------------------------
+
+const WRAP_COL_PREFIX: &str = "__wl";
+
+const TEXT_FNS: &[&str] = &[
+    "lower",
+    "upper",
+    "trim",
+    "ltrim",
+    "rtrim",
+    "length",
+    "strlen",
+    "substr",
+    "substring",
+    "replace",
+    "startsWith",
+    "endsWith",
+];
+
+/// `i.name.upper()` / `LENGTH(i.name)` over a class scan: the receiver is a reference
+/// field, so the function works on the text of the String it points to.
+fn tp_expr(e: &mut Expr, skip: &dyn Fn(&str) -> bool) {
+    match e {
+        Expr::Attr(_) | Expr::Lit(_) | Expr::Aggregate { .. } => {}
+        Expr::Binary { lhs, rhs, .. } => {
+            tp_expr(lhs, skip);
+            tp_expr(rhs, skip);
+        }
+        Expr::NullIf { lhs, rhs } => {
+            tp_expr(lhs, skip);
+            tp_expr(rhs, skip);
+            // `NULLIF(i.name, "x")` compares the String's text, like `i.name = "x"`.
+            let promote = |e: &mut Expr| {
+                if let Expr::Attr(Attr::Field(n)) = e {
+                    if !skip(n) {
+                        let n = n.clone();
+                        *e = Expr::Attr(Attr::RefPath {
+                            hops: vec![n.clone()],
+                            tail: Box::new(Attr::ToString(n)),
+                            role: RefRole::ProjectionOnly,
+                        });
+                    }
+                }
+            };
+            if matches!(rhs.as_ref(), Expr::Lit(crate::query::ast::Value::Str(_))) {
+                promote(lhs);
+            }
+            if matches!(lhs.as_ref(), Expr::Lit(crate::query::ast::Value::Str(_))) {
+                promote(rhs);
+            }
+        }
+        Expr::Unary { arg, .. } => tp_expr(arg, skip),
+        Expr::Cast { expr, .. } => tp_expr(expr, skip),
+        Expr::Coalesce(args) => args.iter_mut().for_each(|a| tp_expr(a, skip)),
+        Expr::Case { branches, else_ } => {
+            for (p, x) in branches.iter_mut() {
+                tp_pred(p, skip);
+                tp_expr(x, skip);
+            }
+            if let Some(x) = else_ {
+                tp_expr(x, skip);
+            }
+        }
+        Expr::Method {
+            receiver,
+            name,
+            args,
+        } => {
+            tp_expr(receiver, skip);
+            args.iter_mut().for_each(|a| tp_expr(a, skip));
+            if TEXT_FNS.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+                if let Expr::Attr(Attr::Field(n)) = receiver.as_mut() {
+                    if !skip(n) {
+                        let n = n.clone();
+                        **receiver = Expr::Attr(Attr::RefPath {
+                            hops: vec![n.clone()],
+                            tail: Box::new(Attr::ToString(n)),
+                            role: RefRole::ProjectionOnly,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn tp_pred(p: &mut Predicate, skip: &dyn Fn(&str) -> bool) {
+    match p {
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            tp_pred(a, skip);
+            tp_pred(b, skip);
+        }
+        Predicate::Not(a) => tp_pred(a, skip),
+        Predicate::Compare { lhs, rhs, .. } => {
+            tp_expr(lhs, skip);
+            tp_expr(rhs, skip);
+        }
+        _ => {}
+    }
+}
+
+fn tp_item(it: &mut SelectItem, skip: &dyn Fn(&str) -> bool) {
+    match it {
+        SelectItem::Expr(e) => tp_expr(e, skip),
+        SelectItem::Aggregate { arg, filter, .. } => {
+            tp_item(arg, skip);
+            if let Some(f) = filter {
+                tp_pred(f, skip);
+            }
+        }
+        SelectItem::Window { arg, over, .. } => {
+            if let Some(a) = arg {
+                tp_expr(a, skip);
+            }
+            over.partition_by.iter_mut().for_each(|e| tp_expr(e, skip));
+            over.order_by.iter_mut().for_each(|(e, _)| tp_expr(e, skip));
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn promote_text_receivers(q: &mut Query) {
+    use crate::query::ast::FromSource;
+    if matches!(q.from, FromSource::Class(_)) && q.joins.is_empty() {
+        let aliases: std::collections::HashSet<String> =
+            q.select_aliases.iter().flatten().cloned().collect();
+        let from_alias = q.alias.clone();
+        let skip = |n: &str| {
+            aliases.contains(n)
+                || from_alias.as_deref() == Some(n)
+                || n.starts_with(HIDDEN_KEY_PREFIX)
+                || n.starts_with(WRAP_COL_PREFIX)
+        };
+        for it in q.select.iter_mut() {
+            tp_item(it, &skip);
+        }
+        if let Some(w) = q.where_.as_mut() {
+            tp_pred(w, &skip);
+        }
+        if let Some(h) = q.having.as_mut() {
+            tp_pred(h, &skip);
+        }
+        if let Some(ob) = q.order_by.as_mut() {
+            ob.keys.iter_mut().for_each(|(e, _)| tp_expr(e, &skip));
+        }
+        q.group_by.iter_mut().for_each(|e| tp_expr(e, &skip));
+    }
+    wrap_late_mixes(q);
+    if let FromSource::Subquery(inner) = &mut q.from {
+        promote_text_receivers(inner);
+    }
+    for b in q
+        .union_branches
+        .iter_mut()
+        .chain(q.intersect_branches.iter_mut())
+        .chain(q.except_branches.iter_mut())
+    {
+        promote_text_receivers(b);
+    }
+}
+
+fn attr_is_late_leaf(a: &Attr) -> bool {
+    match a {
+        Attr::RetainedHeapSize | Attr::DominatorDepth | Attr::DominatorClass => true,
+        Attr::DominatorOf(_) => true,
+        Attr::RefPath { tail, .. } => attr_is_late_leaf(tail),
+        _ => false,
+    }
+}
+
+/// Replace every attribute leaf of `e` by `f(attr)` (when it answers `Some`).
+/// Returns `false` for a node the wrapping cannot rewrite.
+fn wl_map_expr(e: &mut Expr, f: &mut dyn FnMut(&Attr) -> Option<Expr>) -> bool {
+    match e {
+        Expr::Attr(a) => {
+            if let Some(n) = f(a) {
+                *e = n;
+            }
+            true
+        }
+        Expr::Lit(_) => true,
+        Expr::Binary { lhs, rhs, .. } | Expr::NullIf { lhs, rhs } => {
+            wl_map_expr(lhs, f) && wl_map_expr(rhs, f)
+        }
+        Expr::Unary { arg, .. } => wl_map_expr(arg, f),
+        Expr::Cast { expr, .. } => wl_map_expr(expr, f),
+        Expr::Method { receiver, args, .. } => {
+            wl_map_expr(receiver, f) && args.iter_mut().all(|a| wl_map_expr(a, f))
+        }
+        Expr::Coalesce(args) => args.iter_mut().all(|a| wl_map_expr(a, f)),
+        Expr::Case { branches, else_ } => {
+            branches
+                .iter_mut()
+                .all(|(p, x)| wl_map_pred(p, f) && wl_map_expr(x, f))
+                && else_.as_mut().is_none_or(|x| wl_map_expr(x, f))
+        }
+        Expr::Aggregate { arg, .. } => wl_map_item(arg, f),
+    }
+}
+
+fn wl_map_pred(p: &mut Predicate, f: &mut dyn FnMut(&Attr) -> Option<Expr>) -> bool {
+    match p {
+        Predicate::And(a, b) | Predicate::Or(a, b) => wl_map_pred(a, f) && wl_map_pred(b, f),
+        Predicate::Not(a) => wl_map_pred(a, f),
+        Predicate::Bool(_) => true,
+        Predicate::Compare { lhs, rhs, .. } => wl_map_expr(lhs, f) && wl_map_expr(rhs, f),
+        Predicate::Exists { .. } => true,
+        Predicate::InstanceOf(_) | Predicate::InSubquery { .. } => false,
+    }
+}
+
+fn wl_map_item(it: &mut SelectItem, f: &mut dyn FnMut(&Attr) -> Option<Expr>) -> bool {
+    match it {
+        SelectItem::Attr(a) => {
+            match f(a) {
+                Some(Expr::Attr(n)) => *a = n,
+                Some(other) => *it = SelectItem::Expr(Box::new(other)),
+                None => {}
+            }
+            true
+        }
+        SelectItem::Expr(e) => wl_map_expr(e, f),
+        SelectItem::Aggregate { arg, filter, .. } => {
+            let arg_ok = matches!(**arg, SelectItem::Star) || wl_map_item(arg, f);
+            arg_ok && filter.as_mut().is_none_or(|p| wl_map_pred(p, f))
+        }
+        SelectItem::Window { arg, over, .. } => {
+            arg.as_mut().is_none_or(|a| wl_map_expr(a, f))
+                && over.partition_by.iter_mut().all(|e| wl_map_expr(e, f))
+                && over.order_by.iter_mut().all(|(e, _)| wl_map_expr(e, f))
+        }
+        SelectItem::Star
+        | SelectItem::Path { .. }
+        | SelectItem::ToString(_)
+        | SelectItem::Jsonify { .. } => false,
+    }
+}
+
+/// `(has a late leaf, has a plain field leaf)` of an expression.
+fn wl_kinds_expr(e: &Expr, skip: &dyn Fn(&str) -> bool) -> (bool, bool) {
+    let (mut late, mut field) = (false, false);
+    let mut c = e.clone();
+    wl_map_expr(&mut c, &mut |a| {
+        if attr_is_late_leaf(a) {
+            late = true;
+        } else if matches!(a, Attr::Field(n) if !skip(n)) {
+            field = true;
+        }
+        None
+    });
+    (late, field)
+}
+
+fn wl_kinds_pred(p: &Predicate, skip: &dyn Fn(&str) -> bool) -> (bool, bool) {
+    let (mut late, mut field) = (false, false);
+    let mut c = p.clone();
+    wl_map_pred(&mut c, &mut |a| {
+        if attr_is_late_leaf(a) {
+            late = true;
+        } else if matches!(a, Attr::Field(n) if !skip(n)) {
+            field = true;
+        }
+        None
+    });
+    (late, field)
+}
+
+/// A predicate whose truth cannot be decided term by term: a plain field and a
+/// late attribute under one comparison, `NOT` or `OR` (an `AND` of pure terms is
+/// answered by the scan and the late window separately and stays as is).
+fn wl_pred_mixes(p: &Predicate, skip: &dyn Fn(&str) -> bool) -> bool {
+    match p {
+        Predicate::And(a, b) => wl_pred_mixes(a, skip) || wl_pred_mixes(b, skip),
+        Predicate::Or(..) | Predicate::Not(_) | Predicate::Compare { .. } => {
+            let (l, f) = wl_kinds_pred(p, skip);
+            l && f
+        }
+        _ => false,
+    }
+}
+
+/// `@retainedHeapSize` (or another late attribute) combined with a plain field in one
+/// term, and array subscripts under an aggregate, are not answerable in one pass: the scan
+/// sees the field but not the late value, the late window the reverse. Materialise every
+/// attribute of the query as a column of an inner `SELECT` over the class and run the
+/// original query over those columns, which every engine answers correctly.
+fn wrap_late_mixes(q: &mut Query) {
+    use crate::query::ast::FromSource;
+    if !q.joins.is_empty()
+        || q.retained_set
+        || !q.union_branches.is_empty()
+        || !q.intersect_branches.is_empty()
+        || !q.except_branches.is_empty()
+        || !matches!(q.from, FromSource::Class(_))
+    {
+        return;
+    }
+    if q.select_aliases.len() < q.select.len() {
+        q.select_aliases.resize(q.select.len(), None);
+    }
+    let from_alias = q.alias.clone();
+    let aliases: std::collections::HashSet<String> =
+        q.select_aliases.iter().flatten().cloned().collect();
+    let skip = |n: &str| aliases.contains(n) || from_alias.as_deref() == Some(n);
+    // Trigger.
+    let mut trigger = false;
+    let grouped = !q.group_by.is_empty()
+        || q.select
+            .iter()
+            .any(|s| matches!(s, SelectItem::Aggregate { .. } | SelectItem::Window { .. }));
+    let mut has_array_term = false;
+    {
+        let mut probe = q.clone();
+        let mut see = |a: &Attr| -> Option<Expr> {
+            if matches!(a, Attr::ArrayIndex { .. } | Attr::ArraySlice { .. }) {
+                has_array_term = true;
+            }
+            None
+        };
+        for it in probe.select.iter_mut() {
+            wl_map_item(it, &mut see);
+        }
+        if let Some(w) = probe.where_.as_mut() {
+            wl_map_pred(w, &mut see);
+        }
+        if let Some(h) = probe.having.as_mut() {
+            wl_map_pred(h, &mut see);
+        }
+        for e in probe.group_by.iter_mut() {
+            wl_map_expr(e, &mut see);
+        }
+    }
+    if grouped && has_array_term {
+        trigger = true;
+    }
+    // `COUNT(i.next.name)` / `COALESCE(i.next.name, "x")`: a path ending in a reference
+    // field is only readable as a projected column (the scan's tail capture holds
+    // scalars), so its value is materialised in the inner scan.
+    let ref_tail = |it: &SelectItem| -> bool {
+        let mut hit = false;
+        // The aggregate's argument only: a FILTER predicate keeps its own late walk.
+        let mut c = match it {
+            SelectItem::Aggregate { arg, .. } => (**arg).clone(),
+            other => other.clone(),
+        };
+        wl_map_item(&mut c, &mut |a| {
+            if matches!(a, Attr::RefPath { tail, .. } if matches!(tail.as_ref(), Attr::Field(_))) {
+                hit = true;
+            }
+            None
+        });
+        hit
+    };
+    for it in &q.select {
+        let applies = match it {
+            SelectItem::Aggregate { func, .. } => matches!(
+                func,
+                crate::query::ast::AggFunc::Count | crate::query::ast::AggFunc::CountDistinct
+            ),
+            SelectItem::Expr(e) => matches!(e.as_ref(), Expr::Coalesce(_) | Expr::NullIf { .. }),
+            _ => false,
+        };
+        if applies && ref_tail(it) {
+            trigger = true;
+        }
+    }
+    let mixed = |e: &Expr| {
+        let (l, f) = wl_kinds_expr(e, &skip);
+        l && f
+    };
+    for it in &q.select {
+        let hit = match it {
+            SelectItem::Expr(e) => mixed(e),
+            SelectItem::Aggregate { arg, filter, .. } => {
+                let a = match &**arg {
+                    SelectItem::Expr(e) => mixed(e),
+                    _ => false,
+                };
+                let f = filter.as_ref().is_some_and(|p| {
+                    let (l, f) = wl_kinds_pred(p, &skip);
+                    l && f
+                });
+                a || f
+            }
+            SelectItem::Window { arg, over, .. } => {
+                arg.as_ref().is_some_and(|e| mixed(e))
+                    || over.partition_by.iter().any(&mixed)
+                    || over.order_by.iter().any(|(e, _)| mixed(e))
+            }
+            _ => false,
+        };
+        trigger |= hit;
+    }
+    if let Some(w) = &q.where_ {
+        trigger |= wl_pred_mixes(w, &skip);
+    }
+    if let Some(h) = &q.having {
+        trigger |= wl_pred_mixes(h, &skip);
+    }
+    if let Some(ob) = &q.order_by {
+        trigger |= ob.keys.iter().any(|(e, _)| mixed(e));
+    }
+    trigger |= q.group_by.iter().any(&mixed);
+    if !trigger {
+        return;
+    }
+    // Rewrite a copy; commit only when every node was rewritable.
+    let names: Vec<String> = crate::query::execute::query_columns(q)
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    let mut out = q.clone();
+    let mut cols: Vec<Attr> = Vec::new();
+    let mut bad = false;
+    let mut hoist = |a: &Attr| -> Option<Expr> {
+        match a {
+            Attr::Field(n) if skip(n) => {
+                if from_alias.as_deref() == Some(n.as_str()) {
+                    bad = true;
+                }
+                return None;
+            }
+            Attr::RefPath {
+                role: crate::query::ast::RefRole::ForeignHead,
+                ..
+            } => {
+                bad = true;
+                return None;
+            }
+            _ => {}
+        }
+        let i = match cols.iter().position(|c| c == a) {
+            Some(i) => i,
+            None => {
+                cols.push(a.clone());
+                cols.len() - 1
+            }
+        };
+        Some(Expr::Attr(Attr::Field(format!("{WRAP_COL_PREFIX}{i}"))))
+    };
+    let mut ok = true;
+    for it in out.select.iter_mut() {
+        ok &= wl_map_item(it, &mut hoist);
+    }
+    if let Some(w) = out.where_.as_mut() {
+        ok &= wl_map_pred(w, &mut hoist);
+    }
+    if let Some(h) = out.having.as_mut() {
+        ok &= wl_map_pred(h, &mut hoist);
+    }
+    if let Some(ob) = out.order_by.as_mut() {
+        for (e, _) in ob.keys.iter_mut() {
+            ok &= wl_map_expr(e, &mut hoist);
+        }
+    }
+    for e in out.group_by.iter_mut() {
+        ok &= wl_map_expr(e, &mut hoist);
+    }
+    if !ok || bad || cols.is_empty() {
+        return;
+    }
+    out.select_aliases = out
+        .select_aliases
+        .iter()
+        .zip(names)
+        .map(|(a, n)| Some(a.clone().unwrap_or(n)))
+        .collect();
+    let inner = Query {
+        ctes: vec![],
+        distinct: false,
+        select: cols.iter().cloned().map(SelectItem::Attr).collect(),
+        select_aliases: (0..cols.len())
+            .map(|i| Some(format!("{WRAP_COL_PREFIX}{i}")))
+            .collect(),
+        retained_set: false,
+        from: q.from.clone(),
+        alias: q.alias.clone(),
+        joins: Vec::new(),
+        where_: None,
+        order_by: None,
+        limit: None,
+        offset: None,
+        union_branches: Vec::new(),
+        union_all: false,
+        union_limit: None,
+        union_order_by: None,
+        from_refs: Vec::new(),
+        group_by: Vec::new(),
+        having: None,
+        intersect_branches: Vec::new(),
+        except_branches: Vec::new(),
+    };
+    out.from = FromSource::Subquery(Box::new(inner));
+    out.alias = None;
+    *q = out;
+}
+
+/// A virtual table (`__classes__`, `__gc_roots__`, `__threads__`) has plain columns, not
+/// String references: undo the `col = "text"` promotion to a `toString` path.
+fn unpromote_vtable_strings(q: &mut Query) {
+    if q.from.as_virtual_table().is_none() {
+        return;
+    }
+    let mut f = |a: &Attr| -> Option<Expr> {
+        if let Attr::RefPath { hops, tail, .. } = a {
+            if let (true, Attr::ToString(t)) = (hops.len() == 1, tail.as_ref()) {
+                if *t == hops[0] {
+                    return Some(Expr::Attr(Attr::Field(t.clone())));
+                }
+            }
+        }
+        None
+    };
+    if let Some(w) = q.where_.as_mut() {
+        wl_map_pred(w, &mut f);
+    }
+    if let Some(h) = q.having.as_mut() {
+        wl_map_pred(h, &mut f);
+    }
+}
+
 /// `JOIN __classes__ c ON classof(i) = c.class_name`: the join is applied to the
 /// scan's rows, which only carry the SELECT list, so a heap-side key that is not a
 /// plain field (`classof(i)`, `@objectId`, ...) must be projected. It becomes a
@@ -2647,12 +3171,10 @@ fn normalize_query_ref_paths(q: &mut Query) {
     // For VALUES sources the table alias lives inside FromSource::Values, not in
     // q.alias (which is the heap-scan alias set by `FROM <class> <alias>`). Fall
     // back to the Values alias so `WHERE t.col > x` normalises correctly.
-    let alias: Option<String> = q.alias.clone().or_else(|| {
-        if let crate::query::ast::FromSource::Values { alias, .. } = &q.from {
-            Some(alias.clone())
-        } else {
-            None
-        }
+    let alias: Option<String> = q.alias.clone().or_else(|| match &q.from {
+        crate::query::ast::FromSource::Values { alias, .. }
+        | crate::query::ast::FromSource::VirtualTable { alias, .. } => Some(alias.clone()),
+        _ => None,
     });
     for item in &mut q.select {
         normalize_select_item(item, alias.as_deref());
@@ -2943,9 +3465,39 @@ fn normalize_predicate_impl(pred: &mut Predicate, alias: Option<&str>, promote_s
             let is_str_op = promote_strings
                 && matches!(
                     op,
-                    CompareOp::Eq | CompareOp::Ne | CompareOp::Like | CompareOp::NotLike
+                    CompareOp::Eq
+                        | CompareOp::Ne
+                        | CompareOp::Like
+                        | CompareOp::NotLike
+                        | CompareOp::Lt
+                        | CompareOp::Le
+                        | CompareOp::Gt
+                        | CompareOp::Ge
                 );
             if is_str_op {
+                // `i.next.name = "x"`: the path ends in a String-valued field, so
+                // compare the text of the String it points to.
+                let l_lit = matches!(lhs, Expr::Lit(crate::query::ast::Value::Str(_)));
+                let r_lit = matches!(rhs, Expr::Lit(crate::query::ast::Value::Str(_)));
+                let like_op = matches!(op, CompareOp::Like | CompareOp::NotLike);
+                let side = if like_op {
+                    None
+                } else if r_lit && !l_lit {
+                    Some(&mut *lhs)
+                } else if l_lit && !r_lit {
+                    Some(&mut *rhs)
+                } else {
+                    None
+                };
+                if let Some(Expr::Attr(Attr::RefPath { hops, tail, role })) = side {
+                    if *role == crate::query::ast::RefRole::ForeignHead {
+                        // `v.tag` of a JOIN source / outer alias is not a heap path.
+                    } else if let Attr::Field(t) = tail.as_ref() {
+                        let t = t.clone();
+                        hops.push(t.clone());
+                        **tail = Attr::ToString(t);
+                    }
+                }
                 let rhs_is_str = matches!(rhs, Expr::Lit(crate::query::ast::Value::Str(_)));
                 if rhs_is_str {
                     if let Expr::Attr(Attr::Field(name)) = lhs {
@@ -4045,11 +4597,17 @@ fn substitute_ctes(q: &mut Query, ctes: &[Cte]) {
                 .iter()
                 .find(|c| c.name.eq_ignore_ascii_case(&spec.class_name))
             {
-                if q.alias.is_none() {
+                let named_here = q.alias.is_none();
+                if named_here {
                     q.alias = Some(cte.name.clone());
                 }
                 let body = cte.query.clone();
                 q.from = FromSource::Subquery(Box::new(body));
+                // The query was normalized while the CTE name was still unknown, so
+                // `COUNT(x.q)` kept its `x.` qualifier and read NULL.
+                if named_here {
+                    normalize_query_ref_paths(q);
+                }
             }
         }
         FromSource::Subquery(inner) => substitute_ctes(inner.as_mut(), ctes),
@@ -4131,6 +4689,7 @@ fn parse_tokens(
     ctx: &ParseContext<'_>,
 ) -> Result<Query, String> {
     let mut q = parse_tokens_raw(toks, src, ctx)?;
+    promote_text_receivers(&mut q);
     crate::query::plan::normalize_late_leaves(&mut q);
     Ok(q)
 }
@@ -4317,6 +4876,7 @@ pub fn parse_diagnostics(src: &str, ctx: &ParseContext<'_>) -> Result<Query, Vec
     let stream = Stream::from_iter(toks).map(eoi, |(t, s): (Token, SimpleSpan)| (t, s));
     match parser().parse(stream).into_result() {
         Ok(mut q) => {
+            promote_text_receivers(&mut q);
             crate::query::plan::normalize_late_leaves(&mut q);
             Ok(q)
         }

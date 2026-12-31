@@ -1098,7 +1098,7 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
                 SelectItem::Attr(Attr::Field(_)) => entry
                     .carry
                     .scan_value(s, col)
-                    .cloned()
+                    .map(|v| fix_scan_ref(v, ctx))
                     .unwrap_or(QueryValue::Null),
                 // Arithmetic over plain fields (`n.count * 2`): evaluated at scan
                 // time too, where the instance blob is available.
@@ -1354,7 +1354,9 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
                 .iter()
                 .enumerate()
                 .map(|(col, it)| match (it, entry.carry.scan_value(idx, col)) {
-                    (SelectItem::Attr(Attr::Field(_)) | SelectItem::Expr(_), Some(v)) => v.clone(),
+                    (SelectItem::Attr(Attr::Field(_)) | SelectItem::Expr(_), Some(v)) => {
+                        fix_scan_ref(v, ctx)
+                    }
                     _ => project_string_row_item(it, idx, ctx, &like_regexes),
                 })
                 .collect()
@@ -1816,9 +1818,12 @@ fn eval_late_string_method(
                 .unwrap_or(QueryValue::Null),
         },
         // length() on a String: character count of the decoded text.
-        "length" => match ctx.string_value(idx) {
-            Some(s) => QueryValue::Int(s.chars().count() as i64),
-            None => QueryValue::Null,
+        "length" => match recv {
+            QueryValue::Str(s) => QueryValue::Int(s.chars().count() as i64),
+            _ => match ctx.string_value(idx) {
+                Some(s) => QueryValue::Int(s.chars().count() as i64),
+                None => QueryValue::Null,
+            },
         },
         "lower" => match recv {
             QueryValue::Str(s) => QueryValue::Str(s.to_lowercase()),
@@ -2423,6 +2428,8 @@ fn array_index_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryR
     let class_name = q.from.class_name();
     #[cfg(feature = "native")]
     let alias = q.alias.as_deref().unwrap_or("");
+    #[cfg(feature = "native")]
+    ARRAY_ALIAS.with(|a| *a.borrow_mut() = alias.to_string());
     let has_deferred_pred = q.where_.as_ref().is_some_and(|p| {
         crate::query::plan::pred_uses_retained(p)
             || crate::query::plan::pred_uses_tostring(p)
@@ -2584,6 +2591,12 @@ fn array_index_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryR
     }
 }
 
+#[cfg(feature = "native")]
+thread_local! {
+    /// FROM alias of the array-subscript query being answered (see `resolve_base_dense`).
+    static ARRAY_ALIAS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 /// Resolve the base `Attr` of an `ArrayIndex`/`ArraySlice` to a dense index.
 ///
 #[cfg(feature = "native")]
@@ -2599,10 +2612,29 @@ fn resolve_base_dense(
     ctx: &LateCtx,
     like_regexes: &std::collections::HashMap<String, regex::Regex>,
 ) -> u32 {
-    // Bare alias: `s[0]` where s is the loop variable → s itself.
+    // Bare alias: `s[0]` where s is the loop variable → s itself. The late window
+    // evaluates WHERE/aggregate terms without the query alias in scope, so the
+    // alias of the running array query is kept in a thread-local.
+    let alias_tl = ARRAY_ALIAS.with(|a| a.borrow().clone());
     if let Attr::Field(name) = base {
-        if name == alias {
+        if name == alias || (!alias_tl.is_empty() && *name == alias_tl) {
             return s;
+        }
+        // `h.data[1]`: the base is a field of the loop object holding the array.
+        if let Some(&d) = walk_refpath(&[s], std::slice::from_ref(name), ctx).first() {
+            return d;
+        }
+        // No such reference field on the object: the name is the FROM alias of the
+        // array itself (the late WHERE evaluator has no alias in scope).
+        return s;
+    }
+    if let Attr::RefPath { hops, tail, .. } = base {
+        let mut hs = hops.clone();
+        if let Attr::Field(t) = tail.as_ref() {
+            hs.push(t.clone());
+        }
+        if let Some(&d) = walk_refpath(&[s], &hs, ctx).first() {
+            return d;
         }
     }
     // Any other attr: evaluate and extract the ObjRef index.
@@ -3823,7 +3855,7 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
             .map(|(idx, ret)| project_late_row(q, *idx, *ret, ctx, &like_regexes))
             .collect();
         let fast_idxs: Vec<u32> = rows.iter().map(|(i, _)| *i).collect();
-        patch_length_cols(q, &mut out_rows, &fast_idxs, &entry.carry);
+        patch_length_cols(q, &mut out_rows, &fast_idxs, &entry.carry, ctx);
         apply_windows_after_sort(q, &columns, &mut out_rows);
         if let Some(limit) = stage_limit(q) {
             if out_rows.len() as u64 > limit {
@@ -3854,7 +3886,7 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
         .map(|(idx, ret)| project_late_row(q, *idx, *ret, ctx, &like_regexes))
         .collect();
     let idxs: Vec<u32> = rows.iter().map(|(i, _)| *i).collect();
-    patch_length_cols(q, &mut out_rows, &idxs, &entry.carry);
+    patch_length_cols(q, &mut out_rows, &idxs, &entry.carry, ctx);
     let mut truncated = entry.carry.truncated();
     let order_by_note: Option<String> = None;
     let mut columns = columns;
@@ -3949,6 +3981,19 @@ fn deferred_where_passes_carry(
     }
 }
 
+/// A reference value captured at scan time carries class `?` (the scan has no
+/// class-of-index table); fill the real class name in from the late context.
+fn fix_scan_ref(v: &QueryValue, ctx: &LateCtx) -> QueryValue {
+    match v {
+        QueryValue::ObjRef { index, class, addr } if class == "?" => QueryValue::ObjRef {
+            index: *index,
+            class: ctx.class_name_of(*index as u32).unwrap_or("?").to_string(),
+            addr: *addr,
+        },
+        _ => v.clone(),
+    }
+}
+
 /// `SELECT x.@length` / `SELECT x.qty` next to a late attribute: neither the array
 /// header nor the instance fields are in the late window, so the value the scan
 /// captured per object fills the column.
@@ -3957,6 +4002,7 @@ fn patch_length_cols(
     rows: &mut [Vec<QueryValue>],
     idxs: &[u32],
     carry: &crate::query::carry::Carry,
+    ctx: &LateCtx,
 ) {
     if rows.len() != idxs.len() {
         return;
@@ -3973,7 +4019,7 @@ fn patch_length_cols(
         }
         for (row, &i) in rows.iter_mut().zip(idxs) {
             if let (Some(v), Some(cell)) = (carry.scan_value(i, col), row.get_mut(col)) {
-                *cell = v.clone();
+                *cell = fix_scan_ref(v, ctx);
             }
         }
     }

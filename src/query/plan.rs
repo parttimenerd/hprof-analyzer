@@ -2447,26 +2447,6 @@ fn reject_virtual_table_inner(inner_plan: &QueryPlan, site: &str) -> Result<(), 
 fn plan_joins(q: &Query) -> Result<Vec<JoinPlan>, QueryError> {
     use crate::query::ast::JoinSource;
     let mut plans = Vec::new();
-    // The join with a virtual table is applied to the scan's rows after the query has been
-    // evaluated, so an aggregate / GROUP BY would be computed BEFORE the join (and the join
-    // would then find no row to match). Say so instead of returning no rows.
-    if q.joins
-        .iter()
-        .any(|j| matches!(j.source, JoinSource::VirtualTable { .. }))
-        && (!q.group_by.is_empty()
-            || q.select
-                .iter()
-                .any(|s| matches!(s, SelectItem::Aggregate { .. })))
-    {
-        return Err(QueryError(
-            "aggregates and GROUP BY over a JOIN with a virtual table (`__classes__`, \
-             `__gc_roots__`, `__threads__`) are not supported: the join runs after the \
-             heap query. Select the joined columns as plain rows (`SELECT i.f, c.instance_count \
-             FROM C i JOIN __classes__ c ON ...`) and aggregate the result, or aggregate \
-             the virtual table itself (`SELECT COUNT(*) FROM __classes__ WHERE ...`)"
-                .into(),
-        ));
-    }
     for jc in &q.joins {
         match &jc.source {
             JoinSource::Values { .. }
@@ -4278,9 +4258,15 @@ impl QueryPlan {
     /// True when a `JOIN (SELECT ..) AS t` source is present (see
     /// [`QueryPlan::uses_subqueries`]).
     pub fn has_join_subquery(&self) -> bool {
-        self.join_plans
-            .iter()
-            .any(|j| matches!(j.source, crate::query::ast::JoinSource::Subquery { .. }))
+        // A `JOIN __classes__ / __gc_roots__ / __threads__` is materialised by running the
+        // virtual table as an inner query, so it takes the same two-phase pipeline.
+        self.join_plans.iter().any(|j| {
+            matches!(
+                j.source,
+                crate::query::ast::JoinSource::Subquery { .. }
+                    | crate::query::ast::JoinSource::VirtualTable { .. }
+            )
+        })
     }
 
     /// Human-readable plan summary for `!explain` / `!plan`.

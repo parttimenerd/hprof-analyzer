@@ -4,4 +4,3 @@
 # (3 entries)
 reachability::diff::SELECT i.price AS k, @usedHeapSize AS u, @retainedHeapSize AS r FROM app.Item i ORDER BY i.price
 items::batch_inv::SELECT i.price AS k, @usedHeapSize AS u, @retainedHeapSize AS r FROM app.Item i ORDER BY i.price
-rich8::batch_inv::SELECT i.price AS k, @usedHeapSize AS u, @retainedHeapSize AS r FROM app.Item i ORDER BY i.price

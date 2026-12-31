@@ -618,9 +618,267 @@
    "error": "unexpected 'INSTANCEOF'"
   },
   {
-   "id": "aggregate_over_virtual_table_join_is_rejected",
+   "id": "cte_aggregates_over_a_column",
+   "query": "WITH x AS (SELECT i.qty AS q FROM app.Item i) SELECT COUNT(x.q) AS c, SUM(x.q) AS s, MIN(x.q) AS mn FROM x",
+   "rows": [
+    [
+     "4",
+     "22",
+     "-3"
+    ]
+   ],
+   "rows_all": [
+    [
+     "6",
+     "131",
+     "-3"
+    ]
+   ]
+  },
+  {
+   "id": "string_field_ordering_compare",
+   "query": "SELECT i.qty AS a FROM app.Item i WHERE i.name > \"B\" ORDER BY a",
+   "rows": [
+    [
+     "5"
+    ],
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5"
+    ],
+    [
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "nullif_on_a_string_field",
+   "query": "SELECT i.qty AS q, NULLIF(i.name, \"alpha\") AS n FROM app.Item i WHERE i.qty = 10",
+   "rows": [
+    [
+     "10",
+     "null"
+    ],
+    [
+     "10",
+     "ALPHA"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10",
+     "null"
+    ],
+    [
+     "10",
+     "ALPHA"
+    ],
+    [
+     "10",
+     "null"
+    ]
+   ],
+   "unordered": true
+  },
+  {
+   "id": "text_function_on_a_string_field",
+   "query": "SELECT i.qty AS q, UPPER(i.name) AS u FROM app.Item i WHERE i.qty = 5",
+   "rows": [
+    [
+     "5",
+     "BETA"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5",
+     "BETA"
+    ]
+   ]
+  },
+  {
+   "id": "field_vs_retained_comparison",
+   "query": "SELECT COUNT(*) AS n FROM app.Item i WHERE i.qty < i.@retainedHeapSize + 1000",
+   "rows": [
+    [
+     "4"
+    ]
+   ],
+   "rows_all": [
+    [
+     "6"
+    ]
+   ]
+  },
+  {
+   "id": "field_or_retained",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.qty < 5 OR i.@retainedHeapSize < 0 ORDER BY q",
+   "rows": [
+    [
+     "-3"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-3"
+    ]
+   ]
+  },
+  {
+   "id": "not_field_and_retained",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE NOT (i.qty < 5 AND i.@retainedHeapSize > 0) ORDER BY q",
+   "rows": [
+    [
+     "5"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "99"
+    ]
+   ]
+  },
+  {
+   "id": "field_plus_retained_cancels",
+   "query": "SELECT i.qty * 2 + i.@retainedHeapSize - i.@retainedHeapSize AS d FROM app.Item i ORDER BY d",
+   "rows": [
+    [
+     "-6"
+    ],
+    [
+     "10"
+    ],
+    [
+     "20"
+    ],
+    [
+     "20"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-6"
+    ],
+    [
+     "10"
+    ],
+    [
+     "20"
+    ],
+    [
+     "20"
+    ],
+    [
+     "20"
+    ],
+    [
+     "198"
+    ]
+   ]
+  },
+  {
+   "id": "aggregate_over_virtual_table_join",
    "query": "SELECT COUNT(*) AS n FROM app.Item i JOIN __classes__ c ON classof(i) = c.class_name",
-   "error": "aggregates and GROUP BY over a JOIN with a virtual table"
+   "rows": [
+    [
+     "4"
+    ]
+   ],
+   "rows_all": [
+    [
+     "6"
+    ]
+   ]
+  },
+  {
+   "id": "where_on_virtual_table_join_column",
+   "query": "SELECT i.qty AS q FROM app.Item i JOIN __classes__ c ON classof(i) = c.class_name WHERE c.instance_count > 3 ORDER BY q",
+   "rows": [
+    [
+     "-3"
+    ],
+    [
+     "5"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-3"
+    ],
+    [
+     "5"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "99"
+    ]
+   ]
+  },
+  {
+   "id": "group_by_virtual_table_join_column",
+   "query": "SELECT c.class_name AS cn, COUNT(*) AS n FROM app.Item i JOIN __classes__ c ON classof(i) = c.class_name GROUP BY c.class_name",
+   "rows": [
+    [
+     "app.Item",
+     "4"
+    ]
+   ],
+   "rows_all": [
+    [
+     "app.Item",
+     "6"
+    ]
+   ]
+  },
+  {
+   "id": "in_subquery_compares_string_text",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.name IN (SELECT j.name FROM app.Item j WHERE j.qty = 5) ORDER BY q",
+   "rows": [
+    [
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5"
+    ]
+   ]
   }
  ]
 }

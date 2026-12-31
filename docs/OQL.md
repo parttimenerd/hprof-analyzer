@@ -267,6 +267,22 @@ ORDER BY shallow_total DESC LIMIT 10
 
 Bare `JOIN` means `INNER JOIN`. `LEFT JOIN` keeps outer rows that have no match (right-side columns become `NULL`).
 
+`WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, aggregates and window functions see the **joined row**, so
+they may use the columns of either side:
+
+```sql
+-- How many Thread objects, per class that has more than 3 instances in the dump
+SELECT c.class_name, COUNT(*) AS n
+FROM java.lang.Thread t
+JOIN __classes__ c ON classof(t) = c.class_name
+WHERE c.instance_count > 3
+GROUP BY c.class_name
+```
+
+A virtual table is run as an ordinary inner query (`SELECT * FROM __classes__`) and joined as rows,
+so the cost is one extra query over the (small) table, not a heap scan. The same holds for
+`JOIN (SELECT …) AS t` and `JOIN (VALUES …) AS t(…)`.
+
 ### Predicates (WHERE)
 
 - Comparisons: `=`, `!=`, `<`, `<=`, `>`, `>=`.
@@ -439,6 +455,68 @@ WHERE @usedHeapSize BETWEEN 100 AND 1000
 
 ---
 
+## String fields and text
+
+A field that holds a `java.lang.String` is a **reference**: `SELECT i.name FROM app.Item i` yields the
+String *object* (`java.lang.String@0x…`), not its text. Wherever a query asks a question about the
+text, the String is decoded and the text is used, so a field behaves like a string column:
+
+| Use | Example | Compares |
+|-----|---------|----------|
+| equality, `<>`, `<`, `<=`, `>`, `>=`, `BETWEEN` | `WHERE i.name > "B"`, `i.name BETWEEN "a" AND "m"` | text (code-point order, case-sensitive) |
+| `LIKE` / `NOT LIKE` | `WHERE i.name LIKE "ab%"` | text |
+| `NULLIF`, `COALESCE` with a text operand | `NULLIF(i.name, "none")` | text |
+| text functions | `UPPER(i.name)`, `i.name.length()`, `TRIM`, `SUBSTR`, `REPLACE`, `STARTSWITH`, `ENDSWITH` | text |
+| a path that ends in a String field | `WHERE i.next.name = "x"` | text of the String the path reaches |
+| `IN (SELECT …)` over String fields | `WHERE i.name IN (SELECT j.name FROM app.Item j WHERE j.qty = 1)` | text on both sides |
+
+Two different `String` objects holding the same characters are therefore equal under `=` and
+`IN`. To work with **object identity** instead, use the object's `@objectId`: `COUNT(DISTINCT i.name.@objectId)`
+counts distinct String objects, `COUNT(DISTINCT toString(i.name))` distinct texts.
+
+Notes:
+
+- A `NULL` reference (or a String whose backing array is not in the dump) is `NULL` in every
+  comparison, so it never matches `=`, `<>`, `<` … and is skipped by `COUNT(col)`.
+- Selecting the field keeps the object (`Class@addr`); select `toString(i.name)` when you want the
+  text in the output. A reference column carried through a subquery or CTE
+  (`SELECT t.n FROM (SELECT i.name AS n …) t`) is still the object.
+- Text length counts Unicode code points (`LENGTH("😀a")` is 2), not UTF-16 units.
+- `COUNT(i.next.name)` counts the non-null references at the end of the path; `COALESCE(i.next.name, x)`
+  yields the first non-null one.
+
+---
+
+## Mixing instance fields with late attributes
+
+`@retainedHeapSize`, `@dominatorDepth`, `@dominatorClass` and `dominatorof(x)` come from the
+analysis that runs *after* the heap scan, while instance fields (`i.qty`) are read *during* it.
+They can still be combined freely in one expression, predicate, aggregate or sort key:
+
+```sql
+SELECT i.qty, i.@retainedHeapSize - i.qty * 8 AS overhead
+FROM app.Item i
+WHERE i.qty < 5 OR i.@retainedHeapSize > 1048576   -- field OR retained
+ORDER BY i.@retainedHeapSize / (i.qty + 1) DESC     -- field and retained in one key
+LIMIT 10
+```
+
+`NOT (field AND retained)`, `HAVING SUM(i.qty + i.@retainedHeapSize) > …`, `SELECT DISTINCT
+field + retained`, `ROW_NUMBER() OVER (ORDER BY field - retained)` and
+`COUNT(*) FILTER (WHERE field < retained)` all work the same way.
+
+How: such a query is answered over one inner scan that materialises every attribute of the query as a
+column (`i.qty`, `i.@retainedHeapSize`, …); the expression, filter, grouping and sort then run over
+those columns. Consequences: the whole class is scanned (the `WHERE` is evaluated afterwards, not
+used to prune the scan). A query
+that only uses each kind in separate terms (`WHERE i.qty > 5 AND i.@retainedHeapSize > 100`) is
+not rewritten.
+
+The same inner-scan technique answers **array subscripts under an aggregate or `GROUP BY`**
+(`SELECT SUM(x[0]) FROM int[] x`, `GROUP BY x[0]`).
+
+---
+
 ## Arithmetic, NULL and aggregate edge cases
 
 Every execution path (scan, cached, escalated) follows the same rules:
@@ -510,9 +588,12 @@ SELECT @objectId AS id, @usedHeapSize AS bytes
 FROM big ORDER BY bytes DESC LIMIT 10
 ```
 
-A CTE body must select whole objects or `@objectId` — the reference is a
-semi-join keyed on object identity, so project the outer attributes you want in
-the **main** query, not in the CTE body.
+A CTE body that selects whole objects or `@objectId` is a semi-join keyed on object
+identity, so project the attributes you want in the **main** query. A CTE body that
+selects **columns** (`WITH x AS (SELECT i.qty AS q, i.name AS n FROM app.Item i)`) is a row
+source instead: read its columns as `x.q`, `x.n` in the main query, aggregate them
+(`SELECT COUNT(x.q), SUM(x.q) FROM x`), filter, group and sort them. Reference columns stay
+objects (see [String fields and text](#string-fields-and-text)).
 
 Rules:
 
@@ -540,9 +621,15 @@ SELECT @objectId, value[0] AS first FROM byte[] b LIMIT 10
 SELECT @objectId, value[1:4] AS mid FROM byte[] b LIMIT 10
 ```
 
-**Requires `offsets.bin`** (built by `heap load` / `load_dump`). Without it,
-subscript expressions return `null` with no error. Not available in the web
-version.
+The base may be the FROM alias of an array class (`x[0]` over `FROM int[] x`) or a reference field
+or path that holds an array (`h.data[1]`, `h.data[0:2]`). Subscripts work in the `SELECT` list, in
+`WHERE` (`WHERE x[0] = 1`, `WHERE x[0] IS NULL`), in `ORDER BY`, and under aggregates and
+`GROUP BY` (`SELECT x[0], COUNT(*) FROM int[] x GROUP BY x[0]`, `SUM(x[0])`). A slice is returned
+as a JSON array text (`[2,3]`).
+
+**Requires `offsets.bin`** (built by `heap load` / `load_dump`; a plain `query` run captures the
+offsets it needs itself). Without it, subscript expressions return `null` with no error. Not
+available in the web version.
 
 ---
 
@@ -1263,6 +1350,18 @@ One field navigation silently returns `NULL` rather than raising an error, becau
 | **Two-hop collection introspection** | `x.size` on `java.util.HashSet` | `HashSet` delegates to a backing `HashMap`; a single-hop field read returns `NULL`. Use `FROM INSTANCEOF java.util.AbstractCollection` to reach classes that store size directly. |
 
 Reference fields are not affected: `x.parent` yields the referenced object, and `toString(x.route)` / `toString(x.ctx.route)` decode the `java.lang.String` it points to (`null` for a null reference or a String whose backing array is not in the dump; a non-String target keeps the `<class> @ 0x<addr>` rendering).
+
+### Behaviours worth knowing
+
+| Area | Behaviour |
+|------|-----------|
+| `UNION` / `INTERSECT` / `EXCEPT` chains | Evaluated **left to right**; there is no SQL-style precedence of `INTERSECT` over `UNION` — parenthesise a branch to group it. |
+| Trailing `LIMIT` / `ORDER BY` after the last (unparenthesised) branch | Applies to the **whole** combined result, as in standard SQL. Wrap a branch in parentheses to limit that branch alone. |
+| Mixed `UNION` and `UNION ALL` | Folded left to right: each plain `UNION` deduplicates everything before it, a later `UNION ALL` keeps its rows as they are. |
+| `AVG` of 64-bit extremes | `AVG` accumulates in floating point while `SUM` is exact (wrapping `long`); near `±2^63` they can disagree. |
+| `COALESCE` over references | Returns the first non-null reference, but a reference produced by `COALESCE` / `NULLIF` is shown as its object index, not `Class@addr`. |
+| `@retainedHeapSize` inside `IN (SELECT …)` | Not supported in the inner query; compute it in the outer query or a CTE column. |
+| `IN (SELECT …)` over object references | `@objectId` / `@objectAddress` compare identity; String fields compare text (see above); other reference fields compare identity. |
 
 ### `--query-file` parse error format
 

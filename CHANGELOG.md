@@ -4,6 +4,22 @@ All notable changes to hprof-analyzer are documented here.
 
 ## [Unreleased]
 
+### Documentation
+
+- **OQL guide**: new sections *String fields and text* (what compares as text, what stays an object, identity vs text), *Mixing instance fields with late attributes* (field next to `@retainedHeapSize` / `@dominatorDepth`), JOIN with `WHERE` / `GROUP BY` on virtual tables, array subscripts in `WHERE` / aggregates / paths, CTE column bodies, and a *Behaviours worth knowing* table (set-operation order, trailing `LIMIT`, `AVG` vs `SUM`, `COALESCE` over references).
+
+### Fixed
+
+- **OQL: a reference/String field projected next to a late predicate** — `SELECT i.name, i.next FROM C i WHERE i.name = "x"` (or any query that takes the late route) projected NULL for the reference columns; the scan now keeps the reference and the late window fills in its class.
+- **OQL: `<`, `<=`, `>`, `>=`, `BETWEEN`, `NULLIF` and `i.next.name = "x"` compare a String field's text**, like `=` and `LIKE` already did, instead of comparing object identity (always false / never NULL).
+- **OQL: text functions on a String field** — `UPPER(i.name)`, `i.name.length()`, `LENGTH`, `TRIM`, `SUBSTR`, `REPLACE`, `STARTSWITH`/`ENDSWITH` read the String's text instead of a constant or NULL.
+- **OQL: aggregates over a CTE column** — `WITH x AS (SELECT i.qty AS q ...) SELECT COUNT(x.q), SUM(x.q) FROM x` kept the `x.` qualifier and read NULL.
+- **OQL: array subscripts** — `x[0]` in a `WHERE` of an array query and `h.data[1]` through a field now resolve their base array (they were NULL / matched nothing).
+- **OQL: `JOIN __classes__ / __gc_roots__ / __threads__` with `WHERE`, `GROUP BY`, aggregates and `ORDER BY` on the joined columns** — the virtual table is run as an inner query and joined as rows, so `WHERE c.instance_count > 3`, `GROUP BY c.class_name` and `COUNT(*)` see the joined row (they returned no rows). A direct `WHERE c.class_name = "x"` on `FROM __classes__` no longer compares text through a path.
+- **OQL: `i.name IN (SELECT j.name ...)` over String fields compares the text**, like `=`, instead of object identity (it matched nothing).
+- **OQL: a reference column passing through a subquery or CTE** (`SELECT t.n FROM (SELECT i.name AS n ...) t`) shows the object, not its dense index; `COUNT(i.next.name)` and `COALESCE(i.next.name, ...)` over a path ending in a reference field count the non-null references.
+- **OQL: a plain field combined with `@retainedHeapSize` (or `@dominatorDepth`, `@dominatorClass`) in one term**, and array subscripts under an aggregate or `GROUP BY`: `WHERE i.qty < i.@retainedHeapSize`, `NOT (field AND retained)`, `field OR retained`, `i.qty + i.@retainedHeapSize`, `ORDER BY retained - field`, `HAVING SUM(field + retained)`, `SUM(x[0])`, `GROUP BY x[0]`. The query is answered over a column-per-attribute inner scan, which every engine evaluates correctly.
+
 ## [0.4.1] — 2026-12-31
 
 ### Added

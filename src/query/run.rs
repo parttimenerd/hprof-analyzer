@@ -3460,7 +3460,57 @@ fn run_from_subquery_projected_rows(
         plan.limit = plan.limit.map(|l| l.saturating_add(off));
     }
 
-    execute_values_query(&qv, &plan)
+    let mut out = execute_values_query(&qv, &plan);
+    restore_object_refs(outer_q, inner_result, &mut out);
+    out
+}
+
+/// The row-context engine carries an object reference as its dense index. A SELECT
+/// column that is a bare pass-through of an inner column holding references gets the
+/// references back (`Class@addr`), so `SELECT t.n FROM (SELECT i.name AS n ...) t`
+/// shows the object like the inner query does, instead of its index.
+fn restore_object_refs(outer_q: &Query, inner: &QueryResult, out: &mut QueryResult) {
+    use crate::query::ast::{Attr, SelectItem};
+    use std::collections::HashMap;
+    if out.error.is_some() {
+        return;
+    }
+    for (oc, it) in outer_q.select.iter().enumerate() {
+        let SelectItem::Attr(Attr::Field(f)) = it else {
+            continue;
+        };
+        let bare = f.rsplit_once('.').map(|(_, c)| c).unwrap_or(f.as_str());
+        let Some(ic) = inner.columns.iter().position(|c| c.name == bare) else {
+            continue;
+        };
+        let mut refs: HashMap<i64, (String, Option<u64>)> = HashMap::new();
+        let mut all_refs = true;
+        for r in &inner.rows {
+            match r.get(ic) {
+                Some(QueryValue::ObjRef { index, class, addr }) => {
+                    refs.insert(*index as i64, (class.clone(), *addr));
+                }
+                Some(QueryValue::Null) | None => {}
+                Some(_) => all_refs = false,
+            }
+        }
+        if !all_refs || refs.is_empty() {
+            continue;
+        }
+        for row in out.rows.iter_mut() {
+            if let Some(cell) = row.get_mut(oc) {
+                if let QueryValue::Int(n) = cell {
+                    if let Some((class, addr)) = refs.get(n) {
+                        *cell = QueryValue::ObjRef {
+                            index: *n as u64,
+                            class: class.clone(),
+                            addr: *addr,
+                        };
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Evaluate an `Expr` against a VALUES row. Handles literals, field refs,
@@ -4854,7 +4904,64 @@ fn resolve_value_in_subqueries(
         having: bool,
         cx: &mut Ctx,
     ) -> std::io::Result<Predicate> {
-        let r = run_inner(inner, cx)?;
+        let mut r = run_inner(inner, cx)?;
+        // `i.name IN (SELECT j.name ...)` over String references: equal text in two
+        // String objects must match (like `i.name = "x"` does), so both sides are
+        // compared as text. The inner is re-run reading the Strings' text.
+        let mut lhs_text: Option<crate::query::ast::Attr> = None;
+        {
+            let first_refs = r
+                .rows
+                .iter()
+                .filter_map(|row| row.first())
+                .filter(|v| !matches!(v, QueryValue::Null));
+            let mut any = false;
+            let mut all_strings = true;
+            for v in first_refs {
+                any = true;
+                match v {
+                    QueryValue::ObjRef { class, .. }
+                        if class == "java.lang.String" || class == "?" => {}
+                    _ => all_strings = false,
+                }
+            }
+            if any && all_strings {
+                let as_text = |a: &crate::query::ast::Attr| -> Option<crate::query::ast::Attr> {
+                    use crate::query::ast::{Attr, RefRole};
+                    match a {
+                        Attr::Field(n) => Some(Attr::RefPath {
+                            hops: vec![n.clone()],
+                            tail: Box::new(Attr::ToString(n.clone())),
+                            role: RefRole::ProjectionOnly,
+                        }),
+                        Attr::RefPath { hops, tail, .. } => match tail.as_ref() {
+                            Attr::Field(t) => {
+                                let mut h = hops.clone();
+                                h.push(t.clone());
+                                Some(Attr::RefPath {
+                                    hops: h,
+                                    tail: Box::new(Attr::ToString(t.clone())),
+                                    role: RefRole::ProjectionOnly,
+                                })
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                };
+                if let (Some(crate::query::ast::SelectItem::Attr(ia)), Some(lt)) =
+                    (inner.select.first(), as_text(lhs))
+                {
+                    if let Some(ia2) = as_text(ia) {
+                        let mut inner2 = inner.clone();
+                        inner2.select[0] = crate::query::ast::SelectItem::Attr(ia2);
+                        r = run_inner(&inner2, cx)?;
+                        lhs_text = Some(lt);
+                    }
+                }
+            }
+        }
+        let lhs = lhs_text.as_ref().unwrap_or(lhs);
         let mut seen = std::collections::HashSet::new();
         let mut terms = Vec::new();
         let mut had_null = false;
@@ -5125,6 +5232,59 @@ fn resolve_value_in_subqueries(
                 cx.joined = true;
             }
         }
+        // `JOIN __classes__ / __gc_roots__ / __threads__`: materialise the virtual table
+        // (it is an ordinary query over the heap) and join its rows as a VALUES table, so
+        // WHERE / GROUP BY / aggregates on the joined columns see the joined row.
+        for j in q.joins.iter_mut() {
+            if let JoinSource::VirtualTable { name, alias } = &j.source {
+                let vt = crate::query::parse::parse(&format!("SELECT * FROM __{name}__"))
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.0))?;
+                let r = run_inner(&vt, cx)?;
+                j.source = JoinSource::Values {
+                    rows: r
+                        .rows
+                        .iter()
+                        .map(|row| row.iter().map(query_value_to_value).collect())
+                        .collect(),
+                    alias: alias.clone(),
+                    columns: r.columns.iter().map(|c| c.name.clone()).collect(),
+                };
+                cx.joined = true;
+                // The parser projected a non-field join key as a hidden select item for the
+                // post-scan join; the lifted query reads the key itself, so undo that.
+                for side in 0..2 {
+                    let key = {
+                        let e = if side == 0 { &j.on.lhs } else { &j.on.rhs };
+                        match e {
+                            Expr::Attr(crate::query::ast::Attr::Field(n))
+                                if n.starts_with(crate::query::parse::HIDDEN_KEY_PREFIX) =>
+                            {
+                                Some(n.clone())
+                            }
+                            _ => None,
+                        }
+                    };
+                    let Some(key) = key else { continue };
+                    let Some(i) = q
+                        .select_aliases
+                        .iter()
+                        .position(|a| a.as_deref() == Some(key.as_str()))
+                    else {
+                        continue;
+                    };
+                    if let crate::query::ast::SelectItem::Attr(a) = &q.select[i] {
+                        let e = Expr::Attr(a.clone());
+                        if side == 0 {
+                            j.on.lhs = e;
+                        } else {
+                            j.on.rhs = e;
+                        }
+                        q.select.remove(i);
+                        q.select_aliases.remove(i);
+                    }
+                }
+            }
+        }
         for branches in [
             &mut q.union_branches,
             &mut q.intersect_branches,
@@ -5145,9 +5305,12 @@ fn resolve_value_in_subqueries(
             || q.having
                 .as_ref()
                 .is_some_and(|h| pred_has_subquery(h, true))
-            || q.joins
-                .iter()
-                .any(|j| matches!(j.source, JoinSource::Subquery { .. }))
+            || q.joins.iter().any(|j| {
+                matches!(
+                    j.source,
+                    JoinSource::Subquery { .. } | JoinSource::VirtualTable { .. }
+                )
+            })
             || q.union_branches.iter().any(query_needs_resolve)
             || q.intersect_branches.iter().any(query_needs_resolve)
             || q.except_branches.iter().any(query_needs_resolve)

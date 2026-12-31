@@ -2473,6 +2473,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             if self.carry.is_some()
                 && (crate::query::plan::pred_uses_retained(&term.pred)
                     || crate::query::plan::pred_uses_refpath(&term.pred)
+                    || crate::query::plan::pred_uses_array_index(&term.pred)
                     || (self.from_is_string()
                         && crate::query::plan::pred_uses_tostring(&term.pred)))
             {
@@ -2659,6 +2660,7 @@ impl<'a, R: ClassResolver> SingleScanExecutor<'a, R> {
             if self.carry.is_some()
                 && (crate::query::plan::pred_uses_retained(&term.pred)
                     || crate::query::plan::pred_uses_refpath(&term.pred)
+                    || crate::query::plan::pred_uses_array_index(&term.pred)
                     || (self.from_is_string()
                         && crate::query::plan::pred_uses_tostring(&term.pred)))
             {
@@ -3042,8 +3044,11 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                     .enumerate()
                     .filter_map(|(col, it)| match it {
                         SelectItem::Attr(a @ Attr::Field(_)) => {
+                            // A reference field is kept too (its class shows as `?`; the late
+                            // consumers fill it in): `SELECT i.name ... WHERE i.name = 'x'`
+                            // otherwise projected NULL.
                             match self.project_attr(a, src_idx, class_id, blob) {
-                                QueryValue::Null | QueryValue::ObjRef { .. } => None,
+                                QueryValue::Null => None,
                                 v => Some((col, v)),
                             }
                         }
