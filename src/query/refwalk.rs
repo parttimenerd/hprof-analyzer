@@ -300,6 +300,14 @@ pub fn refwalk_field_levels(q: &crate::query::ast::Query) -> Vec<(usize, String)
             // time, but refwalk_field_names operates on the original pre-rewrite query.
             // Emit "value" here so the hop is interned and available during walk.
             Attr::ValueArray => push_level(out, base, "value"),
+            // `h.data[1]`: the subscript's base is a path to the array; its edges are walked.
+            Attr::ArrayIndex { base: b, .. } | Attr::ArraySlice { base: b, .. } => {
+                if let Attr::RefPath { hops, .. } = b.as_ref() {
+                    for (i, h) in hops.iter().enumerate() {
+                        push_level(out, base + i, h);
+                    }
+                }
+            }
             _ => {}
         }
     }

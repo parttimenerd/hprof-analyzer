@@ -1209,6 +1209,12 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
                     .string_value(s)
                     .map(|v| QueryValue::Str(v.to_string()))
                     .unwrap_or(QueryValue::Null),
+                // `h.data[1]` next to a reference path: the base array is walked from the
+                // seed and read from the dump.
+                SelectItem::Attr(a @ (Attr::ArrayIndex { .. } | Attr::ArraySlice { .. })) => {
+                    let ret = ctx.retained.get(s as usize).copied().unwrap_or(0);
+                    eval_late_expr_multi(&Expr::Attr(a.clone()), s, ret, ctx, &like_regexes)
+                }
                 SelectItem::Attr(Attr::ToHex(inner)) => {
                     let ret = ctx.retained.get(s as usize).copied().unwrap_or(0);
                     match eval_late_expr_multi(inner, s, ret, ctx, &like_regexes) {
