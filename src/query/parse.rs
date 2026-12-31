@@ -2708,16 +2708,74 @@ fn tp_item(it: &mut SelectItem, skip: &dyn Fn(&str) -> bool) {
 }
 
 pub(crate) fn promote_text_receivers(q: &mut Query) {
-    use crate::query::ast::FromSource;
-    if matches!(q.from, FromSource::Class(_)) && q.joins.is_empty() {
+    use crate::query::ast::{FromSource, JoinSource};
+    // Names of the columns a `FROM (subquery)` / CTE exposes as a plain instance field of its
+    // class (`SELECT i.name AS n` -> `n`): a text function or path over such a column is
+    // answered by the inner scan, which still has the field.
+    let mut plain_cols: Vec<String> = Vec::new();
+    if let FromSource::Subquery(inner) = &q.from {
+        let simple = q.joins.is_empty()
+            && !inner.distinct
+            && inner.group_by.is_empty()
+            && inner.union_branches.is_empty()
+            && inner.intersect_branches.is_empty()
+            && inner.except_branches.is_empty()
+            && matches!(inner.from, FromSource::Class(_))
+            && inner
+                .select
+                .iter()
+                .all(|s| matches!(s, SelectItem::Attr(_)));
+        if simple {
+            for (i, it) in inner.select.iter().enumerate() {
+                if let SelectItem::Attr(Attr::Field(f)) = it {
+                    let name = inner
+                        .select_aliases
+                        .get(i)
+                        .and_then(|a| a.clone())
+                        .unwrap_or_else(|| f.clone());
+                    plain_cols.push(name);
+                }
+            }
+        }
+    }
+    let class_scan = matches!(q.from, FromSource::Class(_));
+    if class_scan || !plain_cols.is_empty() {
         let aliases: std::collections::HashSet<String> =
             q.select_aliases.iter().flatten().cloned().collect();
         let from_alias = q.alias.clone();
+        // Columns of JOIN sources (`UPPER(tag)` over a VALUES column is not a heap field).
+        let mut join_cols: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for j in &q.joins {
+            match &j.source {
+                JoinSource::Values { columns, .. } => join_cols.extend(columns.iter().cloned()),
+                JoinSource::VirtualTable { .. } => join_cols.extend(
+                    [
+                        "class_name",
+                        "instance_count",
+                        "shallow_total",
+                        "retained_total",
+                        "dense_idx",
+                        "root_type",
+                        "root_type_name",
+                        "serial",
+                        "obj_idx",
+                        "name",
+                        "is_daemon",
+                        "priority",
+                    ]
+                    .map(String::from),
+                ),
+                JoinSource::Subquery { .. } => {}
+            }
+        }
+        let subquery_from = !class_scan;
         let skip = |n: &str| {
             aliases.contains(n)
                 || from_alias.as_deref() == Some(n)
+                || join_cols.contains(n)
                 || n.starts_with(HIDDEN_KEY_PREFIX)
                 || n.starts_with(WRAP_COL_PREFIX)
+                || (subquery_from && !plain_cols.iter().any(|c| c == n))
         };
         for it in q.select.iter_mut() {
             tp_item(it, &skip);
@@ -2733,6 +2791,12 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
         }
         q.group_by.iter_mut().for_each(|e| tp_expr(e, &skip));
     }
+    if class_scan {
+        path_array_bases(q);
+    }
+    if !plain_cols.is_empty() {
+        pull_down_into_subquery(q);
+    }
     wrap_late_mixes(q);
     if let FromSource::Subquery(inner) = &mut q.from {
         promote_text_receivers(inner);
@@ -2745,6 +2809,143 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
     {
         promote_text_receivers(b);
     }
+}
+
+/// `h.data[1]`: the array is reached through the reference field `data`. Spell the base as a
+/// one-hop reference path so the reference walk records that field's edges.
+fn path_array_bases(q: &mut Query) {
+    let alias = q.alias.clone();
+    let base_path = |b: &Attr| -> Option<Attr> {
+        match b {
+            Attr::Field(n)
+                if alias.as_deref() != Some(n.as_str())
+                    && !n.starts_with(HIDDEN_KEY_PREFIX)
+                    && !n.starts_with(WRAP_COL_PREFIX) =>
+            {
+                Some(Attr::RefPath {
+                    hops: vec![n.clone()],
+                    tail: Box::new(Attr::ObjectId),
+                    role: RefRole::ProjectionOnly,
+                })
+            }
+            _ => None,
+        }
+    };
+    let mut f = |a: &Attr| -> Option<Expr> {
+        match a {
+            Attr::ArrayIndex { base, index } => base_path(base).map(|b| {
+                Expr::Attr(Attr::ArrayIndex {
+                    base: Box::new(b),
+                    index: index.clone(),
+                })
+            }),
+            Attr::ArraySlice { base, start, end } => base_path(base).map(|b| {
+                Expr::Attr(Attr::ArraySlice {
+                    base: Box::new(b),
+                    start: start.clone(),
+                    end: end.clone(),
+                })
+            }),
+            _ => None,
+        }
+    };
+    for it in q.select.iter_mut() {
+        wl_map_item(it, &mut f);
+    }
+    if let Some(w) = q.where_.as_mut() {
+        wl_map_pred(w, &mut f);
+    }
+    if let Some(h) = q.having.as_mut() {
+        wl_map_pred(h, &mut f);
+    }
+    if let Some(ob) = q.order_by.as_mut() {
+        for (e, _) in ob.keys.iter_mut() {
+            wl_map_expr(e, &mut f);
+        }
+    }
+    for e in q.group_by.iter_mut() {
+        wl_map_expr(e, &mut f);
+    }
+}
+
+/// `SELECT x.nx.qty, UPPER(x.n) FROM (SELECT i.next AS nx, i.name AS n ...) x`: a path or text
+/// function over a column that carries an instance field of the inner class is computed by the
+/// inner scan (`i.next.qty`, `toString(i.name)`) as an extra hidden column, and the outer reads
+/// that column.
+fn pull_down_into_subquery(q: &mut Query) {
+    use crate::query::ast::FromSource;
+    let FromSource::Subquery(inner) = &q.from else {
+        return;
+    };
+    let mut cols: Vec<(String, String)> = Vec::new(); // (column name, inner field)
+    for (i, it) in inner.select.iter().enumerate() {
+        if let SelectItem::Attr(Attr::Field(f)) = it {
+            let name = inner
+                .select_aliases
+                .get(i)
+                .and_then(|a| a.clone())
+                .unwrap_or_else(|| f.clone());
+            cols.push((name, f.clone()));
+        }
+    }
+    let mut out = q.clone();
+    let mut added: Vec<Attr> = Vec::new();
+    let mut f = |a: &Attr| -> Option<Expr> {
+        let Attr::RefPath { hops, tail, .. } = a else {
+            return None;
+        };
+        let (_, field) = cols.iter().find(|(n, _)| *n == hops[0])?;
+        let mut h = vec![field.clone()];
+        h.extend(hops[1..].iter().cloned());
+        let tail = match tail.as_ref() {
+            Attr::ToString(_) => Attr::ToString(h.last().cloned().unwrap_or_default()),
+            other => other.clone(),
+        };
+        let na = Attr::RefPath {
+            hops: h,
+            tail: Box::new(tail),
+            role: RefRole::ProjectionOnly,
+        };
+        let i = match added.iter().position(|x| *x == na) {
+            Some(i) => i,
+            None => {
+                added.push(na);
+                added.len() - 1
+            }
+        };
+        Some(Expr::Attr(Attr::Field(format!("__pd{i}"))))
+    };
+    let mut ok = true;
+    for it in out.select.iter_mut() {
+        ok &= wl_map_item(it, &mut f);
+    }
+    if let Some(w) = out.where_.as_mut() {
+        ok &= wl_map_pred(w, &mut f);
+    }
+    if let Some(h) = out.having.as_mut() {
+        ok &= wl_map_pred(h, &mut f);
+    }
+    if let Some(ob) = out.order_by.as_mut() {
+        for (e, _) in ob.keys.iter_mut() {
+            ok &= wl_map_expr(e, &mut f);
+        }
+    }
+    for e in out.group_by.iter_mut() {
+        ok &= wl_map_expr(e, &mut f);
+    }
+    if !ok || added.is_empty() {
+        return;
+    }
+    if let FromSource::Subquery(inner) = &mut out.from {
+        if inner.select_aliases.len() < inner.select.len() {
+            inner.select_aliases.resize(inner.select.len(), None);
+        }
+        for (i, a) in added.into_iter().enumerate() {
+            inner.select.push(SelectItem::Attr(a));
+            inner.select_aliases.push(Some(format!("__pd{i}")));
+        }
+    }
+    *q = out;
 }
 
 fn attr_is_late_leaf(a: &Attr) -> bool {

@@ -879,6 +879,101 @@
      "5"
     ]
    ]
+  },
+  {
+   "id": "text_function_through_a_join",
+   "query": "SELECT i.qty AS q, UPPER(i.name) AS u FROM app.Item i JOIN (VALUES (5)) AS v(k) ON i.qty = v.k",
+   "rows": [
+    [
+     "5",
+     "BETA"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5",
+     "BETA"
+    ]
+   ]
+  },
+  {
+   "id": "text_function_over_a_cte_column",
+   "query": "WITH x AS (SELECT i.qty AS q, i.name AS n FROM app.Item i WHERE i.qty = 5) SELECT x.q AS q, UPPER(x.n) AS u FROM x",
+   "rows": [
+    [
+     "5",
+     "BETA"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5",
+     "BETA"
+    ]
+   ]
+  },
+  {
+   "id": "reference_path_over_a_cte_column",
+   "query": "WITH x AS (SELECT i.next AS nx, i.qty AS q FROM app.Item i) SELECT x.q AS q, x.nx.qty AS nq FROM x",
+   "unordered": true,
+   "rows": [
+    [
+     "-3",
+     "10"
+    ],
+    [
+     "5",
+     "null"
+    ],
+    [
+     "10",
+     "10"
+    ],
+    [
+     "10",
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-3",
+     "10"
+    ],
+    [
+     "5",
+     "null"
+    ],
+    [
+     "10",
+     "10"
+    ],
+    [
+     "10",
+     "5"
+    ],
+    [
+     "10",
+     "null"
+    ],
+    [
+     "99",
+     "null"
+    ]
+   ]
+  },
+  {
+   "id": "in_subquery_text_values_against_string_field",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.name IN (SELECT toString(j.name) FROM app.Item j WHERE j.qty = 5)",
+   "rows": [
+    [
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5"
+    ]
+   ]
   }
  ]
 }

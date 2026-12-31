@@ -1102,11 +1102,17 @@ fn refpath_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResul
                     .unwrap_or(QueryValue::Null),
                 // Arithmetic over plain fields (`n.count * 2`): evaluated at scan
                 // time too, where the instance blob is available.
-                SelectItem::Expr(_) if entry.carry.scan_value(s, col).is_some() => entry
-                    .carry
-                    .scan_value(s, col)
-                    .cloned()
-                    .unwrap_or(QueryValue::Null),
+                SelectItem::Expr(_)
+                | SelectItem::Attr(Attr::ToString(_))
+                | SelectItem::ToString(_)
+                    if entry.carry.scan_value(s, col).is_some() =>
+                {
+                    entry
+                        .carry
+                        .scan_value(s, col)
+                        .map(|v| fix_scan_ref(v, ctx))
+                        .unwrap_or(QueryValue::Null)
+                }
                 SelectItem::Attr(Attr::RefPath { hops, tail, .. }) => {
                     let resolved = walk_refpath(&[s], hops, ctx);
                     match resolved.first() {
@@ -1354,9 +1360,12 @@ fn string_values_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> Quer
                 .iter()
                 .enumerate()
                 .map(|(col, it)| match (it, entry.carry.scan_value(idx, col)) {
-                    (SelectItem::Attr(Attr::Field(_)) | SelectItem::Expr(_), Some(v)) => {
-                        fix_scan_ref(v, ctx)
-                    }
+                    (
+                        SelectItem::Attr(Attr::Field(_) | Attr::ToString(_))
+                        | SelectItem::Expr(_)
+                        | SelectItem::ToString(_),
+                        Some(v),
+                    ) => fix_scan_ref(v, ctx),
                     _ => project_string_row_item(it, idx, ctx, &like_regexes),
                 })
                 .collect()
@@ -2450,7 +2459,8 @@ fn array_index_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryR
         let row: Vec<QueryValue> = q
             .select
             .iter()
-            .map(|it| match it {
+            .enumerate()
+            .map(|(col, it)| match it {
                 #[cfg(feature = "native")]
                 SelectItem::Attr(Attr::ArrayIndex { base, index }) => {
                     if !have_offsets {
@@ -2545,6 +2555,17 @@ fn array_index_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryR
                     } else {
                         QueryValue::Null
                     }
+                }
+                // Plain instance fields (and expressions over them) next to a subscript:
+                // the late window has no instance blob, the scan captured the value.
+                SelectItem::Attr(Attr::Field(_) | Attr::ToString(_)) | SelectItem::Expr(_)
+                    if entry.carry.scan_value(s, col).is_some() =>
+                {
+                    entry
+                        .carry
+                        .scan_value(s, col)
+                        .map(|v| fix_scan_ref(v, ctx))
+                        .unwrap_or(QueryValue::Null)
                 }
                 _ => project_array_index_item(it, s, ctx, class_name, &like_regexes),
             })
@@ -4013,7 +4034,11 @@ fn patch_length_cols(
         // the scan captured for the carried object fills the column.
         if !matches!(
             it,
-            SelectItem::Attr(Attr::Length) | SelectItem::Attr(Attr::Field(_)) | SelectItem::Expr(_)
+            SelectItem::Attr(Attr::Length)
+                | SelectItem::Attr(Attr::Field(_))
+                | SelectItem::Attr(Attr::ToString(_))
+                | SelectItem::ToString(_)
+                | SelectItem::Expr(_)
         ) {
             continue;
         }

@@ -3431,10 +3431,25 @@ fn run_from_subquery_projected_rows(
         .iter()
         .map(|c| c.name.clone())
         .collect();
+    // Object references travel through the row engine as identity tokens (strings that
+    // compare, group and sort by object, are ignored by SUM/AVG, and are turned back into
+    // `Class@addr` in the output), not as their dense index (which SUM would add up).
+    let mut refs: std::collections::HashMap<u64, (String, Option<u64>)> =
+        std::collections::HashMap::new();
     let value_rows: Vec<Vec<crate::query::ast::Value>> = inner_result
         .rows
         .iter()
-        .map(|r| r.iter().map(query_value_to_value).collect())
+        .map(|r| {
+            r.iter()
+                .map(|v| match v {
+                    QueryValue::ObjRef { index, class, addr } => {
+                        refs.insert(*index, (class.clone(), *addr));
+                        crate::query::ast::Value::Str(format!("{REF_TOKEN}{index:020}"))
+                    }
+                    other => query_value_to_value(other),
+                })
+                .collect()
+        })
         .collect();
 
     let mut qv = outer_q.clone();
@@ -3461,48 +3476,31 @@ fn run_from_subquery_projected_rows(
     }
 
     let mut out = execute_values_query(&qv, &plan);
-    restore_object_refs(outer_q, inner_result, &mut out);
+    restore_object_refs(&refs, &mut out);
     out
 }
 
-/// The row-context engine carries an object reference as its dense index. A SELECT
-/// column that is a bare pass-through of an inner column holding references gets the
-/// references back (`Class@addr`), so `SELECT t.n FROM (SELECT i.name AS n ...) t`
-/// shows the object like the inner query does, instead of its index.
-fn restore_object_refs(outer_q: &Query, inner: &QueryResult, out: &mut QueryResult) {
-    use crate::query::ast::{Attr, SelectItem};
-    use std::collections::HashMap;
-    if out.error.is_some() {
+/// Prefix of the string token that stands for an object reference inside the row engine.
+const REF_TOKEN: &str = "\u{1}ref:";
+
+/// Turn the identity tokens of [`REF_TOKEN`] in `out` back into object references.
+fn restore_object_refs(
+    refs: &std::collections::HashMap<u64, (String, Option<u64>)>,
+    out: &mut QueryResult,
+) {
+    if out.error.is_some() || refs.is_empty() {
         return;
     }
-    for (oc, it) in outer_q.select.iter().enumerate() {
-        let SelectItem::Attr(Attr::Field(f)) = it else {
-            continue;
-        };
-        let bare = f.rsplit_once('.').map(|(_, c)| c).unwrap_or(f.as_str());
-        let Some(ic) = inner.columns.iter().position(|c| c.name == bare) else {
-            continue;
-        };
-        let mut refs: HashMap<i64, (String, Option<u64>)> = HashMap::new();
-        let mut all_refs = true;
-        for r in &inner.rows {
-            match r.get(ic) {
-                Some(QueryValue::ObjRef { index, class, addr }) => {
-                    refs.insert(*index as i64, (class.clone(), *addr));
-                }
-                Some(QueryValue::Null) | None => {}
-                Some(_) => all_refs = false,
-            }
-        }
-        if !all_refs || refs.is_empty() {
-            continue;
-        }
-        for row in out.rows.iter_mut() {
-            if let Some(cell) = row.get_mut(oc) {
-                if let QueryValue::Int(n) = cell {
-                    if let Some((class, addr)) = refs.get(n) {
+    for row in out.rows.iter_mut() {
+        for cell in row.iter_mut() {
+            if let QueryValue::Str(s) = cell {
+                if let Some(idx) = s
+                    .strip_prefix(REF_TOKEN)
+                    .and_then(|n| n.parse::<u64>().ok())
+                {
+                    if let Some((class, addr)) = refs.get(&idx) {
                         *cell = QueryValue::ObjRef {
-                            index: *n as u64,
+                            index: idx,
                             class: class.clone(),
                             addr: *addr,
                         };
@@ -4990,8 +4988,19 @@ fn resolve_value_in_subqueries(
                     ),
                 ));
             }
+            // A text value against a plain field: the field is a String reference, compare text.
+            let term_lhs = match (&lit, lhs) {
+                (Value::Str(_), crate::query::ast::Attr::Field(n)) => {
+                    crate::query::ast::Attr::RefPath {
+                        hops: vec![n.clone()],
+                        tail: Box::new(crate::query::ast::Attr::ToString(n.clone())),
+                        role: crate::query::ast::RefRole::ProjectionOnly,
+                    }
+                }
+                _ => lhs.clone(),
+            };
             terms.push(Predicate::Compare {
-                lhs: Expr::Attr(lhs.clone()),
+                lhs: Expr::Attr(term_lhs),
                 op: CompareOp::Eq,
                 rhs: Expr::Lit(lit),
             });

@@ -3059,8 +3059,26 @@ impl<'a, R: ClassResolver> ObjectVisitor for SingleScanExecutor<'a, R> {
                         // missing fields (COALESCE(NULL, 6) = 6).
                         SelectItem::Expr(e) if crate::query::plan::expr_is_scan_fields_only(e) => {
                             match self.eval_expr(e, src_idx, class_id, blob) {
-                                QueryValue::ObjRef { .. } => None,
                                 QueryValue::Null if crate::query::plan::expr_has_method(e) => None,
+                                v => Some((col, v)),
+                            }
+                        }
+                        // `toString(i)` of a non-String FROM object is its `<class> @ 0x<addr>`
+                        // display, known at scan time: the late window cannot rebuild it.
+                        SelectItem::Attr(a @ Attr::ToString(_)) if !self.from_is_string() => {
+                            match self.project_attr(a, src_idx, class_id, blob) {
+                                QueryValue::Null => None,
+                                v => Some((col, v)),
+                            }
+                        }
+                        SelectItem::ToString(_) if !self.from_is_string() => {
+                            match self.project_attr(
+                                &Attr::ToString(String::new()),
+                                src_idx,
+                                class_id,
+                                blob,
+                            ) {
+                                QueryValue::Null => None,
                                 v => Some((col, v)),
                             }
                         }

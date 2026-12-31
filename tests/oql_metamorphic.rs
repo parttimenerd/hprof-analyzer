@@ -813,6 +813,14 @@ fn results_are_independent_of_heap_order() {
                     Kind::Int => {
                         qs.push(format!("SELECT {e} AS v FROM {from}"));
                         qs.push(format!("SELECT SUM({e}) AS v FROM {from}"));
+                        // the same sum over a column of an inner scan (the shape a
+                        // column-per-attribute rewrite produces)
+                        qs.push(format!(
+                            "SELECT SUM(t.v) AS v FROM (SELECT {e} AS v FROM {from}) t"
+                        ));
+                        qs.push(format!(
+                            "SELECT COUNT(t.v) AS c, MAX(t.v) AS m FROM (SELECT {e} AS v FROM {from}) t"
+                        ));
                     }
                     Kind::Ref => {
                         qs.push(format!("SELECT classof({e}).@name AS c FROM {from}"));

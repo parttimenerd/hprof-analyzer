@@ -2208,6 +2208,37 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
     // runs. The op is a gate that keeps `eliminate_dead_needs` from clearing
     // `needs.array_index`; actual resolution happens in `stage_runner::array_index_rows`.
     if needs.array_index {
+        // `h.data[1]`: the base array is reached through a reference field, which the late
+        // window walks along the forward-reference graph (a bare FROM-alias base needs none).
+        let alias = q.alias.clone();
+        let mut path_base = false;
+        let mut see = |a: &Attr| {
+            if let Attr::ArrayIndex { base, .. } | Attr::ArraySlice { base, .. } = a {
+                match base.as_ref() {
+                    Attr::Field(n) if alias.as_deref() != Some(n.as_str()) => path_base = true,
+                    Attr::RefPath { .. } => path_base = true,
+                    _ => {}
+                }
+            }
+        };
+        for it in &q.select {
+            match it {
+                SelectItem::Attr(a) => see(a),
+                SelectItem::Expr(e) => expr_for_each_attr(e, &mut see),
+                SelectItem::Aggregate { arg, .. } => {
+                    if let SelectItem::Attr(a) = arg.as_ref() {
+                        see(a)
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(w) = &q.where_ {
+            pred_for_each_attr(w, &mut see);
+        }
+        if path_base {
+            needs.ref_walk = true;
+        }
         late_ops.push(StageOp::ResolveArrayIndex);
         if finalize_at == Phase::P1 {
             finalize_at = Phase::P2;
@@ -2960,6 +2991,13 @@ fn select_refpath_hops_excl(it: &SelectItem, join_aliases: &[&str]) -> usize {
         }
         // An aggregate's FILTER (WHERE ..) walks paths exactly like a WHERE does, so
         // its hops count too (`SUM(x.v) FILTER (WHERE x.next.v > 0)`).
+        // `h.data[1]` / `h.data[0:2]`: the subscript's base is a one-hop path to the array.
+        SelectItem::Attr(Attr::ArrayIndex { base, .. } | Attr::ArraySlice { base, .. }) => {
+            match base.as_ref() {
+                Attr::RefPath { hops, .. } if !is_join_col(hops) => hops.len(),
+                _ => 0,
+            }
+        }
         SelectItem::Aggregate { arg, filter, .. } => select_refpath_hops_excl(arg, join_aliases)
             .max(filter.as_ref().map_or(0, pred_refpath_hops)),
         SelectItem::Expr(e) => {
