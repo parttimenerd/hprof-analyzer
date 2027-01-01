@@ -1705,6 +1705,24 @@ fn plan_single(q: &Query, depth_cap: usize) -> Result<QueryPlan, QueryError> {
     for ge in &q.group_by {
         expr_for_each_attr(ge, &mut |a| note_attr_need_attr(a, &mut needs));
     }
+    // An ORDER BY key that is not a SELECT alias reads the object (`ORDER BY h.size` with
+    // `SELECT @objectAddress`): the scan must see the field, or a warm cache with no blob
+    // answers in input order.
+    if let Some(ob) = &q.order_by {
+        for (key, _) in &ob.keys {
+            expr_for_each_attr(key, &mut |a| {
+                if let Attr::Field(n) = a {
+                    if q.select_aliases
+                        .iter()
+                        .any(|al| al.as_deref() == Some(n.as_str()))
+                    {
+                        return;
+                    }
+                }
+                note_attr_need_attr(a, &mut needs)
+            });
+        }
+    }
     // An ORDER BY key that decodes text (`ORDER BY length(toString(x.name))`) needs
     // the string-values table like a projected `toString`.
     if let Some(ob) = &q.order_by {

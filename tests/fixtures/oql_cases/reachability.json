@@ -1313,6 +1313,76 @@
      "2"
     ]
    ]
+  },
+  {
+   "id": "order_by_key_not_selected_with_limit",
+   "query": "SELECT i.qty AS q FROM app.Item i ORDER BY i.price LIMIT 2",
+   "rows": [
+    [
+     "10"
+    ],
+    [
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10"
+    ],
+    [
+     "5"
+    ]
+   ]
+  },
+  {
+   "id": "coalesce_of_a_string_field_on_the_left",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE COALESCE(i.name, \"x\") = \"alpha\"",
+   "rows": [
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "sum_over_a_carried_non_numeric_column",
+   "query": "SELECT SUM(x.n) AS s, COUNT(x.n) AS c FROM (SELECT i.name AS n FROM app.Item i) x",
+   "rows": [
+    [
+     "null",
+     "3"
+    ]
+   ],
+   "rows_all": [
+    [
+     "null",
+     "3"
+    ]
+   ]
+  },
+  {
+   "id": "join_on_a_text_function",
+   "query": "SELECT i.qty AS q FROM app.Item i JOIN (VALUES (\"ALPHA\",\"one\")) v(k,tag) ON UPPER(i.name) = v.k ORDER BY q",
+   "rows": [
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10"
+    ],
+    [
+     "10"
+    ]
+   ]
   }
  ]
 }

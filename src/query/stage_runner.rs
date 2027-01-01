@@ -3195,7 +3195,7 @@ fn join_retained_group_by(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> 
                     }
                 }
                 AggFunc::Avg => {
-                    if val != QueryValue::Null {
+                    if matches!(val, QueryValue::Int(_) | QueryValue::Float(_)) {
                         *count += 1;
                         *acc = match (&*acc, &val) {
                             (QueryValue::Int(a), QueryValue::Int(b)) => {
@@ -3748,7 +3748,7 @@ fn join_retained(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResu
                         }
                     }
                     AggFunc::Avg => {
-                        if val != QueryValue::Null {
+                        if matches!(val, QueryValue::Int(_) | QueryValue::Float(_)) {
                             *count += 1;
                             *acc = match (&*acc, &val) {
                                 // Use wrapping_add to avoid overflow panics in debug builds.

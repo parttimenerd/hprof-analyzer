@@ -2101,9 +2101,8 @@ where
                     resolve_positional_order_by(&mut q);
                     // Remember which fields were written `<alias>.<field>`: the
                     // JOIN lift needs it once normalization has stripped the alias.
-                    if !q.joins.is_empty() {
-                        q.from_refs = crate::query::join_lift::collect_from_refs(&q);
-                    }
+                    // (Also used to tell `i.name` from a SELECT alias `name` in text promotion.)
+                    q.from_refs = crate::query::join_lift::collect_from_refs(&q);
                     // Window / ORDER BY keys that are not (unambiguously) output
                     // columns become hidden trailing select items, so every
                     // engine evaluates them where the object data exists.
@@ -2760,6 +2759,21 @@ fn tp_expr(e: &mut Expr, skip: &dyn Fn(&str) -> bool) {
                 }
             }
             if TEXT_FNS.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+                // `UPPER(COALESCE(i.name, "x"))`: the String fields among the arguments.
+                if let Expr::Coalesce(cargs) = receiver.as_mut() {
+                    for a in cargs.iter_mut() {
+                        if let Expr::Attr(Attr::Field(n)) = a {
+                            if !skip(n) {
+                                let n = n.clone();
+                                *a = Expr::Attr(Attr::RefPath {
+                                    hops: vec![n.clone()],
+                                    tail: Box::new(Attr::ToString(n)),
+                                    role: RefRole::ProjectionOnly,
+                                });
+                            }
+                        }
+                    }
+                }
                 match receiver.as_mut() {
                     Expr::Attr(Attr::Field(n)) if !skip(n) => {
                         let n = n.clone();
@@ -2886,8 +2900,9 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
             }
         }
         let subquery_from = !class_scan;
+        let from_refs = q.from_refs.clone();
         let skip = |n: &str| {
-            aliases.contains(n)
+            (aliases.contains(n) && !from_refs.iter().any(|f| f == n))
                 || from_alias.as_deref() == Some(n)
                 || join_cols.contains(n)
                 || n.starts_with(HIDDEN_KEY_PREFIX)
@@ -3125,6 +3140,31 @@ fn promote_join_on_text(q: &mut Query, skip: &dyn Fn(&str) -> bool) {
     use crate::query::ast::{JoinSource, Value};
     let alias_of_from = q.alias.clone();
     for j in q.joins.iter_mut() {
+        // Text functions in the `ON` (`ON UPPER(i.name) = v.k`) read the String's text. The
+        // promoted paths are marked as resolved against the FROM alias (`PredicateCritical`)
+        // because the join lift normalizes the `ON` again.
+        for side in [&mut j.on.lhs, &mut j.on.rhs] {
+            let mut n = side.clone();
+            normalize_expr(&mut n, alias_of_from.as_deref());
+            let before = n.clone();
+            tp_expr(&mut n, skip);
+            if n != before {
+                let mut resolved = |a: &Attr| -> Option<Expr> {
+                    if let Attr::RefPath { hops, tail, role } = a {
+                        if *role == RefRole::ProjectionOnly {
+                            return Some(Expr::Attr(Attr::RefPath {
+                                hops: hops.clone(),
+                                tail: tail.clone(),
+                                role: RefRole::PredicateCritical,
+                            }));
+                        }
+                    }
+                    None
+                };
+                wl_map_expr(&mut n, &mut resolved);
+                *side = n;
+            }
+        }
         let JoinSource::Values {
             rows,
             columns,
@@ -3517,7 +3557,11 @@ fn wrap_late_mixes(q: &mut Query) {
     let from_alias = q.alias.clone();
     let aliases: std::collections::HashSet<String> =
         q.select_aliases.iter().flatten().cloned().collect();
-    let skip = |n: &str| aliases.contains(n) || from_alias.as_deref() == Some(n);
+    let from_refs = q.from_refs.clone();
+    let skip = |n: &str| {
+        (aliases.contains(n) && !from_refs.iter().any(|f| f == n))
+            || from_alias.as_deref() == Some(n)
+    };
     // Trigger.
     let mut trigger = text_flag;
     let grouped = !q.group_by.is_empty()
@@ -4279,7 +4323,7 @@ fn normalize_predicate_impl(pred: &mut Predicate, alias: Option<&str>, promote_s
                 }
                 // `COALESCE(i.name, "none") = "world"`: the String fields among the arguments
                 // are compared as text.
-                let text_cmp = expr_is_textual(lhs) != expr_is_textual(rhs);
+                let text_cmp = expr_is_textual(lhs) || expr_is_textual(rhs);
                 for e in [&mut *lhs, &mut *rhs] {
                     if !text_cmp {
                         break;

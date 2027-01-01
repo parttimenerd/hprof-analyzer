@@ -2942,8 +2942,13 @@ fn execute_values_query_inner(q: &Query, plan: &QueryPlan) -> QueryResult {
                                 QueryValue::Int(n as i64)
                             }
                             AggFunc::Sum => {
-                                // SUM over no non-null values is NULL (SQL semantics),
-                                // not 0.
+                                // SUM over no numeric values is NULL (SQL semantics), not 0.
+                                let vals: Vec<&QueryValue> = vals
+                                    .iter()
+                                    .filter(|v| {
+                                        matches!(v, QueryValue::Int(_) | QueryValue::Float(_))
+                                    })
+                                    .collect();
                                 if vals.is_empty() {
                                     QueryValue::Null
                                 } else {
@@ -2983,6 +2988,12 @@ fn execute_values_query_inner(q: &Query, plan: &QueryPlan) -> QueryResult {
                                 .cloned()
                                 .unwrap_or(QueryValue::Null),
                             AggFunc::Avg => {
+                                let vals: Vec<&QueryValue> = vals
+                                    .iter()
+                                    .filter(|v| {
+                                        matches!(v, QueryValue::Int(_) | QueryValue::Float(_))
+                                    })
+                                    .collect();
                                 if vals.is_empty() {
                                     QueryValue::Null
                                 } else {
