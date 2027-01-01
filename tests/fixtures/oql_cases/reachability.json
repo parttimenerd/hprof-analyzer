@@ -1383,6 +1383,50 @@
      "10"
     ]
    ]
+  },
+  {
+   "id": "filter_over_a_lone_late_attribute",
+   "query": "SELECT COUNT(*) FILTER (WHERE i.@retainedHeapSize > 0) AS n FROM app.Item i",
+   "rows": [
+    [
+     "4"
+    ]
+   ],
+   "rows_all": [
+    [
+     "6"
+    ]
+   ]
+  },
+  {
+   "id": "late_attribute_in_a_case_expression",
+   "query": "SELECT SUM(CASE WHEN i.@retainedHeapSize > 0 THEN 1 ELSE 0 END) AS n FROM app.Item i",
+   "rows": [
+    [
+     "4"
+    ]
+   ],
+   "rows_all": [
+    [
+     "6"
+    ]
+   ]
+  },
+  {
+   "id": "having_count_with_a_text_predicate",
+   "query": "SELECT i.name AS g, COUNT(*) AS n FROM app.Item i GROUP BY i.name HAVING COUNT(*) > 0 AND i.name = \"beta\"",
+   "rows": [
+    [
+     "beta",
+     "1"
+    ]
+   ],
+   "rows_all": [
+    [
+     "beta",
+     "1"
+    ]
+   ]
   }
  ]
 }

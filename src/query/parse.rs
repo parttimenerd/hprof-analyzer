@@ -2643,6 +2643,12 @@ fn expr_is_textual(e: &Expr) -> bool {
 const WRAP_COL_PREFIX: &str = "__wl";
 
 thread_local! {
+    /// Set while promoting the body of an `IN` / `EXISTS` subquery: its shape (one identity
+    /// column) cannot be wrapped into a `FROM (subquery)`.
+    static NO_WRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
     /// Set by `tp_expr` when it offered a text reading next to a plain field (`CONCAT`), so the
     /// following `wrap_late_mixes` materialises both readings as inner-scan columns.
     static TEXT_WRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2808,9 +2814,42 @@ fn tp_pred(p: &mut Predicate, skip: &dyn Fn(&str) -> bool) {
             tp_pred(b, skip);
         }
         Predicate::Not(a) => tp_pred(a, skip),
-        Predicate::Compare { lhs, rhs, .. } => {
+        Predicate::Compare { lhs, rhs, op } => {
             tp_expr(lhs, skip);
             tp_expr(rhs, skip);
+            // `i.name = i.grp`: two plain fields, either of which may be a String reference:
+            // both readings are offered, text first (a number stays a number).
+            if matches!(op, CompareOp::Eq | CompareOp::Ne) {
+                let plain = |e: &Expr| matches!(e, Expr::Attr(Attr::Field(n)) if !skip(n));
+                if plain(lhs) && plain(rhs) {
+                    for e in [&mut *lhs, &mut *rhs] {
+                        let Expr::Attr(a) = e else { continue };
+                        let text = match a {
+                            Attr::Field(n) => Attr::RefPath {
+                                hops: vec![n.clone()],
+                                tail: Box::new(Attr::ToString(n.clone())),
+                                role: RefRole::ProjectionOnly,
+                            },
+                            Attr::RefPath { hops, tail, .. } => {
+                                let Attr::Field(t) = tail.as_ref() else {
+                                    continue;
+                                };
+                                let mut h = hops.clone();
+                                h.push(t.clone());
+                                Attr::RefPath {
+                                    hops: h,
+                                    tail: Box::new(Attr::ToString(t.clone())),
+                                    role: RefRole::ProjectionOnly,
+                                }
+                            }
+                            _ => continue,
+                        };
+                        let raw = Expr::Attr(a.clone());
+                        *e = Expr::Coalesce(vec![Expr::Attr(text), raw]);
+                    }
+                    TEXT_WRAP.with(|c| c.set(true));
+                }
+            }
         }
         _ => {}
     }
@@ -2965,7 +3004,9 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
             }
             Predicate::Not(a) => in_pred(a),
             Predicate::InSubquery { inner, .. } | Predicate::Exists { inner, .. } => {
-                promote_text_receivers(inner)
+                let prev = NO_WRAP.with(|f| f.replace(true));
+                promote_text_receivers(inner);
+                NO_WRAP.with(|f| f.set(prev));
             }
             _ => {}
         }
@@ -3449,7 +3490,7 @@ fn wl_map_expr(e: &mut Expr, f: &mut dyn FnMut(&Attr) -> Option<Expr>) -> bool {
                 .all(|(p, x)| wl_map_pred(p, f) && wl_map_expr(x, f))
                 && else_.as_mut().is_none_or(|x| wl_map_expr(x, f))
         }
-        Expr::Aggregate { arg, .. } => wl_map_item(arg, f),
+        Expr::Aggregate { arg, .. } => matches!(**arg, SelectItem::Star) || wl_map_item(arg, f),
     }
 }
 
@@ -3542,6 +3583,9 @@ fn wl_pred_mixes(p: &Predicate, skip: &dyn Fn(&str) -> bool) -> bool {
 fn wrap_late_mixes(q: &mut Query) {
     use crate::query::ast::FromSource;
     let text_flag = TEXT_WRAP.with(|f| f.replace(false));
+    if NO_WRAP.with(|f| f.get()) {
+        return;
+    }
     if !q.joins.is_empty()
         || q.retained_set
         || !q.union_branches.is_empty()
@@ -3628,18 +3672,36 @@ fn wrap_late_mixes(q: &mut Query) {
         let (l, f) = wl_kinds_expr(e, &skip);
         l && f
     };
+    // A late attribute inside an expression (`@dominatorDepth + 1`, `CASE WHEN
+    // @dominatorDepth > 1 ..`) or an aggregate FILTER is read as a column of the inner scan too:
+    // the scan-time expression evaluator has no value for it.
+    let has_late = |e: &Expr| {
+        let mut dom = false;
+        let mut c = e.clone();
+        wl_map_expr(&mut c, &mut |a| {
+            let tail = match a {
+                Attr::RefPath { tail, .. } => tail.as_ref(),
+                other => other,
+            };
+            if matches!(
+                tail,
+                Attr::DominatorDepth | Attr::DominatorClass | Attr::DominatorOf(_)
+            ) {
+                dom = true;
+            }
+            None
+        });
+        dom
+    };
     for it in &q.select {
         let hit = match it {
-            SelectItem::Expr(e) => mixed(e),
+            SelectItem::Expr(e) => mixed(e) || has_late(e),
             SelectItem::Aggregate { arg, filter, .. } => {
                 let a = match &**arg {
-                    SelectItem::Expr(e) => mixed(e),
+                    SelectItem::Expr(e) => mixed(e) || has_late(e),
                     _ => false,
                 };
-                let f = filter.as_ref().is_some_and(|p| {
-                    let (l, f) = wl_kinds_pred(p, &skip);
-                    l && f
-                });
+                let f = filter.as_ref().is_some_and(|p| wl_kinds_pred(p, &skip).0);
                 a || f
             }
             SelectItem::Window { arg, over, .. } => {
