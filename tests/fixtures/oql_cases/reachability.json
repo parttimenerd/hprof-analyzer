@@ -1199,6 +1199,49 @@
    "id": "unknown_alias_in_a_filter_is_an_error",
    "query": "SELECT COUNT(*) FILTER (WHERE z.qty = 1) AS n FROM app.Item i",
    "error": "unknown alias or field `z`"
+  },
+  {
+   "id": "order_by_negated_alias",
+   "query": "SELECT i.qty AS q FROM app.Item i ORDER BY -q",
+   "rows": [
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "5"
+    ],
+    [
+     "-3"
+    ]
+   ],
+   "rows_all": [
+    [
+     "99"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "5"
+    ],
+    [
+     "-3"
+    ]
+   ]
+  },
+  {
+   "id": "order_by_expression_over_an_aggregate_alias",
+   "query": "SELECT i.qty AS q, COUNT(*) AS n FROM app.Item i GROUP BY i.qty ORDER BY n * -1, q",
+   "error": "ORDER BY an expression over an aggregate alias"
   }
  ]
 }

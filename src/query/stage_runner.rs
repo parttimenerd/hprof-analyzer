@@ -917,7 +917,15 @@ fn run_entry(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryResult {
                         elapsed_ms: None,
                     };
                 }
-                return entries_expand_rows(entry, class, ctx);
+                let r = entries_expand_rows(entry, class, ctx);
+                // The expanded `(index, element)` / `(key, value)` rows are the row source: the
+                // query's select list, WHERE, GROUP BY, HAVING and ORDER BY run over them.
+                let bare_star = q.select.len() == 1 && matches!(q.select[0], SelectItem::Star);
+                return if r.error.is_none() && !bare_star {
+                    crate::query::run::run_rows_query(q, &entry.plan, &r)
+                } else {
+                    r
+                };
             }
             // Later phases add more StageOp variants; an unhandled op must fail
             // loudly rather than silently dropping the query's late work.

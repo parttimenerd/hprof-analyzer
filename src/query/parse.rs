@@ -3779,6 +3779,120 @@ fn normalize_query_ref_paths(q: &mut Query) {
     }
 }
 
+/// `ORDER BY -q` / `ORDER BY s * -1` / `ORDER BY q + 0 DESC` where `q`, `s` are SELECT aliases:
+/// the key is an expression over output columns, which no sort stage can look up by name. The
+/// expression (with the aliases replaced by what they stand for, aggregates included) becomes a
+/// hidden trailing select item, and the key names that column.
+fn expr_contains_aggregate(e: &Expr) -> bool {
+    match e {
+        Expr::Aggregate { .. } => true,
+        Expr::Binary { lhs, rhs, .. } | Expr::NullIf { lhs, rhs } => {
+            expr_contains_aggregate(lhs) || expr_contains_aggregate(rhs)
+        }
+        Expr::Unary { arg, .. } => expr_contains_aggregate(arg),
+        Expr::Cast { expr, .. } => expr_contains_aggregate(expr),
+        Expr::Coalesce(a) => a.iter().any(expr_contains_aggregate),
+        Expr::Method { receiver, args, .. } => {
+            expr_contains_aggregate(receiver) || args.iter().any(expr_contains_aggregate)
+        }
+        _ => false,
+    }
+}
+
+fn hoist_alias_order_keys(q: &mut Query) -> Result<(), String> {
+    if q.order_by.is_none()
+        || !q.union_branches.is_empty()
+        || !q.intersect_branches.is_empty()
+        || !q.except_branches.is_empty()
+        || q.retained_set
+    {
+        return Ok(());
+    }
+    if q.select_aliases.len() < q.select.len() {
+        q.select_aliases.resize(q.select.len(), None);
+    }
+    let mut alias_exprs: std::collections::HashMap<String, Expr> = std::collections::HashMap::new();
+    for (it, al) in q.select.iter().zip(q.select_aliases.iter()) {
+        let Some(al) = al else { continue };
+        if is_hidden_key(al) {
+            continue;
+        }
+        let e = match it {
+            SelectItem::Attr(a) => Some(Expr::Attr(a.clone())),
+            SelectItem::Expr(e) => Some((**e).clone()),
+            SelectItem::Aggregate {
+                func,
+                arg,
+                filter: None,
+            } => Some(Expr::Aggregate {
+                func: *func,
+                arg: arg.clone(),
+            }),
+            _ => None,
+        };
+        if let Some(e) = e {
+            alias_exprs.insert(al.clone(), e);
+        }
+    }
+    if alias_exprs.is_empty() {
+        return Ok(());
+    }
+    let mut hidden: Vec<Expr> = Vec::new();
+    let base = q
+        .select_aliases
+        .iter()
+        .flatten()
+        .filter(|a| is_hidden_key(a))
+        .count();
+    let Some(ob) = q.order_by.as_mut() else {
+        return Ok(());
+    };
+    for (key, _) in ob.keys.iter_mut() {
+        // A bare alias is an output column already.
+        if matches!(key, Expr::Attr(Attr::Field(n)) if alias_exprs.contains_key(n)) {
+            continue;
+        }
+        let mut uses_alias = false;
+        let mut probe = key.clone();
+        wl_map_expr(&mut probe, &mut |a| {
+            if matches!(a, Attr::Field(n) if alias_exprs.contains_key(n)) {
+                uses_alias = true;
+            }
+            None
+        });
+        if !uses_alias {
+            continue;
+        }
+        let mut e = key.clone();
+        rewrite_alias_refs_in_expr(&mut e, &alias_exprs);
+        if expr_contains_aggregate(&e) {
+            return Err(
+                "ORDER BY an expression over an aggregate alias (`ORDER BY n * -1`) is not \
+                 supported: order by the alias itself (`ORDER BY n DESC`) or add the \
+                 expression to the select list and order by its alias"
+                    .to_string(),
+            );
+        }
+        let idx = match hidden.iter().position(|h| *h == e) {
+            Some(i) => i,
+            None => {
+                hidden.push(e);
+                hidden.len() - 1
+            }
+        };
+        *key = Expr::Attr(Attr::Field(format!("{HIDDEN_KEY_PREFIX}{}", base + idx)));
+    }
+    for (i, e) in hidden.into_iter().enumerate() {
+        q.select.push(match e {
+            Expr::Attr(a) => SelectItem::Attr(a),
+            other => SelectItem::Expr(Box::new(other)),
+        });
+        q.select_aliases
+            .push(Some(format!("{HIDDEN_KEY_PREFIX}{}", base + i)));
+    }
+    Ok(())
+}
+
 /// Rewrite same-SELECT alias references inside later expression columns.
 ///
 /// Example:
@@ -5385,6 +5499,7 @@ fn parse_tokens(
 ) -> Result<Query, String> {
     let mut q = parse_tokens_raw(toks, src, ctx)?;
     promote_text_receivers(&mut q);
+    hoist_alias_order_keys(&mut q)?;
     crate::query::plan::normalize_late_leaves(&mut q);
     Ok(q)
 }
@@ -5574,6 +5689,9 @@ pub fn parse_diagnostics(src: &str, ctx: &ParseContext<'_>) -> Result<Query, Vec
     match parser().parse(stream).into_result() {
         Ok(mut q) => {
             promote_text_receivers(&mut q);
+            if let Err(m) = hoist_alias_order_keys(&mut q) {
+                return Err(vec![plain(m)]);
+            }
             crate::query::plan::normalize_late_leaves(&mut q);
             Ok(q)
         }

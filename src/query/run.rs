@@ -3412,6 +3412,18 @@ fn query_value_to_value(v: &QueryValue) -> crate::query::ast::Value {
     }
 }
 
+/// Run `q`'s select list / WHERE / GROUP BY / HAVING / ORDER BY over the rows of `source` (the
+/// expanded `FROM ENTRIES` rows), keeping the source's note and truncation flag.
+pub(crate) fn run_rows_query(q: &Query, plan: &QueryPlan, source: &QueryResult) -> QueryResult {
+    let mut out = run_from_subquery_projected_rows(q, plan, source);
+    out.name = source.name.clone();
+    out.truncated |= source.truncated;
+    if out.note.is_none() {
+        out.note = source.note.clone();
+    }
+    out
+}
+
 fn run_from_subquery_projected_rows(
     outer_q: &Query,
     outer_plan: &QueryPlan,
