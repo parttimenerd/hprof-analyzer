@@ -4,6 +4,8 @@ All notable changes to hprof-analyzer are documented here.
 
 ## [Unreleased]
 
+## [0.4.2] — 2027-01-01
+
 ### Documentation
 
 - **OQL guide**: new sections on String fields and text, mixing fields with late attributes, JOINs on virtual tables, array subscripts, and a *Behaviours worth knowing* table.
