@@ -97,9 +97,10 @@ impl<'a> IdMap<'a> {
     /// The dense index of the object at `addr`. Built once per address table on first use
     /// (reference-array elements are the only caller), then a hash lookup.
     pub fn to_dense(&self, addr: u64) -> Option<u32> {
+        /// (address-table pointer, length, address -> dense index): keyed on the table it was built from.
+        type ReverseIndex = (usize, usize, std::collections::HashMap<u64, u32>);
         thread_local! {
-            static REVERSE: std::cell::RefCell<Option<(usize, usize, std::collections::HashMap<u64, u32>)>>
-                = const { std::cell::RefCell::new(None) };
+            static REVERSE: std::cell::RefCell<Option<ReverseIndex>> = const { std::cell::RefCell::new(None) };
         }
         let key = (self.addr_of.as_ptr() as usize, self.addr_of.len());
         REVERSE.with(|r| {
