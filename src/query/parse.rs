@@ -2110,6 +2110,7 @@ where
                     if let Err(msg) = check_window_keys_are_output(&q) {
                         emitter.emit(Rich::custom(e.span(), msg));
                     }
+                    infer_object_alias(&mut q);
                     hoist_hidden_keys(&mut q);
                     // Now the alias is known, rewrite dotted `Field`s into N-hop
                     // `RefPath`s (a single segment after alias-strip stays a Field).
@@ -3731,6 +3732,39 @@ fn unpromote_vtable_strings(q: &mut Query) {
     }
     if let Some(h) = q.having.as_mut() {
         wl_map_pred(h, &mut f);
+    }
+}
+
+/// `SELECT i.qty FROM OBJECTS 18` (no alias): when every dotted name in the query starts with the
+/// same head, that head is the alias of the single object (without it `i.qty` would be a reference
+/// path through a field `i`, and read NULL).
+fn infer_object_alias(q: &mut Query) {
+    if q.alias.is_some() || !matches!(q.from, crate::query::ast::FromSource::Object { .. }) {
+        return;
+    }
+    let mut heads: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut note = |a: &Attr| -> Option<Expr> {
+        if let Attr::Field(n) = a {
+            if let Some((h, _)) = n.split_once('.') {
+                heads.insert(h.to_string());
+            }
+        }
+        None
+    };
+    let mut probe = q.clone();
+    for it in probe.select.iter_mut() {
+        wl_map_item(it, &mut note);
+    }
+    if let Some(w) = probe.where_.as_mut() {
+        wl_map_pred(w, &mut note);
+    }
+    if let Some(ob) = probe.order_by.as_mut() {
+        for (e, _) in ob.keys.iter_mut() {
+            wl_map_expr(e, &mut note);
+        }
+    }
+    if heads.len() == 1 {
+        q.alias = heads.into_iter().next();
     }
 }
 
