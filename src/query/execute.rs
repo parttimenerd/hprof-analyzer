@@ -3893,6 +3893,15 @@ pub(crate) fn apply_window_functions(
                         return Some(columns.len() + extra_sort_len + pos);
                     }
                     None
+                } else if let Expr::Aggregate { func, arg } = e {
+                    query
+                        .select
+                        .iter()
+                        .position(|it| {
+                            matches!(it, SelectItem::Aggregate { func: f, arg: a, filter: None }
+                                if f == func && a == arg)
+                        })
+                        .filter(|&i| i < columns.len())
                 } else {
                     None
                 }
@@ -3909,6 +3918,17 @@ pub(crate) fn apply_window_functions(
                     columns
                         .iter()
                         .position(|c| c.name == name)
+                        .map(|idx| (idx, *dir))
+                } else if let Expr::Aggregate { func, arg } = e {
+                    // `RANK() OVER (ORDER BY COUNT(*) DESC)`: the aggregate's own output column.
+                    query
+                        .select
+                        .iter()
+                        .position(|it| {
+                            matches!(it, SelectItem::Aggregate { func: f, arg: a, filter: None }
+                                if f == func && a == arg)
+                        })
+                        .filter(|&i| i < columns.len())
                         .map(|idx| (idx, *dir))
                 } else {
                     None

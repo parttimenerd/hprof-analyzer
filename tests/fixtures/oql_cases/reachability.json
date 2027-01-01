@@ -1242,6 +1242,77 @@
    "id": "order_by_expression_over_an_aggregate_alias",
    "query": "SELECT i.qty AS q, COUNT(*) AS n FROM app.Item i GROUP BY i.qty ORDER BY n * -1, q",
    "error": "ORDER BY an expression over an aggregate alias"
+  },
+  {
+   "id": "string_field_equals_a_computed_text",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.name = LOWER(\"ALPHA\") ORDER BY q",
+   "rows": [
+    [
+     "10"
+    ]
+   ],
+   "rows_all": [
+    [
+     "10"
+    ]
+   ]
+  },
+  {
+   "id": "in_subquery_of_text_function_values",
+   "query": "SELECT i.qty AS q FROM app.Item i WHERE i.name IN (SELECT LOWER(j.name) FROM app.Item j WHERE j.qty = 5) ORDER BY q",
+   "rows": [
+    [
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "5"
+    ]
+   ]
+  },
+  {
+   "id": "rank_over_an_aggregate",
+   "query": "SELECT i.qty AS q, COUNT(*) AS n, RANK() OVER (ORDER BY COUNT(*) DESC) AS r FROM app.Item i GROUP BY i.qty ORDER BY q",
+   "rows": [
+    [
+     "-3",
+     "1",
+     "2"
+    ],
+    [
+     "5",
+     "1",
+     "2"
+    ],
+    [
+     "10",
+     "2",
+     "1"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-3",
+     "1",
+     "2"
+    ],
+    [
+     "5",
+     "1",
+     "2"
+    ],
+    [
+     "10",
+     "3",
+     "1"
+    ],
+    [
+     "99",
+     "1",
+     "2"
+    ]
+   ]
   }
  ]
 }

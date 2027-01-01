@@ -2622,6 +2622,24 @@ fn hoist_hidden_keys(q: &mut Query) {
 // Late-term wrapping
 // ---------------------------------------------------------------------------
 
+/// An expression that yields text: a string literal, a text function or method, a COALESCE with a
+/// textual argument. A String field compared with one is compared as text.
+fn expr_is_textual(e: &Expr) -> bool {
+    match e {
+        Expr::Lit(Value::Str(_)) => true,
+        Expr::Method { name, .. } => {
+            TEXT_FNS.iter().any(|m| m.eq_ignore_ascii_case(name))
+                && !matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "length" | "strlen" | "contains" | "equals" | "startswith" | "endswith"
+                )
+                || name.eq_ignore_ascii_case("concat")
+        }
+        Expr::Coalesce(args) => args.iter().any(expr_is_textual),
+        _ => false,
+    }
+}
+
 const WRAP_COL_PREFIX: &str = "__wl";
 
 thread_local! {
@@ -2922,6 +2940,31 @@ pub(crate) fn promote_text_receivers(q: &mut Query) {
         }
     }
     wrap_late_mixes(q);
+    // Subqueries in predicates and JOIN sources are queries of their own.
+    fn in_pred(p: &mut Predicate) {
+        match p {
+            Predicate::And(a, b) | Predicate::Or(a, b) => {
+                in_pred(a);
+                in_pred(b);
+            }
+            Predicate::Not(a) => in_pred(a),
+            Predicate::InSubquery { inner, .. } | Predicate::Exists { inner, .. } => {
+                promote_text_receivers(inner)
+            }
+            _ => {}
+        }
+    }
+    if let Some(w) = q.where_.as_mut() {
+        in_pred(w);
+    }
+    if let Some(h) = q.having.as_mut() {
+        in_pred(h);
+    }
+    for j in q.joins.iter_mut() {
+        if let crate::query::ast::JoinSource::Subquery { query, .. } = &mut j.source {
+            promote_text_receivers(query);
+        }
+    }
     if let FromSource::Subquery(inner) = &mut q.from {
         promote_text_receivers(inner);
     }
@@ -4182,8 +4225,8 @@ fn normalize_predicate_impl(pred: &mut Predicate, alias: Option<&str>, promote_s
             if is_str_op {
                 // `i.next.name = "x"`: the path ends in a String-valued field, so
                 // compare the text of the String it points to.
-                let l_lit = matches!(lhs, Expr::Lit(crate::query::ast::Value::Str(_)));
-                let r_lit = matches!(rhs, Expr::Lit(crate::query::ast::Value::Str(_)));
+                let l_lit = expr_is_textual(lhs);
+                let r_lit = expr_is_textual(rhs);
                 let side = if r_lit && !l_lit {
                     Some(&mut *lhs)
                 } else if l_lit && !r_lit {
@@ -4202,7 +4245,7 @@ fn normalize_predicate_impl(pred: &mut Predicate, alias: Option<&str>, promote_s
                 }
                 // `COALESCE(i.name, "none") = "world"`: the String fields among the arguments
                 // are compared as text.
-                let text_cmp = r_lit != l_lit;
+                let text_cmp = expr_is_textual(lhs) != expr_is_textual(rhs);
                 for e in [&mut *lhs, &mut *rhs] {
                     if !text_cmp {
                         break;
@@ -4232,7 +4275,7 @@ fn normalize_predicate_impl(pred: &mut Predicate, alias: Option<&str>, promote_s
                         }
                     }
                 }
-                let rhs_is_str = matches!(rhs, Expr::Lit(crate::query::ast::Value::Str(_)));
+                let rhs_is_str = expr_is_textual(rhs);
                 if rhs_is_str {
                     if let Expr::Attr(Attr::Field(name)) = lhs {
                         let n = name.clone();
@@ -4243,7 +4286,7 @@ fn normalize_predicate_impl(pred: &mut Predicate, alias: Option<&str>, promote_s
                         });
                     }
                 }
-                let lhs_is_str = matches!(lhs, Expr::Lit(crate::query::ast::Value::Str(_)));
+                let lhs_is_str = expr_is_textual(lhs);
                 if lhs_is_str {
                     if let Expr::Attr(Attr::Field(name)) = rhs {
                         let n = name.clone();

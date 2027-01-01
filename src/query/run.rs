@@ -5012,6 +5012,21 @@ fn resolve_value_in_subqueries(
                         role: crate::query::ast::RefRole::ProjectionOnly,
                     }
                 }
+                (Value::Str(_), crate::query::ast::Attr::RefPath { hops, tail, role })
+                    if matches!(tail.as_ref(), crate::query::ast::Attr::Field(_))
+                        && *role != crate::query::ast::RefRole::ForeignHead =>
+                {
+                    let crate::query::ast::Attr::Field(t) = tail.as_ref() else {
+                        unreachable!()
+                    };
+                    let mut h = hops.clone();
+                    h.push(t.clone());
+                    crate::query::ast::Attr::RefPath {
+                        hops: h,
+                        tail: Box::new(crate::query::ast::Attr::ToString(t.clone())),
+                        role: *role,
+                    }
+                }
                 _ => lhs.clone(),
             };
             terms.push(Predicate::Compare {
