@@ -1427,6 +1427,100 @@
      "1"
     ]
    ]
+  },
+  {
+   "id": "order_by_a_string_field_sorts_by_text",
+   "query": "SELECT i.qty AS q FROM app.Item i ORDER BY i.name, q",
+   "rows": [
+    [
+     "-3"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "5"
+    ]
+   ],
+   "rows_all": [
+    [
+     "-3"
+    ],
+    [
+     "10"
+    ],
+    [
+     "99"
+    ],
+    [
+     "10"
+    ],
+    [
+     "10"
+    ],
+    [
+     "5"
+    ]
+   ]
+  },
+  {
+   "id": "min_max_of_a_string_field_are_text",
+   "query": "SELECT MIN(i.name) AS a, MAX(i.name) AS b FROM app.Item i",
+   "rows": [
+    [
+     "ALPHA",
+     "beta"
+    ]
+   ],
+   "rows_all": [
+    [
+     "ALPHA",
+     "beta"
+    ]
+   ]
+  },
+  {
+   "id": "group_by_a_string_field_groups_by_text",
+   "query": "SELECT i.name AS n, COUNT(*) AS c FROM app.Item i GROUP BY i.name ORDER BY n",
+   "rows": [
+    [
+     "null",
+     "1"
+    ],
+    [
+     "ALPHA",
+     "1"
+    ],
+    [
+     "alpha",
+     "1"
+    ],
+    [
+     "beta",
+     "1"
+    ]
+   ],
+   "rows_all": [
+    [
+     "null",
+     "3"
+    ],
+    [
+     "ALPHA",
+     "1"
+    ],
+    [
+     "alpha",
+     "1"
+    ],
+    [
+     "beta",
+     "1"
+    ]
+   ]
   }
  ]
 }

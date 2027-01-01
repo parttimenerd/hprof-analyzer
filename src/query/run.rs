@@ -1868,7 +1868,8 @@ pub fn run_targeted_late(
 ) -> std::io::Result<Option<Vec<QueryResult>>> {
     use crate::pass2::seekread::{SEEK_MAX_OBJECTS, SeekCtx};
     use crate::query::carry::Carry;
-    let (flat, groups) = expand_union_queries(queries);
+    let (mut flat, groups) = expand_union_queries(queries);
+    refine_flat_with_field_types(&mut flat, &cache.p1.class_map, &cache.p1.strings);
     if flat.iter().any(|(_, p)| p.needs.retained) && retained.is_none() {
         warm_trace("late-decline #1");
         return Ok(None);
@@ -2190,6 +2191,7 @@ pub fn run_targeted_late(
         &cache.class_names,
         retained.unwrap_or(&[]),
     );
+    resolve_unknown_classes(&mut flat_results, &cache.class_idx, &cache.class_names);
     crate::query::jsonify::expand_results(
         &mut flat_results,
         &flat,
@@ -2216,7 +2218,8 @@ fn run_resident_core(
     reachable_only: bool,
     targeted: Option<&[u32]>,
 ) -> std::io::Result<Option<Vec<QueryResult>>> {
-    let (flat, groups) = expand_union_queries(queries);
+    let (mut flat, groups) = expand_union_queries(queries);
+    refine_flat_with_field_types(&mut flat, &cache.p1.class_map, &cache.p1.strings);
     let resolver = LiveResolver::new(
         &cache.p1.class_map,
         &cache.p1.strings,
@@ -2324,6 +2327,7 @@ fn run_resident_core(
         &cache.class_names,
     );
     let mut flat_results = flat_results;
+    resolve_unknown_classes(&mut flat_results, &cache.class_idx, &cache.class_names);
     // jsonify(...) columns carry an ObjRef placeholder out of the scan; expand
     // them here, while the ReplCache (dump path + offsets.bin + pass-1 tables)
     // is still in hand and BEFORE UNION-collapse so each column can be matched
@@ -2361,7 +2365,8 @@ pub fn run_resident_with_retained(
     reachable_only: bool,
     retained: &[u64],
 ) -> std::io::Result<Vec<QueryResult>> {
-    let (flat, groups) = expand_union_queries(queries);
+    let (mut flat, groups) = expand_union_queries(queries);
+    refine_flat_with_field_types(&mut flat, &cache.p1.class_map, &cache.p1.strings);
     let resolver = LiveResolver::new(
         &cache.p1.class_map,
         &cache.p1.strings,
@@ -2439,6 +2444,7 @@ pub fn run_resident_with_retained(
         cache.id_size,
     );
     let mut flat_results = flat_results;
+    resolve_unknown_classes(&mut flat_results, &cache.class_idx, &cache.class_names);
     // Same jsonify post-pass as `run_resident_only` — see the note there.
     crate::query::jsonify::expand_results(
         &mut flat_results,
@@ -4617,7 +4623,28 @@ pub fn cache_eligible_with(
     // The cache has no array lengths (`drive_resident` passes 0), so any
     // `@length` use goes to the scan. Checked on the serialized AST: conservative
     // (a field literally named `Length` also takes the scan, which is correct).
-    head_ok && branches_ok && !uses_length(q)
+    // INTERSECT / EXCEPT branches are evaluated by the same resident walk, which cannot read
+    // fields: a branch the walk cannot answer makes the whole query go to the scan.
+    let set_branches_ok = plan.intersect_branch_plans.len() == q.intersect_branches.len()
+        && plan.except_branch_plans.len() == q.except_branches.len()
+        && plan
+            .intersect_branch_plans
+            .iter()
+            .zip(q.intersect_branches.iter())
+            .chain(
+                plan.except_branch_plans
+                    .iter()
+                    .zip(q.except_branches.iter()),
+            )
+            .all(|(bp, bq)| {
+                resident(bp, bq)
+                    && bp.from_subplan.is_none()
+                    && bp.in_subplans.is_empty()
+                    && bp.exists_subplans.is_empty()
+                    && !bp.has_join_subquery()
+                    && from_ok(bq)
+            });
+    head_ok && branches_ok && set_branches_ok && !uses_length(q)
 }
 
 /// Whether `q` uses `@length` anywhere. Checked on the serialized AST:
@@ -4973,8 +5000,18 @@ fn resolve_value_in_subqueries(
                         _ => None,
                     }
                 };
+                let lhs_already_text = matches!(
+                    lhs,
+                    crate::query::ast::Attr::RefPath { tail, .. }
+                        if matches!(tail.as_ref(), crate::query::ast::Attr::ToString(_))
+                );
+                let lt_opt = if lhs_already_text {
+                    Some(lhs.clone())
+                } else {
+                    as_text(lhs)
+                };
                 if let (Some(crate::query::ast::SelectItem::Attr(ia)), Some(lt)) =
-                    (inner.select.first(), as_text(lhs))
+                    (inner.select.first(), lt_opt)
                 {
                     if let Some(ia2) = as_text(ia) {
                         let mut inner2 = inner.clone();
@@ -5425,13 +5462,113 @@ pub fn values_slot_result(
     Some(execute_values_query(&vq, plan))
 }
 
+/// A reference cell produced while scanning carries class `?` (the scan has no class table);
+/// name it from the per-object class index once the scan is done.
+pub fn resolve_unknown_classes(
+    results: &mut [QueryResult],
+    class_idx: &[u32],
+    class_names: &[String],
+) {
+    if class_idx.is_empty() {
+        return;
+    }
+    for r in results.iter_mut() {
+        for row in r.rows.iter_mut() {
+            for cell in row.iter_mut() {
+                if let QueryValue::ObjRef { index, class, .. } = cell {
+                    if class == "?" {
+                        if let Some(n) = class_idx
+                            .get(*index as usize)
+                            .and_then(|&ci| class_names.get(ci as usize))
+                        {
+                            *class = n.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Read the dump's class definitions and let each class-FROM query treat its reference-typed
+/// fields as text where a sort key, grouping key or MIN / MAX argument needs it (see
+/// `parse::refine_with_ref_fields`); changed queries are planned again.
+pub fn refine_flat_with_field_types(
+    flat: &mut [(Query, QueryPlan)],
+    class_map: &std::collections::HashMap<u64, crate::pass1::ClassInfo>,
+    strings: &std::collections::HashMap<u64, String>,
+) {
+    use crate::query::ast::{AggFunc, FromSource, SelectItem};
+    for (q, plan) in flat.iter_mut() {
+        let FromSource::Class(spec) = &q.from else {
+            continue;
+        };
+        if spec.instanceof || spec.is_regex || spec.class_name.contains('*') {
+            continue;
+        }
+        if q.order_by.is_none()
+            && q.group_by.is_empty()
+            && !q.select.iter().any(|s| {
+                matches!(
+                    s,
+                    SelectItem::Aggregate {
+                        func: AggFunc::Min | AggFunc::Max,
+                        ..
+                    }
+                )
+            })
+        {
+            continue;
+        }
+        let want = spec.class_name.replace('/', ".");
+        let Some((&id, _)) = class_map.iter().find(|(_, ci)| {
+            strings
+                .get(&ci.name_id)
+                .is_some_and(|n| n.replace('/', ".") == want)
+        }) else {
+            continue;
+        };
+        let mut refs: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut cur = id;
+        while let Some(ci) = class_map.get(&cur) {
+            for &(fname_id, t) in &ci.fields {
+                if matches!(t, crate::types::HprofType::Object) {
+                    if let Some(n) = strings.get(&fname_id) {
+                        refs.insert(n.clone());
+                    }
+                }
+            }
+            if ci.super_id == 0 {
+                break;
+            }
+            cur = ci.super_id;
+        }
+        if refs.is_empty() {
+            continue;
+        }
+        let mut nq = q.clone();
+        if !crate::query::parse::refine_with_ref_fields(&mut nq, &|f| refs.contains(f)) {
+            continue;
+        }
+        if let Ok(np) = crate::query::plan::plan_query(&nq, crate::query::DEFAULT_PATH_DEPTH_CAP) {
+            let np = crate::query::optimize::optimize(
+                np,
+                &nq,
+                &crate::query::optimize::SchemaStats::default(),
+            );
+            *q = nq;
+            *plan = np;
+        }
+    }
+}
+
 fn run_single_source_resolved(
     source: &crate::source::HprofSource,
     queries: &[(Query, QueryPlan)],
     reachable_only: bool,
     retained: &[u64],
 ) -> std::io::Result<Vec<QueryResult>> {
-    let (flat, groups) = expand_union_queries(queries);
+    let (mut flat, groups) = expand_union_queries(queries);
     // Propagate reachable-only into the scan so pass2 arms the per-row
     // source-index capture (only when on; otherwise nothing is allocated).
     // HistogramOnly queries are intentionally NOT demoted to SingleScan here;
@@ -5449,6 +5586,7 @@ fn run_single_source_resolved(
     if inners.is_empty() {
         // Fast path: no subqueries — one scan, no injection.
         let p1 = crate::pass1::Pass1::run(source, false)?;
+        refine_flat_with_field_types(&mut flat, &p1.class_map, &p1.strings);
         let needs_sv = flat.iter().any(|(_, p)| p.needs.string_values);
         let needs_addr = needs_sv
             || flat
@@ -5518,6 +5656,7 @@ fn run_single_source_resolved(
             retained,
         );
         let mut flat_results = flat_results;
+        resolve_unknown_classes(&mut flat_results, &class_idx, &class_names);
         // The scan path consumed its `Pass1` into `Pass2::build`, so it has no
         // class tables (or offsets.bin) left to decode objects with. `None` here
         // makes every jsonify cell say exactly that instead of coming back as a

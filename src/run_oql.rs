@@ -148,6 +148,11 @@ pub fn run_oql_escalated(
     let want_offsets = flat.iter().any(|(_, p)| p.needs.array_index);
     #[cfg_attr(not(feature = "native"), allow(unused_mut))]
     let mut p1 = pass1::Pass1::run(&source, want_offsets)?;
+    // Reference-typed fields used as sort / grouping keys or in MIN / MAX read as text (the
+    // class definitions are known only now); changed queries are planned again.
+    let mut flat_owned: Vec<(query::ast::Query, query::plan::QueryPlan)> = flat.to_vec();
+    query::run::refine_flat_with_field_types(&mut flat_owned, &p1.class_map, &p1.strings);
+    let flat: &[(query::ast::Query, query::plan::QueryPlan)] = &flat_owned;
     let id_size = p1.id_size as usize;
     // Read offsets.bin from cache dir if available (written by `heap load`).
     // Otherwise (array subscripts only) the offsets pass 1 just captured.
@@ -605,6 +610,9 @@ pub fn run_oql_escalated(
         }
     }
 
+    // Reference cells read during the scan carry class `?`; name them from the class tables.
+    query::run::resolve_unknown_classes(&mut flat_results, &g.class_idx, &g.class_names);
+
     // Expand jsonify() placeholders now that we have pass1 + pass2 data.
     // Uses disk offsets (from offsets.bin) when available; otherwise the
     // session returns NO_OFFSETS_NOTE for jsonify cells.
@@ -771,6 +779,20 @@ pub fn run_oql_warm(
         Err(why) => return Ok(Err(WarmMiss::NoCache(why))),
     };
     let cache = &session.cache;
+    // A reference-typed field used as a sort / grouping key or in MIN / MAX reads as text,
+    // which the resident walk (no object bytes, no decoded Strings) cannot answer: such a
+    // batch goes to the scan, which applies the same refinement.
+    {
+        let mut refined: Vec<(query::ast::Query, query::plan::QueryPlan)> = queries.to_vec();
+        query::run::refine_flat_with_field_types(
+            &mut refined,
+            &cache.p1.class_map,
+            &cache.p1.strings,
+        );
+        if refined.iter().zip(queries).any(|(a, b)| a.0 != b.0) {
+            return Ok(Err(WarmMiss::QueryShape));
+        }
+    }
     if queries.iter().all(|(q, p)| cache_eligible(q, p)) {
         return Ok(Ok(run_resident_only(cache, queries, reachable_only)?));
     }

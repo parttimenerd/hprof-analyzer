@@ -3092,9 +3092,17 @@ pub fn validate_fields(q: &Query, schema: &dyn FieldSchema) -> Result<(), QueryE
         let mut bad: Option<String> = None;
         let mut check = |a: &Attr| {
             if let Attr::RefPath { hops, tail, .. } = a {
-                if matches!(tail.as_ref(), Attr::Field(_)) {
+                if matches!(tail.as_ref(), Attr::Field(_) | Attr::ToString(_)) {
                     if let Some(h) = hops.first() {
-                        if !known.iter().any(|f| f == h) && bad.is_none() {
+                        // `@name` is the FROM object's own `name` field (NULL when absent): its path is
+                        // `[name]` with a `toString(name)` tail, never an alias.
+                        let own_field =
+                            matches!(tail.as_ref(), Attr::ToString(t) if hops.len() == 1 && t == h);
+                        if !own_field
+                            && h != crate::query::parse::SELF_HOP
+                            && !known.iter().any(|f| f == h)
+                            && bad.is_none()
+                        {
                             bad = Some(h.clone());
                         }
                     }

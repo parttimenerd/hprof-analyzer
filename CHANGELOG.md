@@ -10,6 +10,7 @@ All notable changes to hprof-analyzer are documented here.
 
 ### Fixed
 
+- **OQL: reference-typed fields as sort / group / MIN / MAX keys** read as the text of the object they point to (a String by its characters); `COUNT(DISTINCT ref)` keeps object identity. Reference cells from a scan name their class (`java.lang.String`, not `?`) on every path, including `UNION`, and `@name` in a window `PARTITION BY` is no longer an unknown alias.
 - **OQL: a reference/String field projected next to a late predicate** — `SELECT i.name, i.next FROM C i WHERE i.name = "x"` (or any query that takes the late route) projected NULL for the reference columns; the scan now keeps the reference and the late window fills in its class.
 - **OQL: `<`, `<=`, `>`, `>=`, `BETWEEN`, `NULLIF` and `i.next.name = "x"` compare a String field's text**, like `=` and `LIKE` already did, instead of comparing object identity (always false / never NULL).
 - **OQL: text functions on a String field** — `UPPER(i.name)`, `i.name.length()`, `LENGTH`, `TRIM`, `SUBSTR`, `REPLACE`, `STARTSWITH`/`ENDSWITH` read the String's text instead of a constant or NULL.

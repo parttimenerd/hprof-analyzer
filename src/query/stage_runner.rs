@@ -88,8 +88,33 @@ impl<'a> IdMap<'a> {
     pub fn to_addr(&self, dense: u32) -> u64 {
         self.addr_of.get(dense as usize).copied().unwrap_or(0)
     }
+    pub fn has_addresses(&self) -> bool {
+        !self.addr_of.is_empty()
+    }
     pub fn to_addr_opt(&self, dense: u32) -> Option<u64> {
         self.addr_of.get(dense as usize).copied()
+    }
+    /// The dense index of the object at `addr`. Built once per address table on first use
+    /// (reference-array elements are the only caller), then a hash lookup.
+    pub fn to_dense(&self, addr: u64) -> Option<u32> {
+        thread_local! {
+            static REVERSE: std::cell::RefCell<Option<(usize, usize, std::collections::HashMap<u64, u32>)>>
+                = const { std::cell::RefCell::new(None) };
+        }
+        let key = (self.addr_of.as_ptr() as usize, self.addr_of.len());
+        REVERSE.with(|r| {
+            let mut r = r.borrow_mut();
+            if r.as_ref().is_none_or(|(p, l, _)| (*p, *l) != key) {
+                let m: std::collections::HashMap<u64, u32> = self
+                    .addr_of
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &a)| (a, i as u32))
+                    .collect();
+                *r = Some((key.0, key.1, m));
+            }
+            r.as_ref().and_then(|(_, _, m)| m.get(&addr).copied())
+        })
     }
     #[cfg(test)]
     pub fn identity(_n: usize) -> Self {
@@ -1712,7 +1737,7 @@ fn eval_late_expr_multi(
                         .values
                         .into_iter()
                         .next()
-                        .map(field_value_to_query_value)
+                        .map(|fv| field_value_to_query_value(fv, ctx))
                         .unwrap_or(QueryValue::Null),
                     None => QueryValue::Null,
                 }
@@ -1756,8 +1781,11 @@ fn eval_late_expr_multi(
                 let path = ctx.dump_path.as_deref().unwrap();
                 match read_array_for_ctx(path, offset, ctx.id_size, skip, cap) {
                     Some(arr) => {
-                        let values: Vec<serde_json::Value> =
-                            arr.values.iter().map(field_value_to_json).collect();
+                        let values: Vec<serde_json::Value> = arr
+                            .values
+                            .iter()
+                            .map(|fv| field_value_to_json(fv, ctx))
+                            .collect();
                         QueryValue::Str(serde_json::to_string(&values).unwrap_or_default())
                     }
                     None => QueryValue::Null,
@@ -1995,7 +2023,7 @@ fn eval_late_string_method(
                         .values
                         .into_iter()
                         .next()
-                        .map(field_value_to_query_value)
+                        .map(|fv| field_value_to_query_value(fv, ctx))
                         .unwrap_or(QueryValue::Null),
                     None => QueryValue::Null,
                 }
@@ -2523,7 +2551,7 @@ fn array_index_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryR
                             .values
                             .into_iter()
                             .next()
-                            .map(field_value_to_query_value)
+                            .map(|fv| field_value_to_query_value(fv, ctx))
                             .unwrap_or(QueryValue::Null),
                         None => QueryValue::Null,
                     }
@@ -2565,8 +2593,11 @@ fn array_index_rows(entry: &CrossPhaseEntry, q: &Query, ctx: &LateCtx) -> QueryR
                     let path = ctx.dump_path.as_deref().unwrap();
                     match read_array_for_ctx(path, offset, ctx.id_size, skip, cap) {
                         Some(arr) => {
-                            let values: Vec<serde_json::Value> =
-                                arr.values.iter().map(field_value_to_json).collect();
+                            let values: Vec<serde_json::Value> = arr
+                                .values
+                                .iter()
+                                .map(|fv| field_value_to_json(fv, ctx))
+                                .collect();
                             QueryValue::Str(serde_json::to_string(&values).unwrap_or_default())
                         }
                         None => QueryValue::Null,
@@ -2707,7 +2738,7 @@ fn resolve_base_dense(
 
 /// Convert a `FieldValue` from `objread` to a `QueryValue`.
 #[cfg(feature = "native")]
-fn field_value_to_query_value(fv: crate::objread::FieldValue) -> QueryValue {
+fn field_value_to_query_value(fv: crate::objread::FieldValue, ctx: &LateCtx) -> QueryValue {
     use crate::objread::FieldValue;
     match fv {
         FieldValue::Null => QueryValue::Null,
@@ -2715,10 +2746,21 @@ fn field_value_to_query_value(fv: crate::objread::FieldValue) -> QueryValue {
             if addr == 0 {
                 QueryValue::Null
             } else {
-                QueryValue::ObjRef {
-                    index: addr,
-                    class: String::new(),
-                    addr: Some(addr),
+                // The element's real identity: its dense index and class.
+                match ctx.id_map.to_dense(addr) {
+                    Some(d) => QueryValue::ObjRef {
+                        index: d as u64,
+                        class: ctx.class_name_of(d).unwrap_or("?").to_string(),
+                        addr: Some(addr),
+                    },
+                    // No address table in this context (compressed away): the element is
+                    // still a non-null reference.
+                    None if !ctx.id_map.has_addresses() => QueryValue::ObjRef {
+                        index: addr,
+                        class: String::new(),
+                        addr: Some(addr),
+                    },
+                    None => QueryValue::Null,
                 }
             }
         }
@@ -2741,11 +2783,16 @@ fn field_value_to_query_value(fv: crate::objread::FieldValue) -> QueryValue {
 
 /// Convert a `FieldValue` to a `serde_json::Value` (for array-slice JSON output).
 #[cfg(feature = "native")]
-fn field_value_to_json(fv: &crate::objread::FieldValue) -> serde_json::Value {
+fn field_value_to_json(fv: &crate::objread::FieldValue, ctx: &LateCtx) -> serde_json::Value {
     use crate::objread::FieldValue;
     match fv {
         FieldValue::Null => serde_json::Value::Null,
-        FieldValue::Ref(addr) => serde_json::json!(addr),
+        // A reference element is shown by its dense object index (`@objectId`).
+        FieldValue::Ref(addr) => match ctx.id_map.to_dense(*addr) {
+            Some(d) => serde_json::json!(d),
+            None if !ctx.id_map.has_addresses() => serde_json::json!(addr),
+            None => serde_json::Value::Null,
+        },
         FieldValue::Prim(v) => v.clone(),
     }
 }

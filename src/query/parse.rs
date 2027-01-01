@@ -2363,7 +2363,7 @@ fn validate_values_arity<'a>(
 pub(crate) const HIDDEN_KEY_PREFIX: &str = "__hk";
 
 /// Head hop standing for "the FROM object itself" in a path built before the alias is known.
-const SELF_HOP: &str = "\u{1}self";
+pub(crate) const SELF_HOP: &str = "\u{1}self";
 
 /// True for the alias of a hidden key column added by [`hoist_hidden_keys`].
 pub(crate) fn is_hidden_key(name: &str) -> bool {
@@ -2674,6 +2674,49 @@ const TEXT_FNS: &[&str] = &[
 /// `i.name.upper()` / `LENGTH(i.name)` over a class scan: the receiver is a reference
 /// field, so the function works on the text of the String it points to.
 fn tp_expr(e: &mut Expr, skip: &dyn Fn(&str) -> bool) {
+    // `i.next.getObjectId()`, `.getClazz()`, `.toString()`, ...: a getter on a reference path is the
+    // attribute of the object the path reaches (it answered for the FROM object itself).
+    if let Expr::Method {
+        receiver,
+        name,
+        args,
+    } = e
+    {
+        if args.is_empty() {
+            let tail = match name.as_str() {
+                "getObjectId" => Some(Attr::ObjectId),
+                "getObjectAddress" => Some(Attr::ObjectAddress),
+                "getUsedHeapSize" => Some(Attr::UsedHeapSize),
+                "getRetainedHeapSize" => Some(Attr::RetainedHeapSize),
+                "getClazz" => Some(Attr::ClassOf),
+                _ => None,
+            };
+            let hops: Option<Vec<String>> = match receiver.as_ref() {
+                Expr::Attr(Attr::Field(n)) if !skip(n) => Some(vec![n.clone()]),
+                Expr::Attr(Attr::RefPath { hops, tail, role })
+                    if *role != RefRole::ForeignHead && !hops.first().is_some_and(|h| skip(h)) =>
+                {
+                    match tail.as_ref() {
+                        Attr::Field(t) => {
+                            let mut h = hops.clone();
+                            h.push(t.clone());
+                            Some(h)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let (Some(t), Some(h)) = (tail, hops) {
+                *e = Expr::Attr(Attr::RefPath {
+                    hops: h,
+                    tail: Box::new(t),
+                    role: RefRole::ProjectionOnly,
+                });
+                return;
+            }
+        }
+    }
     match e {
         Expr::Attr(_) | Expr::Lit(_) | Expr::Aggregate { .. } => {}
         Expr::Binary { lhs, rhs, .. } => {
@@ -3525,10 +3568,16 @@ fn wl_map_item(it: &mut SelectItem, f: &mut dyn FnMut(&Attr) -> Option<Expr>) ->
                 && over.partition_by.iter_mut().all(|e| wl_map_expr(e, f))
                 && over.order_by.iter_mut().all(|(e, _)| wl_map_expr(e, f))
         }
-        SelectItem::Star
-        | SelectItem::Path { .. }
-        | SelectItem::ToString(_)
-        | SelectItem::Jsonify { .. } => false,
+        SelectItem::ToString(a) => {
+            // `toString(i)`: the text of the FROM object, an attribute like any other.
+            match f(&Attr::ToString(a.clone())) {
+                Some(Expr::Attr(n)) => *it = SelectItem::Attr(n),
+                Some(other) => *it = SelectItem::Expr(Box::new(other)),
+                None => {}
+            }
+            true
+        }
+        SelectItem::Star | SelectItem::Path { .. } | SelectItem::Jsonify { .. } => false,
     }
 }
 
@@ -3732,14 +3781,24 @@ fn wrap_late_mixes(q: &mut Query) {
         .map(|c| c.name)
         .collect();
     let mut out = q.clone();
+    // `SELECT i` / `SELECT *` (the object itself) is the FROM alias as a column.
+    if let Some(al) = from_alias.as_deref() {
+        for (i, it) in out.select.iter_mut().enumerate() {
+            if matches!(it, SelectItem::Star) {
+                *it = SelectItem::Attr(Attr::Field(al.to_string()));
+                if out.select_aliases[i].is_none() {
+                    out.select_aliases[i] = Some(al.to_string());
+                }
+            }
+        }
+    }
     let mut cols: Vec<Attr> = Vec::new();
     let mut bad = false;
     let mut hoist = |a: &Attr| -> Option<Expr> {
         match a {
-            Attr::Field(n) if skip(n) => {
-                if from_alias.as_deref() == Some(n.as_str()) {
-                    bad = true;
-                }
+            // The FROM alias itself (the object) is a column of the inner scan like any
+            // attribute; a SELECT alias name stays a reference to that output column.
+            Attr::Field(n) if skip(n) && from_alias.as_deref() != Some(n.as_str()) => {
                 return None;
             }
             Attr::RefPath {
@@ -3872,6 +3931,98 @@ fn infer_object_alias(q: &mut Query) {
     if heads.len() == 1 {
         q.alias = heads.into_iter().next();
     }
+}
+
+/// Schema-directed text semantics: with the FROM class's reference-typed fields known (from the
+/// dump's class definitions), a plain reference field used as a sort key, a grouping key or the
+/// argument of MIN / MAX is read as the text of the object it points to (a
+/// String compares by its characters; any other object by its `<class> @ 0x<addr>` display,
+/// which is its identity). Returns whether the query changed (it must then be planned again).
+pub(crate) fn refine_with_ref_fields(q: &mut Query, is_ref: &dyn Fn(&str) -> bool) -> bool {
+    use crate::query::ast::FromSource;
+    if !matches!(q.from, FromSource::Class(_)) || !q.joins.is_empty() {
+        return false;
+    }
+    let from_alias = q.alias.clone();
+    if q.select_aliases.len() < q.select.len() {
+        q.select_aliases.resize(q.select.len(), None);
+    }
+    let aliases: std::collections::HashSet<String> =
+        q.select_aliases.iter().flatten().cloned().collect();
+    let from_refs = q.from_refs.clone();
+    let target = |n: &str| -> bool {
+        is_ref(n)
+            && from_alias.as_deref() != Some(n)
+            && !n.starts_with(HIDDEN_KEY_PREFIX)
+            && !n.starts_with(WRAP_COL_PREFIX)
+            && !(aliases.contains(n) && !from_refs.iter().any(|f| f == n))
+    };
+    let text = |n: &str| Attr::RefPath {
+        hops: vec![n.to_string()],
+        tail: Box::new(Attr::ToString(n.to_string())),
+        role: RefRole::ProjectionOnly,
+    };
+    let mut changed = false;
+    // ORDER BY keys.
+    if let Some(ob) = q.order_by.as_mut() {
+        for (k, _) in ob.keys.iter_mut() {
+            if let Expr::Attr(Attr::Field(n)) = k {
+                if target(n) {
+                    *k = Expr::Attr(text(n));
+                    changed = true;
+                }
+            }
+        }
+    }
+    // GROUP BY keys, and the same field in the select list / HAVING.
+    let mut grouped: Vec<String> = Vec::new();
+    for g in q.group_by.iter_mut() {
+        if let Expr::Attr(Attr::Field(n)) = g {
+            if target(n) {
+                grouped.push(n.clone());
+                *g = Expr::Attr(text(n));
+                changed = true;
+            }
+        }
+    }
+    if !grouped.is_empty() {
+        for (i, it) in q.select.iter_mut().enumerate() {
+            if let SelectItem::Attr(Attr::Field(n)) = it {
+                if grouped.contains(n) {
+                    if q.select_aliases[i].is_none() {
+                        q.select_aliases[i] = Some(n.clone());
+                    }
+                    *it = SelectItem::Attr(text(n));
+                }
+            }
+        }
+        let mut f = |a: &Attr| -> Option<Expr> {
+            match a {
+                Attr::Field(n) if grouped.contains(n) => Some(Expr::Attr(text(n))),
+                _ => None,
+            }
+        };
+        if let Some(h) = q.having.as_mut() {
+            wl_map_pred(h, &mut f);
+        }
+    }
+    // MIN / MAX over a reference field (COUNT(DISTINCT) keeps object identity).
+    for it in q.select.iter_mut() {
+        if let SelectItem::Aggregate { func, arg, .. } = it {
+            if matches!(
+                func,
+                crate::query::ast::AggFunc::Min | crate::query::ast::AggFunc::Max
+            ) {
+                if let SelectItem::Attr(Attr::Field(n)) = arg.as_ref() {
+                    if target(n) {
+                        **arg = SelectItem::Attr(text(n));
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    changed
 }
 
 /// `JOIN __classes__ c ON classof(i) = c.class_name`: the join is applied to the

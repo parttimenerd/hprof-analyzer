@@ -5058,7 +5058,7 @@ fn run_queries(input: &str, opts: AnalyzeOptions, json_out: bool) -> io::Result<
         .filter(|&i| warm_slots[i].is_none())
         .collect();
     let parsed: Vec<_> = rest_idx.iter().map(|&i| parsed_all[i].clone()).collect();
-    let (flat, union_groups) = query::run::expand_union_queries(&parsed);
+    let (mut flat, union_groups) = query::run::expand_union_queries(&parsed);
 
     // Subqueries need a two-phase (inner-then-outer) scan; `run_single_dump`
     // implements that. When any query uses a FROM- or IN-subquery, route through
@@ -5102,6 +5102,7 @@ fn run_queries(input: &str, opts: AnalyzeOptions, json_out: bool) -> io::Result<
     } else {
         let source_q = crate::source::HprofSource::from(input);
         let p1 = pass1::Pass1::run(&source_q, false)?;
+        query::run::refine_flat_with_field_types(&mut flat, &p1.class_map, &p1.strings);
         if p1.class_ids.len() > u32::MAX as usize {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -5192,6 +5193,8 @@ fn run_queries(input: &str, opts: AnalyzeOptions, json_out: bool) -> io::Result<
             &class_idx,
             &class_names,
         );
+        let mut flat_results = flat_results;
+        query::run::resolve_unknown_classes(&mut flat_results, &class_idx, &class_names);
 
         // Apply JOIN clauses to each flat result, then re-project to the query's
         // SELECT list (the scan path cannot apply JOINs inline; RHS columns are
